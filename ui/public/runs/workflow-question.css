@@ -37,6 +37,7 @@
 .msw-state{color:var(--ink-3);font-size:11px;}
 .msw-state.st-paused{color:var(--red-ink);}
 .msw-state.st-running{color:var(--ink-2);font-weight:500;}
+.msw-default{color:var(--ink-3);font-size:11px;}
 .msw-na{color:var(--ink-3);}
 .msw-all-row td{border-bottom:1px dashed var(--line);padding-bottom:8px;}
 .msw-error{color:var(--red-ink);font-size:12px;margin-top:6px;}

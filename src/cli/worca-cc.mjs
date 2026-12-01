@@ -336,8 +336,8 @@ Subcommands:
   sessions <id> [--json]      A run's sessions: host, turns, the cost split and its reconcile. See: worca sessions help
   stop <id>                   Stop a live or paused run (any unique prefix). See: worca stop help
   pause <id>                  Gracefully pause a live run; resume with: worca resume <id>
-  switch-model <id>           Change a running or paused run's remaining stages' models
-                              (this run only). See: worca switch-model help
+  switch-model <id>           Change the models of a scheduled, running or paused run's remaining
+                              stages (this run only). See: worca switch-model help
   doctor                      Reconcile crashed runs, sweep leftover run roots, check node-pty's spawn-helper and the terminal shell.
   plugin <cmd> [...]          Manage plugins: add|install|list|update|remove|purge|enable|
                               disable|doctor|link|reimport|init|validate|exec. See: worca plugin help
