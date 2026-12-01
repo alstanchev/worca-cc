@@ -2,17 +2,18 @@
 // `watch` flag on POST /api/pr, and the server's watcher wiring (origin, branch-busy check).
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
+import { appServer } from './helpers/app-server.mjs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { app, runs, _testing as server } from '../ui/server.mjs';
 import { _testing as gitInfo } from '../src/core/git-info.mjs';
 import * as azurePr from '../src/core/pr/azure.mjs';
+import { noteLimited, limitBlocked, _testing as hostLimits } from '../src/core/host-rate-limit.mjs';
 import { _testing as gitSync } from '../src/core/git-sync.mjs';
 import { _resetForTests, getDb } from '../src/core/db.mjs';
 import { writeStoreMeta, persistPrState, persistMemberPrState } from '../src/core/artifacts.mjs';
-import { getWatch, updateWatch, setWatch, reserveBatch, watchRun, FIX_WORKFLOW_ID } from '../src/core/pr-watch.mjs';
+import { getWatch, updateWatch, setWatch, reserveBatch, watchRun, FIX_WORKFLOW_ID, _testing as watcherTesting } from '../src/core/pr-watch.mjs';
 import { seedPipeline, seedWorkspacePipeline } from './helpers/db-seed.mjs';
 import { gitDir } from './helpers/git-dir.mjs';
 import { editRunLabels } from '../src/core/run-labels-store.mjs';
@@ -52,7 +53,7 @@ before(async () => {
     stepper: { version: 2, template: { id: 'wf_default' } } }, members));
   persistMemberPrState(wsId, 'api-00000001', { url: 'https://github.com/o/api/pull/1', number: 1, state: 'OPEN' });
   persistMemberPrState(wsId, 'web-00000002', { url: 'https://github.com/o/web/pull/2', number: 2, state: 'MERGED' });
-  srv = http.createServer(app);
+  srv = appServer(app);
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${srv.address().port}`;
 });
@@ -347,4 +348,57 @@ test('POST /api/pr/resolve: refuses with no conflict, while a fix runs, and a wo
     r = await post('/api/pr/resolve', { id: wsId, projectKey: KEY });
     assert.equal(r.status, 400);
   } finally { if (prevTok === undefined) delete process.env.WORCA_GH_READ_TOKEN; else process.env.WORCA_GH_READ_TOKEN = prevTok; }
+});
+
+test('a held host skips the watch tick and makes no request', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'worca-cc-prwatch-limits-'));
+  const seen = [];
+  gitInfo.setRunner(async (cmd, args) => { if (cmd === 'gh' && args[0] !== '--version') seen.push(args); return { ok: false, code: 1, stdout: '', stderr: 'HTTP 502' }; });
+  hostLimits.useDir(dir);
+  try {
+    watcherTesting.resetRateLimitPause();
+    setWatch({ prUrl: GH, pipelineId: seeded.id, enabled: true });
+    noteLimited({ host: 'github.com', resource: 'graphql' }, { fallbackMs: 60_000 });
+    await server.prWatcher.tickOne(getWatch(GH));
+    assert.deepEqual(seen, [], 'no host request');
+    assert.deepEqual([getWatch(GH).status, getWatch(GH).retryState?.read], ['watching', undefined], 'nothing counted as a failure');
+    assert.equal((await server.prWatcher.resolveOnce(getWatch(GH))).code, 'RATE_LIMITED');
+    assert.deepEqual(seen, []);
+    watcherTesting.resetRateLimitPause();                       // the window is over
+    await server.prWatcher.tickOne(getWatch(GH));
+    assert.equal(seen.length, 1, 'the next tick reads');
+  } finally { hostLimits.reset(); watcherTesting.resetRateLimitPause(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a rate limit the watcher sees records the shared window', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'worca-cc-prwatch-limits-'));
+  gitInfo.setRunner(async (cmd) => (cmd === 'gh' ? { ok: false, code: 1, stdout: '', stderr: 'GraphQL: API rate limit exceeded' } : { ok: true, code: 0, stdout: '', stderr: '' }));
+  try {
+    watcherTesting.resetRateLimitPause();
+    setWatch({ prUrl: GH, pipelineId: seeded.id, enabled: true });
+    hostLimits.useDir(dir);
+    await server.prWatcher.tickOne(getWatch(GH));
+    assert.equal(getWatch(GH).retryState.read.class, 'rate-limit');
+    assert.ok(limitBlocked({ host: 'github.com', resource: 'graphql' }));
+  } finally { hostLimits.reset(); watcherTesting.resetRateLimitPause(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test('GET /api/pr/checks: a held read answers checks:null with rateLimitedUntil', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'worca-cc-prwatch-limits-'));
+  const seen = [];
+  gitInfo.setRunner(async (cmd, args) => { if (cmd === 'gh' && args[0] !== '--version') seen.push(args); return { ok: false, code: 1, stdout: '', stderr: 'HTTP 502' }; });
+  hostLimits.useDir(dir);
+  try {
+    const checks = () => fetch(`${base}/api/pr/checks?${new URLSearchParams(scope())}`);
+    let r = await checks();
+    let out = await r.json();
+    assert.deepEqual([r.status, out.checks, 'rateLimitedUntil' in out], [200, null, false], 'a plain failure says nothing new');
+    const asked = seen.length;
+    const { until } = noteLimited({ host: 'github.com', resource: 'graphql' }, { fallbackMs: 60_000 });
+    r = await checks();
+    out = await r.json();
+    assert.equal(r.status, 200);
+    assert.deepEqual({ ...out, watch: undefined }, { checks: null, mergeable: 'UNKNOWN', rateLimitedUntil: new Date(until).toISOString(), watch: undefined });
+    assert.equal(seen.length, asked, 'no request while held');
+  } finally { hostLimits.reset(); await rm(dir, { recursive: true, force: true }); }
 });

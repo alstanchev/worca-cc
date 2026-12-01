@@ -26,7 +26,9 @@
 //    up. A file is compared by inode, size, mtime and ctime in nanoseconds: an agent can set an mtime, but not a
 //    ctime, which any write or utimes call moves. A file changed within the last RACY_MS when listed is never
 //    reused (a write in the same timestamp tick would look unchanged), and anything the memo cannot account for
-//    (no `.git` found, an origin or include it cannot resolve) is listed again on every call, as before.
+//    (no `.git` found, an origin or include it cannot resolve) is listed again on every call, as before. Calls that
+//    arrive while a listing for the same key runs wait for it and use it only if the memo then holds it (the same
+//    stamps, checked again after it), so a page asking for every member at once lists each repository once.
 //  - Keys git reads first-wins (remote.<x>.uploadpack/receivepack, core.gitProxy) cannot be overridden at all:
 //    a repository that sets them locally is refused.
 //  - core.worktree moves the work tree, so checkout and reset write files wherever it points, as worca. Git reads
@@ -330,23 +332,54 @@ const listed = (key, cwd, env, startedAt, stdout, err, stderr) => {
  * overrides above. Rejects (code GIT_CONFIG_REFUSED / GIT_CONFIG_UNREADABLE) when the call must not run.
  * `hooks: true` keeps the repository's hooks (see the header); every other override still applies.
  * `timeout` (ms) is the caller's budget for its whole git call: the listing never takes longer than it.
+ * On Windows a listing that meets another process replacing the config file (Permission denied, unable to access) is
+ * read once more after LIST_RETRY_MS (U-T1, F1: an agent's `git config …` in a sibling checkout writes the shared config).
+ * `execFile` and `platform` are seams for the tests.
  */
-export function guardedGitEnv(cwd, { env = process.env, hooks = false, timeout = 0 } = {}) {
-  const key = cwd ? memoKey(cwd, env) : null;
+export async function guardedGitEnv(cwd, { env = process.env, hooks = false, timeout = 0, execFile: exec = execFile, platform = process.platform } = {}) {
+  const key = cwd && exec === execFile ? memoKey(cwd, env) : null;   // a test's execFile seam is never memoized
   const hit = key && memoGet(key);
-  if (hit) {
-    try { return Promise.resolve(finish(cwd, env, { hooks }, { list: hit })); } catch (e) { return Promise.reject(e); }
+  if (hit) return finish(cwd, env, { hooks }, { list: hit });
+  // Calls for one repository that arrive while its listing runs (a page load asks for every member at once) wait
+  // for that listing instead of each starting their own, and use it only once the memo took it: nothing it depends
+  // on changed from RACY_MS before it started until now (memoGet re-checks), so it is what a listing of their own
+  // would read. A listing the memo refused (a racy file, a repository it cannot account for) is read again, as
+  // before. Only a call without a smaller budget joins (the running listing is bounded by the first caller's).
+  const shared = key && inflight.get(key);
+  if (shared && !(timeout > 0 && timeout < shared.timeout)) {
+    await shared.promise.catch(() => {});   // its failure is its caller's: this call lists on its own below
+    const now = memoGet(key);
+    if (now) { joined += 1; return finish(cwd, env, { hooks }, { list: now }); }
   }
-  const startedAt = Date.now();
-  return new Promise((resolve, reject) => {
-    execFile('git', LIST_ARGS, { cwd, env, timeout: listTimeout(timeout), killSignal: 'SIGKILL', windowsHide: true, maxBuffer: 8 * 1024 * 1024 },
-      (err, stdout, stderr) => {
-        try { resolve(finish(cwd, env, { hooks }, key ? listed(key, cwd, env, startedAt, stdout, err, stderr)
-          : { stdout: err ? '' : stdout, error: err ? listFailure(err, stderr) : null })); }
-        catch (e) { reject(e); }
-      });
-  });
+  const own = listOnce(key, cwd, env, timeout, exec, platform);
+  if (key) {
+    const entry = { promise: own, timeout: timeout > 0 ? timeout : Infinity };
+    inflight.set(key, entry);
+    own.finally(() => { if (inflight.get(key) === entry) inflight.delete(key); }).catch(() => {});
+  }
+  return finish(cwd, env, { hooks }, await own);
 }
+// key -> { promise (the listing's { list } / { stdout, error }), timeout }: the listing running now for that key.
+const inflight = new Map();
+let joined = 0;           // calls that waited for another call's listing (tests)
+async function listOnce(key, cwd, env, timeout, exec, platform) {
+  const list = () => new Promise((done) => {
+    exec('git', LIST_ARGS, { cwd, env, timeout: listTimeout(timeout), killSignal: 'SIGKILL', windowsHide: true, maxBuffer: 8 * 1024 * 1024 },
+      (err, stdout, stderr) => done({ err, stdout, stderr }));
+  });
+  let startedAt = Date.now();
+  let r = await list();
+  if (r.err && platform === 'win32' && LIST_BUSY.test(String(r.stderr || ''))) {
+    await new Promise((res) => setTimeout(res, LIST_RETRY_MS));
+    startedAt = Date.now();
+    r = await list();
+  }
+  return key ? listed(key, cwd, env, startedAt, r.stdout, r.err, r.stderr)
+    : { stdout: r.err ? '' : r.stdout, error: r.err ? listFailure(r.err, r.stderr) : null };
+}
+/** What git says when the config file is being replaced under it (Windows), and the wait before the one retry. */
+const LIST_BUSY = /Permission denied|unable to access/i;
+const LIST_RETRY_MS = 150;
 
 /** guardedGitEnv, synchronously (for the sync git callers). Throws instead of rejecting. */
 export function guardedGitEnvSync(cwd, { env = process.env, hooks = false, timeout = 0 } = {}) {
@@ -365,7 +398,8 @@ export function guardedGitEnvSync(cwd, { env = process.env, hooks = false, timeo
 
 export const _testing = {
   listings: () => listings,
-  clearMemo: () => { memo.clear(); },
+  joined: () => joined,
+  clearMemo: () => { memo.clear(); inflight.clear(); },
   setRacyMs: (ms) => { const prev = RACY_MS; RACY_MS = ms; return prev; },
 };
 

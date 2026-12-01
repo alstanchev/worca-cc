@@ -12,6 +12,7 @@ import { switchPausedRunModels, describeModelSwitch, heldWireIds } from '../src/
 
 useTempHome(after);
 const OPUS = 'claude-opus-5-5';
+const SONNET = 'claude-sonnet-5-5';
 const cellOf = (manifest, id) => manifest.graph.nodes.find((n) => n.id === id);
 
 test('running: a not-started stage spawns on its new selection; the running stage is skipped and keeps its model', { timeout: 120000 }, async () => {
@@ -64,22 +65,27 @@ test('a loop stage that ran is switchable while its partner runs; its next cycle
   const run = heldRun('msw-live-loop', { holdAt: (ctx) => ctx.executionId === 'x:n_impl:2', rejectReviewOnce: true });
   try {
     await run.held;   // Implement cycle 2 is running; Review cycle 1 is done (it rejected)
-    const out = await run.orch.switchModels({ n_review: { model: OPUS, effort: 'high' } });
+    // Review starts on Worca's default for its role (#1450: Opus 5.5), so the switch names another model.
+    const out = await run.orch.switchModels({ n_review: { model: SONNET, effort: 'high' } });
     assert.deepEqual(out.changed.map((c) => c.nodeId), ['n_review']);
     assert.equal(out.stages.find((s) => s.nodeId === 'n_review').state, 'may-rerun');
+    // Who chose the model travels with it (#1450): the cell and the live node read as the run's own pick, never
+    // the Worca default the switch replaced (the premium gate and the spawn pair read the source).
+    assert.equal(cellOf(out.stepper, 'n_review').modelSource, 'run');
+    assert.equal(run.orch.resolved.nodeCtx.n_review.modelSource, 'run');
   } finally { run.release(); }
   assert.equal((await run.done).status, 'done');
   const reviews = run.spawns.filter((s) => s.nodeId === 'n_review');
   assert.equal(reviews.length, 2);
-  assert.notEqual(reviews[0].model, OPUS);
-  assert.deepEqual([reviews[1].model, reviews[1].effort], [OPUS, 'high']);
+  assert.notEqual(reviews[0].model, SONNET);
+  assert.deepEqual([reviews[1].model, reviews[1].effort], [SONNET, 'high']);
   // Each execution's row keeps the selection it started with (the Agents tab labels cycles from it):
   // cycle 1 is not relabelled by the switch. '' = the node inherited the default.
   const id = run.orch.getState().id;
   for (const steps of [run.orch.getState().steps, readPipelineForResume(id).steps]) {
     const row = (key) => steps.find((s) => s.key === key);
     assert.deepEqual([row('x:n_review:1').model, row('x:n_review:1').effort], [reviews[0].model ?? '', reviews[0].effort ?? '']);
-    assert.deepEqual([row('x:n_review:2').model, row('x:n_review:2').effort], [OPUS, 'high']);
+    assert.deepEqual([row('x:n_review:2').model, row('x:n_review:2').effort], [SONNET, 'high']);
   }
 });
 

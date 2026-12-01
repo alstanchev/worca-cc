@@ -50,6 +50,52 @@ test('stageChangeError checks only touched fields, the merged model/effort pair 
   assert.equal(stageChangeError({ ...cell, model: 'gone-model' }, { subagentModel: 'opus' }, MODELS), '');
 });
 
+test('applyModelSwitch: a switched model is the run\'s own pick (#1450 modelSource); other changes keep the source', () => {
+  const cells = (list) => ({ version: 2, steps: [], graph: { wires: [], nodes: list } });
+  const m = cells([
+    { id: 'a', kind: 'agent', model: 'claude-opus-5-5', effort: '', modelSource: 'worca-default' },
+    { id: 'b', kind: 'agent', model: 'claude-opus-5-5', effort: '', modelSource: 'worca-default' },
+    { id: 'c', kind: 'agent', model: 'claude-sonnet-5-5', effort: '', modelSource: 'template' },
+    { id: 'old', kind: 'agent', model: '', effort: '' },   // a manifest from before the field
+    { id: 'same', kind: 'agent', model: 'claude-opus-5-5', effort: '', modelSource: 'worca-default' },
+  ]);
+  const { manifest: next } = applyModelSwitch(m, {
+    a: { model: 'claude-sonnet-5-5' }, b: { effort: 'high', subagentModel: 'opus' }, c: { model: '' },
+    old: { model: 'claude-opus-5-5' }, same: { model: 'claude-opus-5-5' },
+  });
+  const src = (id) => next.graph.nodes.find((n) => n.id === id).modelSource;
+  assert.equal(src('a'), 'run', 'a person chose it: not the Worca default it replaced');
+  assert.equal(src('b'), 'worca-default', 'an effort or sub-agent change leaves who chose the model');
+  assert.equal(src('c'), 'run', 'back to the default is the run\'s pick too: the template no longer names the model');
+  assert.equal(src('old'), 'run', 'a pre-#1450 cell gains it, so the premium gate does not read "nobody chose"');
+  assert.equal(src('same'), 'worca-default', 'naming the model it already has changes nothing');
+  assert.equal(m.graph.nodes[0].modelSource, 'worca-default', 'the input manifest is untouched');
+});
+
+test('a step pinned to another harness is checked on its own harness, not the run\'s (per-step harness)', () => {
+  const pinned = { version: 2, steps: [], graph: { wires: [], nodes: [
+    { id: 'a', kind: 'agent', label: 'Plan', model: 'claude-opus-5-5', effort: '' },
+    { id: 'b', kind: 'agent', label: 'Review', model: 'gpt-5.5', effort: '', engine: 'codex' },
+  ] } };
+  const catalog = [
+    { id: 'claude-opus-5-5', engine: 'claude', efforts: ['medium', 'high', 'max'] },
+    { id: 'claude-sonnet-5-5', engine: 'claude', efforts: ['medium', 'high', 'max'] },
+    { id: 'gpt-5.5', engine: 'codex', efforts: ['minimal', 'low', 'medium', 'high'] },
+    { id: 'gpt-5.5-mini', engine: 'codex', efforts: ['minimal', 'low', 'medium', 'high'] },
+  ];
+  const stages = switchableStages({ manifest: pinned, steps: [] });
+  assert.deepEqual(stages.map((s) => [s.nodeId, s.engine]), [['a', undefined], ['b', 'codex']]);
+  const refused = (changes, re) => assert.throws(() => validateChanges(stages, changes, catalog, { engine: 'claude' }),
+    (e) => e.code === 'INVALID_SELECTION' && re.test(e.message));
+  // The run's engine's model would be dropped at spawn on the step's harness: refused, naming that harness.
+  refused({ b: { model: 'claude-sonnet-5-5' } }, /Review: model "claude-sonnet-5-5" runs on .*, not on OpenAI Codex \(this step's harness\)/);
+  assert.deepEqual(validateChanges(stages, { b: { model: 'gpt-5.5-mini', effort: 'low' } }, catalog, { engine: 'claude' }),
+    { b: { model: 'gpt-5.5-mini', effort: 'low' } }, 'a model and an effort of its own harness pass');
+  refused({ b: { subagentModel: 'opus' } }, /OpenAI Codex does not take a sub-agent model/);
+  // An unpinned step keeps the run's engine and its wording.
+  refused({ a: { model: 'gpt-5.5' } }, /Plan: model "gpt-5\.5" runs on .*, not on Claude Code \(this run's engine\)/);
+});
+
 test('applyModelSwitch rewrites graph cells AND the derived steps cells; no-op changes are dropped', () => {
   const { manifest: next, changed } = applyModelSwitch(manifest, {
     n_refine: { model: 'claude-opus-5-5', effort: 'high', subagentModel: 'opus' },

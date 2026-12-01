@@ -179,7 +179,7 @@ app.get('/api/schedules/after-candidates', (req, res) => {
     // a point ended and resolveAfterRef refuses it under done, so it is no candidate.
     const rows = getDb().prepare(`SELECT id, title, status FROM pipelines WHERE ${where}
       AND (status IN ('created', 'starting', 'running', 'pausing', 'paused') OR (status = 'interrupted' AND resume_point IS NOT NULL))
-      AND archived_at IS NULL ORDER BY started_at DESC LIMIT 50`)
+      AND archived_at IS NULL AND is_test IS NULL ORDER BY started_at DESC LIMIT 50`)
       .all(workspaceId || projectKey(projectDir));
     const byPipeline = new Map(rows.map((r) => [r.id, { pipelineId: r.id, runId: null, title: r.title || null, status: r.status }]));
     for (const r of runs.values()) {
@@ -261,7 +261,7 @@ app.delete('/api/schedules/:id', async (req, res) => {
   res.status(r.status).json(r.body);
 });
 
-// POST /api/schedules/:id/run-now — start a ticket now, or one extra occurrence of a series.
+// POST /api/schedules/:id/run-now — start a ticket now, or one extra run of a series (not an occurrence).
 app.post('/api/schedules/:id/run-now', async (req, res) => {
   const r = await scheduleVerb('run-now', req.params.id, {}, { by: actorOf(req) });
   res.status(r.status).json(r.body);

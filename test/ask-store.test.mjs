@@ -19,6 +19,7 @@ import {
   attachmentPath, attachmentSourcePath, attachmentSourceOrigin,
   linkRun, updateRunLink, listRunLinks,
   listThreadsPage, setArchived, setPinned, THREAD_SORTS, switchThreadEngine,
+  supersedeRefusal, appendSupersedingMessage, firstUserText, SUPERSEDE_MAX_AGE_MS,
 } from '../src/core/ask/store.mjs';
 
 const HOME = useTempHome(after);
@@ -368,6 +369,21 @@ test('addThreadTotals: sums every turn (null cost adds 0 but counts), usage.ctx 
       assert.equal(tot.ctxWindow, 200000, 'a model switch replaces it');
       assert.equal(getThread(t.id).totals.ctxWindow, 200000, 'rowToThread surfaces it');
     } },
+    { name: 'addThreadTotals: sessionCost (#1479) REPLACES the session\'s last running total; a turn without one, or a garbage one, leaves it', run: () => {
+      const t = createThread({});
+      let tot = addThreadTotals(t.id, { costUsd: 0.05, usage: null });
+      assert.equal('sessionCost' in tot, false, 'never reported: absent');
+      tot = addThreadTotals(t.id, { costUsd: 0.05, usage: null, sessionCost: { sessionId: 'sess-1', usd: 0.05 } });
+      assert.deepEqual(tot.sessionCost, { sessionId: 'sess-1', usd: 0.05 });
+      tot = addThreadTotals(t.id, { costUsd: 0.03, usage: null, sessionCost: { sessionId: 'sess-1', usd: 0.08 } });
+      assert.deepEqual(tot.sessionCost, { sessionId: 'sess-1', usd: 0.08 }, 'the later total replaces, never sums');
+      assert.equal(tot.costUsd, 0.13, 'the chat total books the turns, not the session totals');
+      for (const sessionCost of [null, { sessionId: '', usd: 1 }, { sessionId: 'sess-1', usd: NaN }, { sessionId: 'sess-1', usd: '2' }, { usd: 1 }]) {
+        tot = addThreadTotals(t.id, { costUsd: 0, usage: null, sessionCost });
+        assert.deepEqual(tot.sessionCost, { sessionId: 'sess-1', usd: 0.08 }, JSON.stringify(sessionCost));
+      }
+      assert.deepEqual(getThread(t.id).totals.sessionCost, { sessionId: 'sess-1', usd: 0.08 }, 'rowToThread surfaces it');
+    } },
   ]);
 });
 
@@ -482,6 +498,19 @@ test('run links: insert, update, list', () => {
   linkRun(t.id, { runId: 'run-b' });
   assert.deepEqual(listRunLinks(t.id).map((x) => x.runId).sort(), ['run-a', 'run-b'], 'both links present (order not pinned: created_at can share a millisecond)');
   assert.throws(() => linkRun(t.id, { runId: 'run-a' }), /UNIQUE|PRIMARY/);
+});
+
+test('a list row names the runs its chat started (run cards), oldest first; a tracked run is not one', () => {
+  const t = createThread({ title: 'started-refs one' });
+  linkRun(t.id, { runId: 'run-s1', cardId: 'card_00000001', pipelineId: 'aa11' });
+  linkRun(t.id, { runId: 'run-t1' });                       // track_run: no card
+  linkRun(t.id, { runId: 'run-s2', cardId: 'card_00000002' });
+  const row = listThreadsPage({ query: 'started-refs' }).threads.find((x) => x.id === t.id);
+  assert.deepEqual(row.startedRunRefs.map((r) => r.runId).sort(), ['run-s1', 'run-s2']);
+  assert.deepEqual(row.startedRunRefs.find((r) => r.runId === 'run-s1'), { runId: 'run-s1', pipelineId: 'aa11' });
+  assert.equal(row.startedRunRefs.find((r) => r.runId === 'run-s2').pipelineId, null, 'no pipeline id before the first state');
+  const bare = createThread({ title: 'started-refs none' });
+  assert.deepEqual(listThreadsPage({ query: 'started-refs none' }).threads.find((x) => x.id === bare.id).startedRunRefs, []);
 });
 
 test('deleteThread cascades rows and removes the attachment directory', () => {
@@ -812,7 +841,7 @@ test('appendMessage keeps a reply\'s engine; switchThreadEngine moves the chat a
   updateThread(t.id, { model: 'gpt-5.5', effort: 'low', engine: 'codex', sessionId: 'codex:abc' });
   appendMessage(t.id, { role: 'user', text: 'u' });
   const a = appendMessage(t.id, { role: 'assistant', text: 'x', status: 'done', model: 'gpt-5.5', effort: 'low', engine: 'codex' });
-  addThreadTotals(t.id, { costUsd: 1.5, usage: { input: 10, output: 5, ctx: 180_000, ctxWindow: 200_000 } });
+  addThreadTotals(t.id, { costUsd: 1.5, usage: { input: 10, output: 5, ctx: 180_000, ctxWindow: 200_000 }, sessionCost: { sessionId: 'codex:abc', usd: 1.5 } });
   assert.equal(getMessage(a.id).engine, 'codex');
   assert.equal(listMessages(t.id)[0].engine, null, 'a user row has none');
   const { thread, message } = switchThreadEngine(t.id, { engine: 'claude', model: 'claude-opus-5-5', effort: 'high',
@@ -822,6 +851,7 @@ test('appendMessage keeps a reply\'s engine; switchThreadEngine moves the chat a
   assert.deepEqual(message.blocks[0].engineSwitch, { from: 'codex', to: 'claude' });
   assert.deepEqual([thread.totals.costUsd, thread.totals.turns, thread.totals.input], [1.5, 1, 10], 'the chat total spans every engine');
   assert.deepEqual(['ctx' in thread.totals, 'ctxWindow' in thread.totals], [false, false], 'the context meter starts over');
+  assert.equal('sessionCost' in thread.totals, false, 'no session, no session total');
   assert.throws(() => switchThreadEngine('ask_ffffffff', { engine: 'claude', model: 'm', effort: 'high', text: 't', blocks: [] }), /unknown thread/);
   assert.equal(listMessages(t.id).length, 3, 'nothing half-written');
 });
@@ -836,4 +866,142 @@ test('a generic binary keeps its original extension on disk; attachmentPath and 
   assert.ok(existsSync(join(attachmentsDir(t.id), `${bare.id}.bin`)));
   assert.equal(attachmentPath(t.id, z.id), join(attachmentsDir(t.id), `${z.id}.zip`));
   assert.deepEqual(readAttachmentRaw(t.id, z.id).buffer, data);
+});
+
+// ---- a voice merge replaces the fragment turn (docs/speech.md): hidden with a flag, never deleted ----
+function fragmentThread({ replyBlocks = [{ kind: 'tool', id: 'toolu_1', name: 'mcp__worca__list_runs', status: 'done' }], status = 'done' } = {}) {
+  const t = createThread();
+  const first = appendMessage(t.id, { role: 'user', text: 'earlier question' });
+  appendMessage(t.id, { role: 'assistant', text: 'earlier answer', status: 'done' });
+  const frag = appendMessage(t.id, { role: 'user', text: 'Do you know how' });
+  const reply = appendMessage(t.id, { role: 'assistant', text: '', status: 'streaming' });
+  if (status !== 'streaming') finishMessage(reply.id, { text: 'I know many things.', blocks: replyBlocks, status, reason: null, usage: null, costUsd: null, durationMs: 5 });
+  else if (replyBlocks.length) setMessageBlocks(reply.id, replyBlocks);
+  return { t, first, frag, reply };
+}
+const merged = { role: 'user', text: 'Do you know how to bake bread?' };
+const flags = (id) => listMessages(id).map((m) => [m.id, m.supersededBy]);
+
+test('appendSupersedingMessage: the fragment and its reply get superseded_by = the new id, in seq order; nothing is deleted', () => {
+  const { t, first, frag, reply } = fragmentThread();
+  assert.equal(supersedeRefusal(t.id, frag.id), null);
+  const r = appendSupersedingMessage(t.id, merged, frag.id);
+  assert.equal(r.message.role, 'user');
+  assert.equal(r.message.text, merged.text);
+  assert.equal(r.message.supersededBy, null);
+  assert.deepEqual(r.superseded, [frag.id, reply.id]);
+  const rows = listMessages(t.id);
+  assert.equal(rows.length, 5, 'listMessages returns hidden rows too');
+  assert.deepEqual(rows.map((m) => m.supersededBy), [null, null, r.message.id, r.message.id, null]);
+  assert.equal(getMessage(frag.id).supersededBy, r.message.id);
+  assert.equal(firstUserText(t.id), first.text);
+});
+
+test('supersedeRefusal / appendSupersedingMessage refuse and write nothing (S1, S5)', async () => {
+  const refused = (t, id, opts, reason = /./) => {
+    const before = flags(t.id);
+    const why = supersedeRefusal(t.id, id, opts);
+    assert.ok(why, 'refused');
+    assert.equal(why.code, 'supersede-refused');
+    assert.match(why.error, /^the earlier message cannot be replaced: /);
+    assert.match(why.error, reason);
+    if (!opts) {
+      assert.throws(() => appendSupersedingMessage(t.id, merged, id), (e) => e.code === 'supersede-refused');
+      assert.deepEqual(flags(t.id), before, 'no row, no flag');
+    }
+  };
+  await checkRows([
+    { name: 'not the newest user row', run: () => { const { t, first } = fragmentThread(); refused(t, first.id, undefined, /not the newest/); } },
+    { name: 'a row of another thread', run: () => { const a = fragmentThread(); const b = fragmentThread(); refused(b.t, a.frag.id); } },
+    { name: 'a missing id', run: () => { const { t } = fragmentThread(); refused(t, 'askm_00000000'); } },
+    { name: 'an assistant id', run: () => { const { t, reply } = fragmentThread(); refused(t, reply.id); } },
+    { name: 'a synthetic event row', run: () => {
+      const t = createThread();
+      const ev = appendMessage(t.id, { role: 'user', text: '[worca event] x', blocks: [{ kind: 'notice', synthetic: true, text: 'Saved.' }] });
+      refused(t, ev.id);
+    } },
+    { name: 'a fragment that carried a file', run: () => {
+      const { t, frag } = fragmentThread();
+      setMessageBlocks(frag.id, [{ kind: 'where', label: 'Projects', icon: 'project' }, { kind: 'attachment', id: 'askatt_1', name: 'a.md', bytes: 2, attKind: 'text', mime: 'text/markdown' }]);
+      refused(t, frag.id, undefined, /carried a file or a quote/);
+    } },
+    { name: 'a fragment that carried a quote', run: () => {
+      const t = createThread();
+      const frag = appendMessage(t.id, { role: 'user', text: '> the quoted line\n\nlook at this and' });
+      appendMessage(t.id, { role: 'assistant', text: 'ok', status: 'done' });
+      refused(t, frag.id, undefined, /carried a file or a quote/);
+    } },
+    { name: 'a fragment with only its where block may be replaced', run: () => {
+      const { t, frag } = fragmentThread();
+      setMessageBlocks(frag.id, [{ kind: 'where', label: 'Projects', icon: 'project' }]);
+      assert.equal(supersedeRefusal(t.id, frag.id), null);
+    } },
+    { name: 'a fragment with its where block and the Refiner switch stamp may be replaced; the merged row keeps its own blocks', run: () => {
+      const { t, frag } = fragmentThread();
+      setMessageBlocks(frag.id, [{ kind: 'where', label: 'Projects', icon: 'project' }, { kind: 'story-switch', on: true }]);
+      assert.equal(supersedeRefusal(t.id, frag.id), null);
+      const r = appendSupersedingMessage(t.id, { ...merged, blocks: [{ kind: 'where', label: 'Projects', icon: 'project' }] }, frag.id);
+      assert.equal(getMessage(frag.id).supersededBy, r.message.id);
+      assert.deepEqual(r.message.blocks, [{ kind: 'where', label: 'Projects', icon: 'project' }], 'the stamp comes from the merged draft, not the fragment');
+    } },
+    { name: 'a stamped fragment that carried a file is still refused', run: () => {
+      const { t, frag } = fragmentThread();
+      setMessageBlocks(frag.id, [{ kind: 'story-switch', on: true }, { kind: 'attachment', id: 'askatt_1', name: 'a.md', bytes: 2, attKind: 'text', mime: 'text/markdown' }]);
+      refused(t, frag.id, undefined, /carried a file or a quote/);
+    } },
+    { name: 'already superseded', run: () => {
+      const { t, frag } = fragmentThread();
+      const r = appendSupersedingMessage(t.id, merged, frag.id);
+      appendMessage(t.id, { role: 'assistant', text: 'bread', status: 'done' });
+      refused(t, frag.id, undefined, /already replaced/);
+      assert.equal(supersedeRefusal(t.id, r.message.id), null, 'the merged message itself may be replaced again');
+    } },
+    { name: 'a reply still streaming', run: () => { const { t, frag } = fragmentThread({ status: 'streaming', replyBlocks: [] }); refused(t, frag.id); } },
+    { name: 'a card block', run: () => { const { t, frag } = fragmentThread({ replyBlocks: [{ kind: 'card', id: 'card_1', state: 'proposed', card: { type: 'run' } }] }); refused(t, frag.id); } },
+    { name: 'a write tool (mcp__worca__propose_run)', run: () => { const { t, frag } = fragmentThread({ replyBlocks: [{ kind: 'tool', id: 'toolu_2', name: 'mcp__worca__propose_run', status: 'done' }] }); refused(t, frag.id); } },
+    { name: 'an agent block', run: () => { const { t, frag } = fragmentThread({ replyBlocks: [{ kind: 'agent', id: 'a1', name: 'Task', status: 'done' }] }); refused(t, frag.id); } },
+    { name: 'a system row between (an engine switch)', run: () => {
+      const { t, frag } = fragmentThread();
+      appendMessage(t.id, { role: 'system', text: 'Switched', blocks: [{ kind: 'notice', text: 'Switched' }] });
+      refused(t, frag.id, undefined, /something happened/);
+    } },
+    { name: 'older than SUPERSEDE_MAX_AGE_MS', run: () => {
+      assert.equal(SUPERSEDE_MAX_AGE_MS, 120_000);
+      const { t, frag } = fragmentThread();
+      assert.equal(supersedeRefusal(t.id, frag.id, { now: Date.parse(frag.createdAt) + 119_000 }), null);
+      refused(t, frag.id, { now: Date.parse(frag.createdAt) + 121_000 });
+    } },
+  ]);
+});
+
+test('re-check inside the tx (S2): a block that turns unsafe after the check makes the write refuse and write nothing', () => {
+  const { t, frag, reply } = fragmentThread();
+  assert.equal(supersedeRefusal(t.id, frag.id), null);
+  setMessageBlocks(reply.id, [{ kind: 'tool', id: 'toolu_9', name: 'mcp__worca__remember', status: 'done' }]);
+  const before = flags(t.id);
+  assert.throws(() => appendSupersedingMessage(t.id, merged, frag.id), (e) => e.code === 'supersede-refused' && /cannot be replaced/.test(e.message));
+  assert.deepEqual(flags(t.id), before);
+});
+
+test('appendSupersedingMessage takes the caller\'s now: a re-check at the same instant cannot disagree with the pre-check', () => {
+  const { t, frag } = fragmentThread();
+  const at = Date.parse(frag.createdAt) + 119_999;
+  assert.equal(supersedeRefusal(t.id, frag.id, { now: at }), null);
+  const r = appendSupersedingMessage(t.id, merged, frag.id, { now: at });
+  assert.equal(getMessage(frag.id).supersededBy, r.message.id);
+  const late = fragmentThread();
+  assert.throws(() => appendSupersedingMessage(late.t.id, merged, late.frag.id, { now: Date.parse(late.frag.createdAt) + 121_000 }),
+    (e) => e.code === 'supersede-refused' && /too old/.test(e.message));
+});
+
+test('hidden rows are skipped by firstUserText and the History search (S4)', () => {
+  const tag = `sup${Date.now().toString(36)}`;
+  const t = createThread();
+  const frag = appendMessage(t.id, { role: 'user', text: `${tag}fragment how` });
+  appendMessage(t.id, { role: 'assistant', text: `${tag}reply text`, status: 'done' });
+  appendSupersedingMessage(t.id, { role: 'user', text: 'the whole question' }, frag.id);
+  assert.equal(firstUserText(t.id), 'the whole question');
+  assert.equal(listThreads({ query: `${tag}fragment` }).length, 0);
+  assert.equal(listThreads({ query: `${tag}reply` }).length, 0);
+  assert.equal(countThreads({ query: `${tag}reply` }), 0);
 });

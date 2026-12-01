@@ -67,14 +67,20 @@ async function resume(dir, id) {
 test('a model switch while paused: new model, effort and sub-agent policy, fresh session', { timeout: 120000 }, async () => {
   const { dir, id, pausedSpawn } = await pausedOnPlanner('msw-resume');
   await switchPausedRunModels(id, {
-    changes: { [pausedSpawn.nodeId]: { model: 'claude-opus-5-5', effort: 'high', subagentModel: 'opus', subagentEffort: 'medium' } },
+    // The planner paused on Worca's default for its role (#1450: Opus 5.5), so the switch names another model.
+    changes: { [pausedSpawn.nodeId]: { model: 'claude-sonnet-5-5', effort: 'high', subagentModel: 'opus', subagentEffort: 'medium' } },
     projectDirFor: () => dir,
   });
   const spawns = await resume(dir, id);
   const again = spawns.find((s) => s.executionId === pausedSpawn.executionId);
   assert.ok(again, 'the paused execution re-ran');
   assert.equal(again.resume, null, 'no --resume of the old session');
-  assert.deepEqual([again.model, again.effort, again.subagentModel, again.subagentEffort], ['claude-opus-5-5', 'high', 'opus', 'medium']);
+  assert.notEqual(pausedSpawn.model, 'claude-sonnet-5-5', 'precondition: the switch changes the model');
+  assert.deepEqual([again.model, again.effort, again.subagentModel, again.subagentEffort], ['claude-sonnet-5-5', 'high', 'opus', 'medium']);
+  // #1450: the switched model is the run's own pick on the saved manifest, so the resume never reads it as a Worca default.
+  const cell = readPipelineForResume(id).resumePoint?.manifest?.graph?.nodes?.find((n) => n.id === pausedSpawn.nodeId)
+    ?? JSON.parse(readPipelineForResume(id).row.stepper).graph.nodes.find((n) => n.id === pausedSpawn.nodeId);
+  assert.equal(cell.modelSource, 'run');
 });
 
 test('without a model change the paused session is still re-attached (regression guard)', { timeout: 120000 }, async () => {

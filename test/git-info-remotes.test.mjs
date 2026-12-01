@@ -6,9 +6,9 @@ import assert from 'node:assert/strict';
 import {
   parseRemoteUrl, remoteRepoSlug, sameRepo, listRemotes, listRemoteBranches, prBaseBranch, prHeadRef,
   pushBranch, createPr, ghRepoAccess, ghForkRepo, prMergeable, findPrForBranch, prLifecycleState, prProviderFor, prHostsAvailable, anyPrHost,
-  markPrReady, closePr, _testing as gitInfo,
-} from '../src/core/git-info.mjs';
-import { forgeOf, forgeOfPrUrl, prNumberFromUrl, prIdentity, parsePrRef, prRefMatches } from '../src/core/forge.mjs';
+  markPrReady, closePr, lookupPrForBranch, _testing as gitInfo, branchPushedTo, withRefSnapshot } from '../src/core/git-info.mjs';
+import { _testing as hostLimits } from '../src/core/host-rate-limit.mjs';
+import { forgeOf, forgeOfPrUrl, prNumberFromUrl, prIdentity, parsePrRef, prRefMatches, sshUrlHost } from '../src/core/forge.mjs';
 import * as azurePr from '../src/core/pr/azure.mjs';
 import * as bitbucketPr from '../src/core/pr/bitbucket.mjs';
 import { execFileSync } from 'node:child_process';
@@ -48,6 +48,25 @@ test('remote URL helpers: parseRemoteUrl forms/nulls, remoteRepoSlug, sameRepo, 
     { name: 'parseRemoteUrl returns null for local paths and junk', run: () => {
       for (const u of ['', '/srv/git/repo.git', '../other', 'C:\\repos\\x', 'C:/repos/x', 'file:///srv/git/repo.git', 'https://github.com/only-owner', null]) {
         assert.equal(parseRemoteUrl(u), null, String(u));
+      }
+    } },
+    { name: 'sshUrlHost finds the host of ssh URLs only and swaps it in place', run: () => {
+      const rows = [
+        ['git@github-me:o/r.git', 'github-me', 'git@github.com:o/r.git'],
+        ['github-me:o/r', 'github-me', 'github.com:o/r'],
+        ['git@github-me:/o/r.git', 'github-me', 'git@github.com:/o/r.git'],
+        ['ssh://git@gh-work/o/r.git', 'gh-work', 'ssh://git@github.com/o/r.git'],
+        ['ssh://git@gh-work:2222/o/r.git', 'gh-work', 'ssh://git@github.com:2222/o/r.git'],
+        ['git+ssh://git@gh-work/o/r', 'gh-work', 'git+ssh://git@github.com/o/r'],
+        ['ssh+git://gh-work/o/r', 'gh-work', 'ssh+git://github.com/o/r'],
+      ];
+      for (const [url, host, swapped] of rows) {
+        const got = sshUrlHost(url);
+        assert.equal(got?.host, host, url);
+        assert.equal(got.withHost('github.com'), swapped, url);
+      }
+      for (const u of ['https://github.com/o/r.git', 'git://host/o/r.git', 'file:///srv/r.git', 'C:/repos/x', 'C:\\repos\\x', '/srv/git/r.git', '', null]) {
+        assert.equal(sshUrlHost(u), null, String(u));
       }
     } },
     { name: 'remoteRepoSlug omits github.com and keeps other hosts; sameRepo is case-insensitive', run: () => {
@@ -110,6 +129,87 @@ test('listRemotes: parses git remote -v (push URL wins); empty output and git fa
       gitInfo.setRunner(() => fail('fatal: not a git repository', 128));
       assert.deepEqual(await listRemotes('/nope'), { ok: false, remotes: [], error: 'fatal: not a git repository' });
       assert.deepEqual(await listRemotes(''), { ok: false, remotes: [], error: 'projectDir is required' });
+    } },
+  ]);
+});
+
+test('listRemotes: an ~/.ssh/config Host alias names the real host (ssh -G); never spawned for a known host', async () => {
+  /** A runner answering `git remote -v` with `lines` and `ssh -G` from `hostnames` (alias → HostName); records ssh calls. */
+  const scripted = (lines, hostnames = {}, sshCalls = []) => (cmd, args) => {
+    if (cmd === 'ssh') {
+      sshCalls.push(args);
+      const host = args[args.length - 1];
+      return okOut(`user git\nhostname ${hostnames[host] ?? host.toLowerCase()}\nport 22\n`);
+    }
+    return okOut([...lines, ''].join('\n'));
+  };
+  await checkRows([
+    { name: 'scp-style and ssh:// aliases resolve to GitHub; the URLs stay as written', run: async () => {
+      const sshCalls = [];
+      gitInfo.setRunner(scripted([
+        'origin\tgit@github-me:me/repo.git (fetch)',
+        'origin\tgit@github-me:me/repo.git (push)',
+        'work\tssh://git@gh-work:22/acme/api.git (fetch)',
+        'work\tssh://git@gh-work:22/acme/api.git (push)',
+      ], { 'github-me': 'github.com', 'gh-work': 'github.com' }, sshCalls));
+      const { remotes } = await listRemotes('/repo');
+      assert.deepEqual(remotes.map((r) => [r.name, r.host, r.slug, r.forge]),
+        [['origin', 'github.com', 'me/repo', 'github'], ['work', 'github.com', 'acme/api', 'github']]);
+      assert.equal(remotes[0].pushUrl, 'git@github-me:me/repo.git', 'git keeps pushing through the alias');
+      assert.deepEqual(sshCalls, [['-G', '--', 'github-me'], ['-G', '--', 'gh-work']]);
+    } },
+    { name: 'an Azure DevOps alias re-parses with the real host (org/project/repo)', run: async () => {
+      gitInfo.setRunner(scripted([
+        'origin\tgit@ado-me:v3/acme/Shop/api (fetch)',
+        'origin\tgit@ado-me:v3/acme/Shop/api (push)',
+      ], { 'ado-me': 'ssh.dev.azure.com' }));
+      const [r] = (await listRemotes('/repo')).remotes;
+      assert.deepEqual([r.forge, r.org, r.project, r.repo], ['azure', 'acme', 'Shop', 'api']);
+    } },
+    { name: 'https URLs, known forge hosts and non-hosted remotes never spawn ssh', run: async () => {
+      const sshCalls = [];
+      gitInfo.setRunner(scripted([
+        'a\thttps://ghe.corp/o/r.git (fetch)', 'a\thttps://ghe.corp/o/r.git (push)',
+        'b\tgit@github.com:o/r.git (fetch)', 'b\tgit@github.com:o/r.git (push)',
+        'c\t/srv/git/repo.git (fetch)', 'c\t/srv/git/repo.git (push)',
+      ], {}, sshCalls));
+      await listRemotes('/repo');
+      assert.deepEqual(sshCalls, []);
+    } },
+    { name: 'a host that is not an alias, an ssh failure or a junk answer keeps the host as written', run: async () => {
+      gitInfo.setRunner(scripted(['g\tgit@ghe.corp:o/r.git (fetch)', 'g\tgit@ghe.corp:o/r.git (push)']));
+      assert.equal((await listRemotes('/repo')).remotes[0].slug, 'ghe.corp/o/r');
+      gitInfo.setRunner((cmd) => (cmd === 'ssh' ? fail('ssh: not found', 127) : okOut('o\tgit@gh-x:o/r.git (fetch)\no\tgit@gh-x:o/r.git (push)\n')));
+      assert.equal((await listRemotes('/repo')).remotes[0].host, 'gh-x');
+      gitInfo.setRunner((cmd) => (cmd === 'ssh' ? okOut('hostname -oProxyCommand=x\n') : okOut('o\tgit@gh-y:o/r.git (fetch)\no\tgit@gh-y:o/r.git (push)\n')));
+      assert.equal((await listRemotes('/repo')).remotes[0].host, 'gh-y', 'a HostName that is not a host name is ignored');
+    } },
+    { name: 'a host shaped like an option is never passed to ssh', run: async () => {
+      const sshCalls = [];
+      gitInfo.setRunner(scripted(['x\tgit@-oProxyCommand=evil:o/r.git (fetch)', 'x\tgit@-oProxyCommand=evil:o/r.git (push)'], {}, sshCalls));
+      await listRemotes('/repo');
+      assert.deepEqual(sshCalls, []);
+    } },
+    { name: 'a failed or timed-out lookup is not cached: the next call asks again', run: async () => {
+      let sshCalls = 0;
+      let sshUp = false;
+      gitInfo.setRunner((cmd) => {
+        if (cmd !== 'ssh') return okOut('o\tgit@github-me:me/repo.git (fetch)\no\tgit@github-me:me/repo.git (push)\n');
+        sshCalls++;
+        return sshUp ? okOut('hostname github.com\n') : fail('timed out', null);
+      });
+      assert.equal((await listRemotes('/repo')).remotes[0].host, 'github-me');
+      sshUp = true;
+      assert.equal((await listRemotes('/repo')).remotes[0].host, 'github.com');
+      await listRemotes('/repo');
+      assert.equal(sshCalls, 2, 'the real answer is kept');
+    } },
+    { name: 'each alias is asked once per process (until reset)', run: async () => {
+      const sshCalls = [];
+      gitInfo.setRunner(scripted(['o\tgit@github-me:me/repo.git (fetch)', 'o\tgit@github-me:me/repo.git (push)'], { 'github-me': 'github.com' }, sshCalls));
+      await listRemotes('/repo');
+      await listRemotes('/other');
+      assert.equal(sshCalls.length, 1);
     } },
   ]);
 });
@@ -692,4 +792,105 @@ test('prRefMatches: number via pr_number or URL tail; slug owner/repo incl. Azur
   assert.equal(prRefMatches(parsePrRef('nope/api#9'), az), false);
   assert.equal(prRefMatches(null, gh), false);
   assert.equal(prRefMatches(parsePrRef('12'), null), false);
+});
+
+// ── Azure DevOps and Bitbucket failures are failures, never "no PR" (#1727) ──
+
+const BB_PR = 'https://bitbucket.org/acme/api/pull-requests/12';
+const ADO_PR = 'https://dev.azure.com/acme/Shop/_git/api/pullrequest/9';
+const hostRes = (status, body, headers = {}) => ({ status, ok: status >= 200 && status < 300,
+  headers: { get: (k) => headers[k.toLowerCase()] ?? null }, json: async () => body, text: async () => JSON.stringify(body) });
+/** Run `fn` with host limit windows in a temp dir and a clock the test moves. */
+async function withLimits(fn) {
+  const dir = await mkdtemp(join(tmpdir(), 'worca-remotes-limits-'));
+  let at = Date.parse('2026-11-15T12:00:00Z');
+  gitInfo.setRunner(() => fail('no gh or git call is expected', 1));
+  hostLimits.useDir(dir);
+  hostLimits.setNow(() => at);
+  try { await fn({ now: () => at, advance: (ms) => { at += ms; } }); }
+  finally { bitbucketPr._testing.reset(); azurePr._testing.reset(); hostLimits.reset(); await rm(dir, { recursive: true, force: true }); }
+}
+
+test('a 429 from Bitbucket on a recorded PR is a failure, not no PR', () => withEnv({ ...NO_ADO, WORCA_BB_TOKEN: 't' }, () => withLimits(async ({ now }) => {
+  const calls = [];
+  bitbucketPr._testing.setFetch(async (url) => { calls.push(url); return hostRes(429, { error: { message: 'Rate limit for this resource has been exceeded' } }); });
+  const opts = { projectDir: '/r', head: 'feat', prUrl: BB_PR };
+  const r = await lookupPrForBranch(opts);
+  assert.deepEqual(r, { ok: false, reason: 'rate-limited', retryAt: now() + 15 * 60_000 });
+  assert.deepEqual(await lookupPrForBranch(opts), r, 'held: the same answer');
+  assert.equal(calls.length, 1, 'the held read made no request');
+  assert.equal(await prLifecycleState({ projectDir: '/r', prUrl: BB_PR }), null, 'other callers keep their null');
+})));
+
+test('Azure DevOps 429 with Retry-After: 120 holds reads for 120 s and lets a POST through', () => withEnv({ ...NO_ADO, WORCA_ADO_TOKEN: 'pat' }, () => withLimits(async ({ now, advance }) => {
+  const calls = [];
+  let status = 429;
+  azurePr._testing.setFetch(async (url, init = {}) => {
+    calls.push(init.method || 'GET');
+    if ((init.method || 'GET') === 'POST') return hostRes(201, { pullRequestId: 5 });
+    return status === 429 ? hostRes(429, null, { 'retry-after': '120' }) : hostRes(200, { pullRequestId: 9, status: 'completed' });
+  });
+  const opts = { projectDir: '/r', head: 'feat', prUrl: ADO_PR };
+  const retryAt = now() + 120_000;
+  assert.deepEqual(await lookupPrForBranch(opts), { ok: false, reason: 'rate-limited', retryAt });
+  status = 200;
+  advance(119_000);
+  assert.deepEqual(await lookupPrForBranch(opts), { ok: false, reason: 'rate-limited', retryAt });
+  const made = await createPr({ projectDir: '/r', base: 'main', head: 'feat', title: 'T',
+    baseRemote: { name: 'origin', host: 'dev.azure.com', org: 'acme', project: 'Shop', owner: 'acme/Shop', repo: 'api', forge: 'azure' } });
+  assert.equal(made.ok, true, 'a write is never held');
+  assert.deepEqual(calls, ['GET', 'POST']);
+  advance(1_000);
+  assert.equal((await lookupPrForBranch(opts)).pr.state, 'MERGED', 'the first read after the wait asks');
+  assert.deepEqual(calls, ['GET', 'POST', 'GET']);
+})));
+
+test('network error and 401 are failures; a 404 is no PR', () => withEnv({ ...NO_ADO, WORCA_BB_TOKEN: 't', WORCA_ADO_TOKEN: 'pat' }, () => withLimits(async () => {
+  await checkRows([
+    ...[['Bitbucket', bitbucketPr, BB_PR], ['Azure DevOps', azurePr, ADO_PR]].flatMap(([name, host, prUrl]) => {
+      const lookup = async (fake) => { host._testing.setFetch(fake); return lookupPrForBranch({ projectDir: '/r', head: 'feat', prUrl }); };
+      return [
+        { name: `${name}: network`, run: async () => assert.deepEqual(await lookup(async () => { throw new TypeError('fetch failed'); }), { ok: false, reason: 'network' }) },
+        { name: `${name}: timeout`, run: async () => assert.deepEqual(await lookup(async () => { throw Object.assign(new Error('slow'), { name: 'TimeoutError' }); }), { ok: false, reason: 'network' }) },
+        { name: `${name}: 401`, run: async () => assert.deepEqual(await lookup(async () => hostRes(401, null)), { ok: false, reason: 'auth' }) },
+        { name: `${name}: 403`, run: async () => assert.deepEqual(await lookup(async () => hostRes(403, {})), { ok: false, reason: 'auth' }) },
+        { name: `${name}: 500`, run: async () => assert.deepEqual(await lookup(async () => hostRes(500, {})), { ok: false, reason: 'failed' }) },
+        { name: `${name}: 404 is no PR`, run: async () => assert.deepEqual(await lookup(async () => hostRes(404, {})), { ok: true, pr: null }) },
+      ];
+    }),
+    { name: 'a Bitbucket base remote with no stored PR: a failed branch listing is a failure', run: async () => {
+      gitInfo.setRunner((cmd, args) => (cmd === 'git' && args[0] === 'remote'
+        ? okOut('origin\tgit@bitbucket.org:acme/api.git (fetch)\norigin\tgit@bitbucket.org:acme/api.git (push)\n') : fail('gh must not run', 1)));
+      bitbucketPr._testing.setFetch(async () => { throw new TypeError('fetch failed'); });
+      assert.deepEqual(await lookupPrForBranch({ projectDir: '/r', head: 'feat' }), { ok: false, reason: 'network' });
+      assert.equal(await findPrForBranch({ projectDir: '/r', head: 'feat' }), null, 'findPrForBranch keeps null');
+    } },
+  ]);
+})));
+
+test('branchPushedTo: inside a listing scope it answers from the one ref read, the same as git (real git, #1728)', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'worca-pushed-'));
+  try {
+    gitInfo.reset();
+    const git = (...a) => execFileSync('git', a, { cwd: dir, stdio: 'pipe' });
+    git('init', '-q', '-b', 'main');
+    git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init');
+    for (const ref of ['origin/feat', 'upstream/feat', 'fork/worca-cc/x', 'upstream/only', 'origin/worca-cc/deep']) git('update-ref', `refs/remotes/${ref}`, 'HEAD');
+    git('branch', 'local');
+    const names = ['feat', 'worca-cc/x', 'only', 'worca-cc/deep', 'x', 'deep', 'local', 'main', 'missing'];
+    const plain = [];
+    for (const n of names) plain.push([n, await branchPushedTo(dir, n)]);
+    const scoped = await withRefSnapshot(async () => {
+      await branchPushedTo(dir, 'feat');
+      git('update-ref', 'refs/remotes/origin/later', 'HEAD');   // after the scope's one read
+      assert.equal(await branchPushedTo(dir, 'later'), null, 'the scope answers from its one read');
+      const rows = [];
+      for (const n of names) rows.push([n, await branchPushedTo(dir, n)]);
+      return rows;
+    });
+    assert.deepEqual(scoped, plain);
+    assert.deepEqual(Object.fromEntries(plain), { feat: { remote: 'origin' }, 'worca-cc/x': { remote: 'fork' }, only: { remote: 'upstream' },
+      'worca-cc/deep': { remote: 'origin' }, x: null, deep: null, local: null, main: null, missing: null });
+    assert.deepEqual(await branchPushedTo(dir, 'later'), { remote: 'origin' }, 'outside a scope git is asked again');
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });
