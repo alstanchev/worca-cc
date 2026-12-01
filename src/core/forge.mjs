@@ -1,8 +1,8 @@
 // src/core/forge.mjs
 // Which code host a remote / PR URL belongs to, and the one remote-URL parser every caller shares
 // (Ship-it, sync, clone, metrics; the workspace map shares the Azure fold via src/shared/azure-remote.mjs).
-import { isAzureHost, parseAzurePath, parseAzurePrUrl } from '../shared/azure-remote.mjs';
-import { parseBitbucketPrUrl } from '../shared/bitbucket-remote.mjs';
+import { isAzureHost, parseAzurePath, parseAzurePrUrl, parseAzureWorkItemUrl } from '../shared/azure-remote.mjs';
+import { parseBitbucketIssueUrl, parseBitbucketPrUrl } from '../shared/bitbucket-remote.mjs';
 
 export const FORGE_LABEL = Object.freeze({ github: 'GitHub', azure: 'Azure DevOps', bitbucket: 'Bitbucket' });
 
@@ -15,6 +15,45 @@ export function parseGithubPrUrl(value) {
   const number = Number(raw);
   if (!Number.isSafeInteger(number)) return null;
   return { owner, repo, number, url: `https://github.com/${owner}/${repo}/pull/${number}` };
+}
+
+/** A github.com issue web URL (…/issues/<n>, then optionally /, ?… or #…) → { host, owner, repo, number } | null. */
+export function parseGithubIssueUrl(value) {
+  if (typeof value !== 'string') return null;
+  const m = /^https:\/\/(?:www\.)?github\.com\/([^/?#]+)\/([^/?#]+)\/issues\/([1-9]\d*)(?:[/?#].*)?$/i.exec(value.trim());
+  if (!m) return null;
+  const [, owner, repo, raw] = m;
+  if (owner.includes('@')) return null;
+  const number = Number(raw);
+  if (!Number.isSafeInteger(number)) return null;
+  return { host: 'github.com', owner, repo, number };
+}
+
+/**
+ * What an issue / pull request / work item web link points at, for a chat's scope (src/core/ask/scope-links.mjs):
+ *   { kind:'repo', host, owner, repo }                            GitHub issue or PR, Azure PR, Bitbucket PR or issue
+ *   { kind:'azure-project', host:'dev.azure.com', org, project }  Azure work item (it names no repository)
+ *   null                                                          anything else
+ * A repo target compares with sameRepo(parseRemoteUrl(origin), target). Pure; never throws.
+ */
+export function linkTargetOf(url) {
+  try {
+    if (typeof url !== 'string') return null;
+    const text = url.trim();
+    const pr = /^https:\/\/(?:www\.)?github\.com\/([^/?#]+)\/([^/?#]+)\/pull\/([1-9]\d*)(?:[/?#].*)?$/i.exec(text);
+    if (pr) {
+      return !pr[1].includes('@') && posInt(pr[3]) ? { kind: 'repo', host: 'github.com', owner: pr[1], repo: pr[2] } : null;
+    }
+    const issue = parseGithubIssueUrl(text);
+    if (issue) return { kind: 'repo', host: issue.host, owner: issue.owner, repo: issue.repo };
+    const az = parseAzurePrUrl(text);
+    if (az) return { kind: 'repo', host: az.host, owner: az.owner, repo: az.repo };
+    const wi = parseAzureWorkItemUrl(text);
+    if (wi) return { kind: 'azure-project', host: wi.host, org: wi.org, project: wi.project };
+    const bb = parseBitbucketPrUrl(text) || parseBitbucketIssueUrl(text);
+    if (bb) return { kind: 'repo', host: bb.host, owner: bb.owner, repo: bb.repo };
+    return null;
+  } catch { return null; }
 }
 
 /** A PR Watch PR can follow (#619): a canonical github.com PR, an Azure DevOps one, or a Bitbucket Cloud one. */
@@ -67,6 +106,24 @@ export function parseRemoteUrl(url) {
   return { host: HOST_ALIASES[h] || h, owner, repo };
 }
 
+/**
+ * The host an ssh remote URL connects to — `ssh://[user@]host[:port]/path` (also git+ssh / ssh+git) or scp-style
+ * `[user@]host:path` — with `withHost(h)` rebuilding the URL around another host; null for any other form. That
+ * host may be an ~/.ssh/config `Host` alias. Pure; never throws.
+ */
+export function sshUrlHost(url) {
+  const s = String(url || '').trim();
+  let m = /^((?:git\+)?ssh(?:\+git)?:\/\/(?:[^@/]+@)?)([^/:]+)((?::\d+)?\/.+)$/i.exec(s);
+  if (!m) {
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) return null;
+    m = /^((?:[^@/\s]+@)?)([^:/\s]+)(:.+)$/.exec(s);
+    // Without a user@ prefix a leading `/` or `\` is a Windows drive path (C:/repos/x, C:\repos\x).
+    if (!m || (!m[1] && /^:[\\/]/.test(m[3]))) return null;
+  }
+  const [, head, host, tail] = m;
+  return { host, withHost: (h) => `${head}${h}${tail}` };
+}
+
 /** gh's `[HOST/]OWNER/REPO` form for --repo; the host is omitted for github.com. */
 export function remoteRepoSlug(parsed) {
   if (!parsed || !parsed.owner || !parsed.repo) return null;
@@ -90,6 +147,9 @@ export function forgeOf(parsed) {
   if (parsed.host === 'bitbucket.org') return 'bitbucket';
   return null;
 }
+
+/** Forges whose PRs worca opens over REST (pr/azure.mjs, pr/bitbucket.mjs): gh body edits and GitHub "Closes" lines skip them. */
+export const REST_PR_FORGES = new Set(['azure', 'bitbucket']);
 
 /** The forge of a persisted pr_url. */
 export function forgeOfPrUrl(url) {

@@ -18,7 +18,8 @@ Two events are supported today:
 Editing an issue or a PR never starts a run. Neither do Worca's own comments or Worca's own PRs.
 
 A project's repository is its `origin` remote when that is on github.com or dev.azure.com, else the first remote
-that is. On Azure DevOps see [Azure DevOps](#azure-devops) for what each event means there.
+that is. A remote through a `~/.ssh/config` Host alias (`git@github-work:me/repo.git`) counts as the host the alias
+names, so with a fork cloned that way as `origin` the automations watch the fork, not `upstream`. On Azure DevOps see [Azure DevOps](#azure-devops) for what each event means there.
 
 ## Auto-handle
 
@@ -51,8 +52,8 @@ projects and workspaces automate what, how events arrive, and the latest activit
    `improvement`, `idea` → feature; `question`, `support` → question (`type: bug`, `kind/feature` and the like
    count too).
 2. **Only when there is none**, one cheap model call reads the title, labels and body (as untrusted data) and
-   answers bug, feature, question or unclear. It runs on the Smart run naming model (Models › Helper jobs › Run
-   naming, else the cheapest ready Claude model at its lowest effort), is recorded as utility spend `triage`, and
+   answers bug, feature, question or unclear. It runs on the Smart run naming model (Models › Jobs › Helper jobs ›
+   Run naming, else the cheapest ready Claude model at its lowest effort), is recorded as utility spend `triage`, and
    is never billed to a run. Worca then adds the matching label (`bug`, `enhancement`, `question`,
    `needs-info`; a tag on Azure DevOps) where its credential may. Without an answer (no model, the total budget
    spent) it proposes a root-cause plan, as before triage existed.
@@ -177,6 +178,11 @@ Only trusted authors start runs: OWNER, MEMBER or COLLABORATOR on the repository
 applies to review comments), plus the logins a rule adds. An issue from anyone else starts nothing and
 costs nothing; it shows in Activity as skipped. A maintainer starts it by adding the rule's trigger label
 (only people with triage access can label).
+
+Watch PR (the run's own watcher on a created PR) trusts the same authors for its inline review triggers, plus
+the logins in the project's **Pull requests › Reviewers that may trigger a fix** setting; PR-level comments count
+only from those listed logins, and only when a quick model check finds they ask for code changes (see
+[Runs › Watch PR](runs.md#watch-pr-and-conflicts)).
 
 On such a PR the label covers the code the maintainer looked at: once a review rule has reviewed it, a later push
 from the same author is skipped ("pushed after the trigger label") until a maintainer adds the label again (remove

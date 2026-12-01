@@ -145,6 +145,8 @@ function rowToTicket(r, { withRequest = false } = {}) {
     updatedBy: r.updated_by || null,
     summary: summarizeRequest(request),
     ...(r.preset_id ? { presetId: r.preset_id } : {}),
+    // The extra run a series' Run now added (runScheduleNow), not an occurrence of the series.
+    ...(r.schedule_id && request.internal?.extraRun === true ? { extraRun: true } : {}),
   };
   if (withRequest) t.request = request;
   return t;
@@ -520,7 +522,7 @@ export function afterRefOf(id) {
 // run merges back; an interrupted one gets no teardown until it is resumed) with a member record that has
 // a worktree and no mergeBack yet; a record without a worktreeDir (a setup failure) never gets a teardown.
 // Bounded from the row's last write: a host killed mid-teardown must not hold its dependents forever.
-const MERGE_BACK_WAIT_MS = 10 * 60_000;
+export const MERGE_BACK_WAIT_MS = 10 * 60_000;
 function mergeBackPending(row, now = Date.now()) {
   if (!row || row.status !== 'done') return false;
   const records = row.target === 'workspace'
@@ -532,7 +534,7 @@ function mergeBackPending(row, now = Date.now()) {
 }
 /** The branch a finished run's work is on: its feature branch — or its source once that branch is gone
  *  again: dropped at teardown as unchanged (branchKept:false), or merged back by a run on its source branch. */
-const workBranchOf = (b) => (!b ? null
+export const workBranchOf = (b) => (!b ? null
   : (b.branchKept === false || (b.sameAsSource === true && b.mergeBack && b.mergeBack.merged === true)) ? b.source : b.feature);
 
 function pipelineGate(row, { policy, isLive, now = Date.now() }) {
@@ -684,26 +686,10 @@ export function resumeWaitError(after, pipelineId) {
 
 /** The run whose feature branch `pipelineId` started from: its latest ticket's predecessor when that ticket
  *  started it "from its branch" (source_from_previous). null = no previous run (or its ticket was purged). */
-export function chainPredecessorOf(pipelineId) {
+function chainPredecessorOf(pipelineId) {
   const t = getDb().prepare('SELECT after_kind, after_id, source_from_previous FROM scheduled_runs WHERE pipeline_id = ? ORDER BY updated_at DESC LIMIT 1').get(String(pipelineId));
   if (!t || !t.source_from_previous || !t.after_id) return null;
   return (t.after_kind === 'ticket' ? getTicket(t.after_id)?.pipelineId : t.after_id) || null;
-}
-
-/** The runs started "from the branch" of `pipelineId` (Merge PR's retarget): every pipeline whose chainPredecessorOf is
- *  it, through a `pipeline` after-link or a `ticket` after-link whose ticket started it. Oldest ticket first. */
-export function chainSuccessorsOf(pipelineId) {
-  const id = String(pipelineId || ''); if (!id) return [];
-  const db = getDb();
-  const tickets = db.prepare('SELECT id FROM scheduled_runs WHERE pipeline_id = ?').all(id).map((r) => r.id);
-  const rows = db.prepare(`SELECT pipeline_id, after_kind, after_id FROM scheduled_runs
-    WHERE source_from_previous = 1 AND pipeline_id IS NOT NULL AND after_id IS NOT NULL ORDER BY created_at ASC`).all();
-  const out = [];
-  for (const r of rows) {
-    const linked = r.after_kind === 'ticket' ? tickets.includes(r.after_id) : r.after_id === id;
-    if (linked && !out.includes(r.pipeline_id) && chainPredecessorOf(r.pipeline_id) === id) out.push(r.pipeline_id);
-  }
-  return out;
 }
 
 /**
@@ -720,9 +706,13 @@ export function chainBaseBranchesOf(pipelineId) {
     return b && typeof b === 'object' ? b : null;
   };
   const row = pipelineRefRow(pipelineId);
-  const source = branchOf(row)?.source;
+  const rec = branchOf(row);
+  const source = rec?.source;
   if (typeof source !== 'string' || !source) return [];
-  const chain = [source];
+  // Slice 3 (D10): a run that took other runs' work in records the branch it started from (`sourceFrom`) beside the
+  // one it builds on now (`source`); its chain walks back from the start.
+  const from = typeof rec.sourceFrom === 'string' && rec.sourceFrom && rec.sourceFrom !== source ? rec.sourceFrom : null;
+  const chain = from ? [from, source] : [source];
   const seen = new Set([row.id]);
   let cur = row.id;
   for (let depth = 0; depth < CHAIN_DEPTH_CAP; depth++) {
@@ -967,13 +957,6 @@ export function listSchedules({ projectDir = null, workspaceId = null, includeEn
     .all(...args).map((r) => rowToSchedule(r));
 }
 
-/** A user skip is undoable only until the series is paused or its rule changes: after that its slot is not the series'
- *  next one any more, so Keep next time must never bring it back (it would duplicate or restore a stale slot). */
-function retireSkips(scheduleId, now) {
-  getDb().prepare("UPDATE scheduled_runs SET fail_reason = 'skip superseded', updated_at = ? WHERE schedule_id = ? AND status = 'skipped' AND fail_reason = 'skipped by user' AND run_at > ?")
-    .run(iso(now), String(scheduleId), iso(now));
-}
-
 function dropPendingTickets(scheduleId) {
   getDb().prepare("DELETE FROM scheduled_runs WHERE schedule_id = ? AND status = 'scheduled' AND owner_pid IS NULL").run(scheduleId);
 }
@@ -984,15 +967,17 @@ function dropPendingTickets(scheduleId) {
  * Catch-up is bounded by construction: the next slot is always computed from `now`,
  * so a backlog is never replayed. A sub-daily series starts one late slot within its
  * grace; the passed slots are reported in one `missed` notification, never replayed.
+ * `after`: a slot the series already used, still ahead of `now` (an occurrence started
+ * early, a skipped one); the next slot comes after it, so it is never planned again.
  * @returns {object|null} the open ticket
  */
-export function materializeNext(scheduleId, { now = Date.now() } = {}) {
+export function materializeNext(scheduleId, { now = Date.now(), after = now } = {}) {
   const s = getSchedule(scheduleId, { withRequest: true });
   if (!s || s.status !== 'active') return null;
   const open = getDb().prepare(`SELECT * FROM scheduled_runs WHERE schedule_id = ? AND status IN (${OPEN_TICKET.map(() => '?').join(', ')}) AND forced = 0 ORDER BY run_at ASC LIMIT 1`)
     .get(scheduleId, ...OPEN_TICKET);
   if (open) return rowToTicket(open);
-  const next = nextOccurrence(s.rule, now, { firedCount: s.runsCount });
+  const next = nextOccurrence(s.rule, Math.max(now, after), { firedCount: s.runsCount });
   if (next == null) {
     getDb().prepare("UPDATE schedules SET status = 'ended', next_run_at = NULL, updated_at = ? WHERE id = ?").run(iso(now), scheduleId);
     addNotification({ kind: 'ended', severity: 'info', scheduleId, projectDir: s.projectDir, title: s.title, message: 'reached its end and will not run again.', now: new Date(now) });
@@ -1071,7 +1056,6 @@ export function updateSchedule(id, patch = {}, { now = Date.now(), by = undefine
   tx(() => {
     getDb().prepare(`UPDATE schedules SET ${sets.join(', ')}, updated_at = ?, updated_by = COALESCE(?, updated_by) WHERE id = ?`).run(...args, iso(now), byOf(by), id);
     dropPendingTickets(id);
-    if (patch.rule !== undefined) retireSkips(id, now);
   });
   materializeNext(id, { now });
   return getSchedule(id);
@@ -1083,7 +1067,6 @@ export function pauseSchedule(id, { reason = 'user', now = Date.now(), by = unde
     .run(reason, iso(now), byOf(by), String(id)).changes;
   if (!changed) return null;
   dropPendingTickets(id);
-  retireSkips(id, now);
   return getSchedule(id);
 }
 
@@ -1105,54 +1088,20 @@ export function skipNext(id, { now = Date.now(), by = undefined } = {}) {
   if (!row) return s;
   touchTicket(row.id, "status = 'skipped', fail_reason = 'skipped by user'", [], now, by);
   if (byOf(by)) getDb().prepare('UPDATE schedules SET updated_at = ?, updated_by = ? WHERE id = ?').run(iso(now), byOf(by), id);
-  materializeNext(id, { now: Math.max(now, Date.parse(row.run_at)) });
+  materializeNext(id, { now, after: Date.parse(row.run_at) });
   return getSchedule(id);
 }
 
-// a user-skipped future slot that is still before the series' open (unforced) occurrence: the one Keep next time restores
-const USER_SKIPPED = "k.status = 'skipped' AND k.fail_reason = 'skipped by user' AND k.forced = 0 AND k.run_at > ? AND k.run_at < "
-  + "(SELECT MIN(o.run_at) FROM scheduled_runs o WHERE o.schedule_id = k.schedule_id AND o.status IN ('scheduled', 'firing') AND o.forced = 0)";
-
-/** The latest user-skipped future slot of a series (the one Keep next time restores), ISO or null. */
-export function skippedNextOf(id, { now = Date.now() } = {}) {
-  const row = getDb().prepare(`SELECT MAX(k.run_at) AS at FROM scheduled_runs k WHERE k.schedule_id = ? AND ${USER_SKIPPED}`).get(String(id), iso(now));
-  return row?.at || null;
-}
-
-/** skippedNextOf for every series at once: Map(scheduleId → ISO), one grouped query. */
-export function skippedSlots({ now = Date.now() } = {}) {
-  const rows = getDb().prepare(`SELECT k.schedule_id, MAX(k.run_at) AS at FROM scheduled_runs k WHERE k.schedule_id IS NOT NULL AND ${USER_SKIPPED} GROUP BY k.schedule_id`).all(iso(now));
-  return new Map(rows.map((r) => [r.schedule_id, r.at]));
-}
-
-/**
- * Undo the most recent "Skip next time" (last skipped, first kept): in one transaction the latest user-skipped
- * future slot is scheduled again, every pending unforced ticket after it is removed, and next_run_at is that slot.
- * @returns {object|null|{refused: 'nothing-skipped'}|{refused: 'not-active', status: string}} the schedule; null when missing
- */
-export function keepNext(id, { now = Date.now(), by = undefined } = {}) {
-  // the status check, the read and the writes are one BEGIN IMMEDIATE transaction: a pause from another process waits for it
-  const out = tx(() => {
-    const s = getSchedule(id);
-    if (!s) return null;
-    if (s.status !== 'active') return { refused: 'not-active', status: s.status };   // the status the refusal names is the one read here
-    const row = getDb().prepare(`SELECT k.* FROM scheduled_runs k WHERE k.schedule_id = ? AND ${USER_SKIPPED} ORDER BY k.run_at DESC LIMIT 1`).get(s.id, iso(now));
-    if (!row) return { refused: 'nothing-skipped' };
-    touchTicket(row.id, "status = 'scheduled', fail_reason = NULL", [], now, by);
-    getDb().prepare("DELETE FROM scheduled_runs WHERE schedule_id = ? AND status = 'scheduled' AND owner_pid IS NULL AND forced = 0 AND run_at > ?").run(s.id, row.run_at);
-    getDb().prepare('UPDATE schedules SET next_run_at = ?, updated_at = ?, updated_by = COALESCE(?, updated_by) WHERE id = ?').run(row.run_at, iso(now), byOf(by), s.id);
-    return { ok: true };
-  });
-  return out?.ok ? getSchedule(id) : out;
-}
-
-/** Start one extra occurrence now; the series itself does not shift. */
+/** Start one extra run now; the series itself does not shift. The ticket is marked `internal.extraRun`
+ *  (the ticket's `extraRun`): it is not an occurrence, so it never counts towards the series' end (#1485)
+ *  and gets a branch stamp of its own (#1486). */
 export function runScheduleNow(id, { now = Date.now(), by = undefined } = {}) {
   const s = getSchedule(id, { withRequest: true });
   if (!s || s.status === 'ended') return null;
+  const request = { ...(s.request || {}), internal: { ...(s.request?.internal || {}), extraRun: true } };
   return createTicket({
     scheduleId: id, title: s.title, projectDir: s.projectDir, workspaceId: s.workspaceId, runAtMs: now,
-    request: s.request, ifMissed: 'run', graceMin: s.graceMin, forced: true, presetId: s.presetId || null, createdBy: byOf(by) || s.createdBy, now,
+    request, ifMissed: 'run', graceMin: s.graceMin, forced: true, presetId: s.presetId || null, createdBy: byOf(by) || s.createdBy, now,
   });
 }
 
@@ -1323,9 +1272,20 @@ function safeHold(hold, t) {
   try { return hold(t) === true; } catch { return false; }
 }
 
+/** A chain gate that throws, or answers no known state, is no gate: the ticket falls back to the predecessor gate. */
+function safeChainGate(chainGate, t, opts) {
+  try {
+    const g = chainGate(t, opts);
+    return g && ['waiting', 'ok', 'bad'].includes(g.state) ? g : null;
+  } catch { return null; }
+}
+
+/** `chainGate(ticket, {now, isLive})` (optional, Shaper small runs): asked for an unforced after-ticket before its
+ *  predecessor gate. waiting → stays scheduled; ok → skips the predecessor gate (the hold still applies);
+ *  bad {reason, title} → missed with that reason; null → the predecessor gate. */
 export async function runDueTickets({
   now = Date.now(), start, isLive = null, pid = process.pid, host = hostname(), pidAlive = defaultPidAlive,
-  onlyOwned = false, staggerMs = 0, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), hold = null,
+  onlyOwned = false, staggerMs = 0, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), hold = null, chainGate = null,
 } = {}) {
   const out = { fired: [], missed: [], skipped: [], failed: [], retried: [], waiting: [], held: [] };
   let startedAny = false;
@@ -1344,7 +1304,10 @@ export async function runDueTickets({
     }
 
     if (t.after) {
-      const p = predecessorState(t.after, { policy: t.after.policy, now, isLive });
+      const g = !t.forced && chainGate ? safeChainGate(chainGate, t, { now, isLive }) : null;
+      if (g && g.state === 'waiting') { out.waiting.push(t.id); continue; }
+      if (g && g.state === 'bad') { missAfter(t, now, g); out.missed.push(t.id); continue; }
+      const p = g ? g : predecessorState(t.after, { policy: t.after.policy, now, isLive });
       if (!t.forced) {
         if (p.state === 'waiting') { out.waiting.push(t.id); continue; }
         if (p.state !== 'ok') { missAfter(t, now, p); out.missed.push(t.id); continue; }
@@ -1412,8 +1375,10 @@ export async function runDueTickets({
         });
       }
       if (schedule) {
-        getDb().prepare('UPDATE schedules SET runs_count = runs_count + 1, updated_at = ? WHERE id = ?').run(iso(now), schedule.id);
-        materializeNext(schedule.id, { now });
+        // runs_count is what an end after N runs counts: occurrences only, never a Run now extra (#1485).
+        if (!t.extraRun) getDb().prepare('UPDATE schedules SET runs_count = runs_count + 1, updated_at = ? WHERE id = ?').run(iso(now), schedule.id);
+        // An occurrence started early (Run now on its ticket) has used its slot: the next run comes after it.
+        materializeNext(schedule.id, { now, after: Date.parse(t.runAt) });
       }
       out.fired.push(t.id);
       continue;
@@ -1426,6 +1391,14 @@ export async function runDueTickets({
     if (res && res.skip) {
       skipTicket(t, (res && res.error) || 'no longer applies', { now, schedule });
       out.skipped.push(t.id);
+      continue;
+    }
+
+    // A hold (Shaper small runs: the runs it builds on clash, or the run waits its turn, slice 7): the ticket waits for a person, not for a retry. Back to
+    // scheduled and unforced, so the next tick's hold is consulted; no fail_reason, no attempt, no notice.
+    if (res && res.hold) {
+      touchTicket(t.id, "status = 'scheduled', forced = 0, retry_at = NULL, owner_pid = NULL, owner_host = NULL", [], now);
+      out.held.push(t.id);
       continue;
     }
 
@@ -1527,6 +1500,17 @@ export function scheduleSignature() {
 export function markTicketFired(id, { pipelineId = null, now = Date.now() } = {}) {
   markFired(String(id), pipelineId, now);
   if (pipelineId) setTicketPipeline(id, pipelineId, { now });
+}
+
+/** Shaper small runs: a clash found while fired run `pipelineId` set up undoes the fire, so the same ticket waits again
+ *  (no fail reason, unforced). A compare-and-set: only while the ticket is fired as that pipeline. No tx, no notice.
+ *  → true when the row changed. */
+export function unfireTicket(id, { pipelineId, now = Date.now() } = {}) {
+  if (!id || !pipelineId) return false;
+  const r = getDb().prepare(`UPDATE scheduled_runs SET status = 'scheduled', pipeline_id = NULL, forced = 0, queued = 0,
+    retry_at = NULL, fail_reason = NULL, owner_pid = NULL, owner_host = NULL, updated_at = ?
+    WHERE id = ? AND status = 'fired' AND pipeline_id = ?`).run(new Date(now).toISOString(), String(id), String(pipelineId));
+  return r.changes === 1;
 }
 
 /** Counts for nav badges: { scheduled, recurring, missed }. */

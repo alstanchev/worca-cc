@@ -1,16 +1,12 @@
 // test/ui-model-switch-wiring.test.mjs — a running or paused run's "Models" button + panel on both detail
-// screens (live #running/<runId>, saved #history/<key>/<id>). Harness mirrors the bootLive of
-// test/ui-pause-resume.test.mjs, with the two /api/pipelines/:id/models routes stubbed.
-import { test, afterEach } from 'node:test';
+// screens (live #running/<runId>, saved #history/<key>/<id>), with the two /api/pipelines/:id/models routes stubbed.
+// One boot of the app for the file (test/helpers/shared-app-boot.mjs): each test has its own run and pipeline ids,
+// because the app's run list outlives the reset between tests.
+import { test, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { JSDOM } from 'jsdom';
-import { useDomRelease } from './helpers/jsdom-release.mjs';
-import { readIndexHtml } from '../src/core/read-index-html.mjs';
+import { useSharedApp } from './helpers/shared-app-boot.mjs';
 
-const trackDom = useDomRelease(afterEach);
-
-const appPath = fileURLToPath(new URL('../ui/public/app.js', import.meta.url));
+const app = useSharedApp({ before, beforeEach, after });
 const PROJECT = '/tmp/proj';
 
 const PAYLOAD = {
@@ -28,22 +24,13 @@ const PAYLOAD = {
   ],
 };
 
-async function bootLive({ historyRow = null, payload = PAYLOAD, postReply = null } = {}) {
-  const dom = trackDom(new JSDOM(readIndexHtml(), { url: 'http://localhost:4317/' }));
-  const { window } = dom;
-  window.Element.prototype.scrollIntoView = function () {};
-  const wsBox = {};
-  window.WebSocket = class {
-    constructor() { this.readyState = 1; this._listeners = {}; wsBox.ws = this; }
-    send() {} close() {}
-    addEventListener(t, fn) { (this._listeners[t] ||= []).push(fn); }
-  };
-  const fetchCalls = [];
+/** Reset the shared app for one scenario. `history`: the status of a saved record of this pipeline (#history/k/<pid>). */
+async function bootLive({ history = null, payload = PAYLOAD, postReply = null } = {}) {
+  const pid = app.uid('p');
+  const historyRow = history ? { id: pid, title: 't', status: history, projectKey: 'k' } : null;
   const ok = (body) => Promise.resolve({ ok: true, status: 200, json: async () => body });
-  window.fetch = (url, opts) => {
-    const u = String(url);
-    fetchCalls.push({ url: u, opts });
-    if (u.includes('/api/pipelines/p1/models')) {
+  await app.fresh({ fetchHandler: (u, opts) => {
+    if (u.includes(`/api/pipelines/${pid}/models`)) {
       if (opts?.method === 'POST') {
         return Promise.resolve({
           ok: postReply?.status ? postReply.status < 400 : true,
@@ -51,38 +38,28 @@ async function bootLive({ historyRow = null, payload = PAYLOAD, postReply = null
           json: async () => postReply?.body ?? { ok: true, changed: [{ nodeId: 'n_refine' }], skipped: [], stepper: null, warnings: [] },
         });
       }
-      return ok(payload);
+      return ok({ ...payload, pipelineId: pid });
     }
-    if (historyRow && u.endsWith(`/api/history/k/${historyRow.id}`)) {
-      return ok({ state: { id: historyRow.id, title: historyRow.title, status: historyRow.status, steps: [] } });
+    if (historyRow && u.endsWith(`/api/history/k/${pid}`)) {
+      return ok({ state: { id: pid, title: historyRow.title, status: historyRow.status, steps: [] } });
     }
     if (historyRow && u.endsWith('/api/history')) return ok({ pipelines: [historyRow], live: [] });
-    if (u.includes('/api/resume')) return ok({ ok: true, runId: 'r-new', pipelineId: 'p1' });
+    if (u.includes('/api/resume')) return ok({ ok: true, runId: app.uid('r-new'), pipelineId: pid });
     if (u.includes('/api/projects')) return ok({ projects: [{ name: 'proj', path: PROJECT, exists: true }] });
-    return ok({ config: { steps: {}, customModels: [] }, models: [], efforts: [] });
-  };
-  for (const k of ['window', 'document', 'location', 'localStorage', 'WebSocket', 'fetch', 'navigator']) {
-    try { Object.defineProperty(globalThis, k, { value: window[k], configurable: true, writable: true }); } catch {}
-  }
-  globalThis.window = window; globalThis.document = window.document;
-  await import(pathToFileURL(appPath).href + `?b=${Date.now()}_${Math.random()}`);
-  await new Promise((r) => setTimeout(r, 0));
-  const go = (hash) => { window.location.hash = hash; window.dispatchEvent(new window.Event('hashchange')); };
-  const settle = async (n = 5) => { for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0)); };
-  // A server frame, through the app's own socket listener (handleServerMessage).
-  const recv = (msg) => (wsBox.ws._listeners.message || []).forEach((fn) => fn({ data: JSON.stringify(msg) }));
-  return { window, go, settle, fetchCalls, recv };
+    return null;
+  } });
+  const settle = (n = 5) => app.settle(n);
+  const posts = () => app.calls.filter((c) => c.url.includes(`/api/pipelines/${pid}/models`) && c.opts?.method === 'POST');
+  return { window: app.window, go: app.go, settle, fetchCalls: app.calls, recv: app.recv, pid, rid: app.uid('r'), posts };
 }
 
-const posts = (fetchCalls) => fetchCalls.filter((c) => c.url.includes('/api/pipelines/p1/models') && c.opts?.method === 'POST');
-
 test('a paused live run shows "Models"; Save & resume posts the switch, then resumes', async () => {
-  const { window, go, settle, fetchCalls } = await bootLive();
+  const { window, go, settle, fetchCalls, pid, rid, posts } = await bootLive();
   const { upsertRun, onState } = window.__np;
-  const r = upsertRun({ runId: 'r1', title: 't', projectDir: PROJECT, status: 'running' });
-  onState(r, { status: 'running', id: 'p1' });
+  const r = upsertRun({ runId: rid, title: 't', projectDir: PROJECT, status: 'running' });
+  onState(r, { status: 'running', id: pid });
   onState(r, { status: 'paused' });
-  go('running/r1'); await settle();
+  go(`running/${rid}`); await settle();
   const btn = window.document.querySelector('#run-detail .rd-models');
   assert.equal(btn.hidden, false, 'paused → Models offered');
   btn.click(); await settle();
@@ -91,17 +68,17 @@ test('a paused live run shows "Models"; Save & resume posts the switch, then res
   const sel = host.querySelector('tr[data-node="n_refine"] select[data-field="model"]');
   sel.value = 'claude-opus-5-5'; sel.dispatchEvent(new window.Event('change'));
   host.querySelector('.msw-save-resume').click(); await settle();
-  assert.deepEqual(JSON.parse(posts(fetchCalls)[0].opts.body), { changes: { n_refine: { model: 'claude-opus-5-5', effort: 'xhigh' } } });
+  assert.deepEqual(JSON.parse(posts()[0].opts.body), { changes: { n_refine: { model: 'claude-opus-5-5', effort: 'xhigh' } } });
   assert.ok(fetchCalls.some((c) => c.url.includes('/api/resume')), 'Save & resume chains into the normal resume');
 });
 
 test('a running run offers "Models" with Save only; pausing hides it and closes the panel', async () => {
   const RUN = { ...PAYLOAD, status: 'running', stages: PAYLOAD.stages.map((s) => ({ ...s, state: s.switchable ? 'pending' : 'running' })) };
-  const { window, go, settle, fetchCalls } = await bootLive({ payload: RUN });
+  const { window, go, settle, fetchCalls, pid, rid, posts } = await bootLive({ payload: RUN });
   const { upsertRun, onState } = window.__np;
-  const r = upsertRun({ runId: 'r2', title: 't', projectDir: PROJECT, status: 'running' });
-  onState(r, { status: 'running', id: 'p1' });
-  go('running/r2'); await settle();
+  const r = upsertRun({ runId: rid, title: 't', projectDir: PROJECT, status: 'running' });
+  onState(r, { status: 'running', id: pid });
+  go(`running/${rid}`); await settle();
   const btn = window.document.querySelector('#run-detail .rd-models');
   assert.equal(btn.hidden, false, 'running → Models offered');
   btn.click(); await settle();
@@ -111,7 +88,7 @@ test('a running run offers "Models" with Save only; pausing hides it and closes 
   const sel = host.querySelector('tr[data-node="n_refine"] select[data-field="model"]');
   sel.value = 'claude-opus-5-5'; sel.dispatchEvent(new window.Event('change'));
   host.querySelector('.msw-save').click(); await settle();
-  assert.deepEqual(JSON.parse(posts(fetchCalls)[0].opts.body), { changes: { n_refine: { model: 'claude-opus-5-5', effort: 'xhigh' } } });
+  assert.deepEqual(JSON.parse(posts()[0].opts.body), { changes: { n_refine: { model: 'claude-opus-5-5', effort: 'xhigh' } } });
   assert.equal(host.hidden, true, 'saved → closed');
   assert.ok(!fetchCalls.some((c) => c.url.includes('/api/resume')), 'nothing to resume');
   btn.click(); await settle();
@@ -125,19 +102,19 @@ test('a running run offers "Models" with Save only; pausing hides it and closes 
 // pipelines-changed frame names it (removedRunIds). The tab drops its copy, and an open run page for it leaves
 // instead of offering a Models the server would answer 409 ARCHIVED to.
 test('an archived paused run offers no "Models": the eviction frame drops the entry and leaves its open run page', async () => {
-  const { window, go, settle, recv } = await bootLive();
+  const { window, go, settle, recv, pid, rid } = await bootLive();
   const { upsertRun, onState } = window.__np;
-  const r = upsertRun({ runId: 'r6', title: 't', projectDir: PROJECT, status: 'running' });
-  onState(r, { status: 'running', id: 'p1' });
+  const r = upsertRun({ runId: rid, title: 't', projectDir: PROJECT, status: 'running' });
+  onState(r, { status: 'running', id: pid });
   onState(r, { status: 'paused' });
-  go('running/r6'); await settle();
+  go(`running/${rid}`); await settle();
   const btn = window.document.querySelector('#run-detail .rd-models');
   assert.equal(btn.hidden, false, 'paused → Models offered');
   btn.click(); await settle();
   const host = window.document.querySelector('#run-detail .rd-model-switch');
   assert.equal(host.hidden, false, 'the panel is open');
-  recv({ type: 'pipelines-changed', action: 'deleted', removedRunIds: ['r6'] }); await settle();
-  assert.equal(window.__np.getRun('r6'), undefined, 'the tab dropped its copy');
+  recv({ type: 'pipelines-changed', action: 'deleted', removedRunIds: [rid] }); await settle();
+  assert.equal(window.__np.getRun(rid), undefined, 'the tab dropped its copy');
   assert.equal(window.document.querySelector('#run-shell').classList.contains('detail-open'), false, 'the run page for an evicted run is left');
   recv({ type: 'pipelines-changed', action: 'deleted', removedRunIds: ['r-gone'] }); await settle();
   assert.equal(window.__np.getRun('r-gone'), undefined, 'an eviction never materializes a run');
@@ -145,11 +122,11 @@ test('an archived paused run offers no "Models": the eviction frame drops the en
 
 test('a 202 (the owner has not answered) closes the panel without an error', async () => {
   const RUN = { ...PAYLOAD, status: 'running' };
-  const { window, go, settle } = await bootLive({ payload: RUN, postReply: { status: 202, body: { ok: false, outcome: 'enqueued' } } });
+  const { window, go, settle, pid, rid } = await bootLive({ payload: RUN, postReply: { status: 202, body: { ok: false, outcome: 'enqueued' } } });
   const { upsertRun, onState } = window.__np;
-  const r = upsertRun({ runId: 'r4', title: 't', projectDir: PROJECT, status: 'running' });
-  onState(r, { status: 'running', id: 'p1' });
-  go('running/r4'); await settle();
+  const r = upsertRun({ runId: rid, title: 't', projectDir: PROJECT, status: 'running' });
+  onState(r, { status: 'running', id: pid });
+  go(`running/${rid}`); await settle();
   window.document.querySelector('#run-detail .rd-models').click(); await settle();
   const host = window.document.querySelector('#run-detail .rd-model-switch');
   const sel = host.querySelector('tr[data-node="n_refine"] select[data-field="model"]');
@@ -158,18 +135,18 @@ test('a 202 (the owner has not answered) closes the panel without an error', asy
   assert.equal(host.hidden, true);
   // The 202 branch's own toast: without these lines the test also passes with the branch deleted
   // (switchNotice tolerates a missing `changed`, so the normal path closes the panel too).
-  const toast = window.document.querySelector('.toast[data-key="msw-p1"]');
+  const toast = window.document.querySelector(`.toast[data-key="msw-${pid}"]`);
   assert.ok(toast?.classList.contains('info'), 'an info toast, not the "Switched" one');
   assert.match(toast.querySelector('.tt').textContent, /has not confirmed it yet/);
 });
 
 test('a host last opened for a paused run does not close a running run\'s panel while it loads', async () => {
   const RUN = { ...PAYLOAD, status: 'running' };
-  const { window, go, settle } = await bootLive({ payload: RUN });
+  const { window, go, settle, pid, rid } = await bootLive({ payload: RUN });
   const { upsertRun, onState } = window.__np;
-  const r = upsertRun({ runId: 'r5', title: 't', projectDir: PROJECT, status: 'running' });
-  onState(r, { status: 'running', id: 'p1' });
-  go('running/r5'); await settle();
+  const r = upsertRun({ runId: rid, title: 't', projectDir: PROJECT, status: 'running' });
+  onState(r, { status: 'running', id: pid });
+  go(`running/${rid}`); await settle();
   const host = window.document.querySelector('#run-detail .rd-model-switch');
   host.dataset.mode = 'paused';   // what an earlier paused-run panel left on the shared host
   window.document.querySelector('#run-detail .rd-models').click();
@@ -181,17 +158,16 @@ test('a host last opened for a paused run does not close a running run\'s panel 
 });
 
 test('the saved screen offers "Models" for a running record (another process drives it)', async () => {
-  const row = { id: 'p1', title: 't', status: 'running', projectKey: 'k' };
-  const { window, go, settle } = await bootLive({ historyRow: row, payload: { ...PAYLOAD, status: 'running' } });
+  const { window, go, settle, pid } = await bootLive({ history: 'running', payload: { ...PAYLOAD, status: 'running' } });
   go('history'); await settle();
-  go('history/k/p1'); await settle();
+  go(`history/k/${pid}`); await settle();
   assert.equal(window.document.querySelector('#hist-detail .hd-models').hidden, false);
 });
 
 test('onState adopts a model-only manifest change', async () => {
-  const { window } = await bootLive();
+  const { window, rid } = await bootLive();
   const { upsertRun, onState } = window.__np;
-  const r = upsertRun({ runId: 'r3', title: 't', projectDir: PROJECT, status: 'paused' });
+  const r = upsertRun({ runId: rid, title: 't', projectDir: PROJECT, status: 'paused' });
   const m1 = { version: 2, graph: { nodes: [{ id: 'n_a', kind: 'agent', model: 'claude-fable-5-1' }], wires: [] }, steps: [{ kind: 'agents', nodes: [{ id: 'n_a' }] }] };
   const m2 = structuredClone(m1); m2.graph.nodes[0].model = 'claude-opus-5-5';
   onState(r, { stepper: m1 }); onState(r, { stepper: m2 });
@@ -199,10 +175,9 @@ test('onState adopts a model-only manifest change', async () => {
 });
 
 test('the saved screen offers "Models" for a paused record only; Save & resume posts then resumes', async () => {
-  const row = { id: 'p1', title: 't', status: 'paused', projectKey: 'k' };
-  const { window, go, settle, fetchCalls } = await bootLive({ historyRow: row });
+  const { window, go, settle, fetchCalls, pid, posts } = await bootLive({ history: 'paused' });
   go('history'); await settle();
-  go('history/k/p1'); await settle();
+  go(`history/k/${pid}`); await settle();
   const btn = window.document.querySelector('#hist-detail .hd-models');
   assert.equal(btn.hidden, false, 'paused → Models offered');
   btn.click(); await settle();
@@ -211,19 +186,17 @@ test('the saved screen offers "Models" for a paused record only; Save & resume p
   const sel = host.querySelector('tr[data-node="n_refine"] select[data-field="model"]');
   sel.value = 'claude-opus-5-5'; sel.dispatchEvent(new window.Event('change'));
   host.querySelector('.msw-save-resume').click(); await settle(8);
-  assert.deepEqual(JSON.parse(posts(fetchCalls)[0].opts.body), { changes: { n_refine: { model: 'claude-opus-5-5', effort: 'xhigh' } } });
+  assert.deepEqual(JSON.parse(posts()[0].opts.body), { changes: { n_refine: { model: 'claude-opus-5-5', effort: 'xhigh' } } });
   assert.ok(fetchCalls.some((c) => c.url.includes('/api/resume')), 'Save & resume chains into resume');
 });
 
 test('the saved screen hides "Models" for an interrupted record', async () => {
-  const row = { id: 'p1', title: 't', status: 'interrupted', projectKey: 'k' };
-  const { window, go, settle } = await bootLive({ historyRow: row });
+  const { window, go, settle, pid } = await bootLive({ history: 'interrupted' });
   go('history'); await settle();
-  go('history/k/p1'); await settle();
+  go(`history/k/${pid}`); await settle();
   assert.equal(window.document.querySelector('#hist-detail .hd-models').hidden, true);
-  const row2 = { id: 'p1', title: 't', status: 'pausing', projectKey: 'k' };
-  const b = await bootLive({ historyRow: row2 });
+  const b = await bootLive({ history: 'pausing' });
   b.go('history'); await b.settle();
-  b.go('history/k/p1'); await b.settle();
+  b.go(`history/k/${b.pid}`); await b.settle();
   assert.equal(b.window.document.querySelector('#hist-detail .hd-models').hidden, true, 'pausing → hidden');
 });

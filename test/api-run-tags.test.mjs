@@ -2,7 +2,7 @@
 // route and its audit, the vocabulary and project-default routes, schedules, and the inheritance paths.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
+import { appServer } from './helpers/app-server.mjs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -54,7 +54,7 @@ before(async () => {
   ({ readRunTags, readTagEvents, insertRunTags } = await import('../src/core/run-tags-store.mjs'));
   ({ writeProjectDefaultTags } = await import('../src/core/config.mjs'));
   const { addProject } = await import('../src/core/projects.mjs');
-  srv = http.createServer(mod.app);
+  srv = appServer(mod.app);
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${srv.address().port}`;
   repo = gitDir('run-tags');
@@ -129,7 +129,7 @@ test('grandfathered bare keys: the run page edit, project defaults and an after-
   writeProjectDefaultTags(key, ['urgent']);
   const saved = await call('PUT', `/api/projects/${key}/tags/defaults`, { tags: ['urgent', 'team:web'] });
   assert.equal(saved.status, 200);
-  assert.deepEqual(await saved.json(), { tags: ['team:web', 'urgent'], labels: [] });   // labels: the stored default Labels (Stillhet slice 9 D19), kept by a tags-only body
+  assert.deepEqual(await saved.json(), { tags: ['team:web', 'urgent'] });
   assert.equal((await call('PUT', `/api/projects/${key}/tags/defaults`, { tags: ['urgent', 'spike'] })).status, 400);
   const withDefaults = await startTagged({ tags: ['urgent', 'team:web'] });
   assert.deepEqual(readRunTags(withDefaults.pipelineId), ['team:web', 'urgent']);
@@ -173,8 +173,8 @@ test('project default tags: PUT, GET and /api/run-defaults; changing them leaves
   const run = await startTagged({ tags: ['team:api'] });
   const put = await call('PUT', `/api/projects/${key}/tags/defaults`, { tags: ['Client: Acme', 'team:web'] });
   assert.equal(put.status, 200);
-  assert.deepEqual(await put.json(), { tags: ['client:acme', 'team:web'], labels: [] });   // labels: Stillhet slice 9 D19
-  assert.deepEqual(await get(`/api/projects/${key}/tags/defaults`), { tags: ['client:acme', 'team:web'], labels: [] });
+  assert.deepEqual(await put.json(), { tags: ['client:acme', 'team:web'] });
+  assert.deepEqual(await get(`/api/projects/${key}/tags/defaults`), { tags: ['client:acme', 'team:web'] });
   const d = await get(`/api/run-defaults?projectDir=${encodeURIComponent(repo)}`);
   assert.equal(d.projectKey, key);
   assert.deepEqual(d.tags, ['client:acme', 'team:web']);

@@ -1,7 +1,7 @@
 // test/api-workflows.test.mjs
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
+import { appServer } from './helpers/app-server.mjs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -36,7 +36,7 @@ before(async () => {
   process.env.WORCA_HOME = homeDir;
   process.env.WORCA_MOCK = '1'; // keep /api/run offline
   const { app } = await import('../ui/server.mjs'); // imported => no port bind
-  srv = http.createServer(app);
+  srv = appServer(app);
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${srv.address().port}`;
 });
@@ -76,14 +76,6 @@ test('GET /api/workflows lists the built-in default first (7-node graph, then wf
       assert.ok(Array.isArray(j.wires), 'a graph template carries wires, not feedbacks');
     } },
   ]);
-});
-
-test('GET /api/workflow-usage answers 200 {usage} (Stillhet Workflows figures; never swallowed by /:id)', async () => {
-  const r = await fetch(`${base}/api/workflow-usage`);
-  assert.equal(r.status, 200);
-  const j = await r.json();
-  assert.equal(typeof j.usage, 'object');
-  assert.ok(j.usage && !Array.isArray(j.usage));
 });
 
 test('POST /api/workflows creates a valid template -> 201, then it lists', async () => {

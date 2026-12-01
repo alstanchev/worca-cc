@@ -33,6 +33,8 @@
 // document — including the prompt block that tells a producer where to write the
 // task files and what the manifest looks like.
 import { join, dirname, relative, basename, isAbsolute, resolve as resolvePath } from 'node:path';
+import { prototypeBlock } from '../../shared/shape/prototype.mjs';
+import { storyHandoverBlock } from '../../shared/shape/story-handover.mjs';
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 
@@ -53,7 +55,6 @@ import { SUBAGENT_MODELS } from '../model-env.mjs';
 import { AWAIT_PORT } from '../../shared/graph/constants.mjs';
 import { withRecheck } from '../../shared/graph/verdict.mjs';
 import { perspectivesBlock } from '../../shared/shape/perspectives.mjs';
-import { clarifyPerspectivesBlock, capClarifyByPerspective, CLARIFY_TOTAL } from '../../shared/shape/perspective-set.mjs';
 import { roleChecklistOf, genericRoleBrief, roleTargetOf } from '../../shared/graph/role-review-step.mjs';
 import { reviewChecklistBlock } from '../../shared/shape/review-checklist.mjs';
 import { slicingBlock, outlineFeedbackBlock, FLAT_NOTE, sliceScopeBlock } from '../../shared/shape/slices.mjs';
@@ -61,8 +62,10 @@ import { planConcernBlock, planConcernOverrideBlock, requirementConcernBlock } f
 import { criterionIds } from '../../shared/review/coverage.mjs';
 import { outlineFileState, planOutputOf } from '../shape/outline-file.mjs';
 import { runScriptExecution } from './script-runner.mjs';
+import { BUSY_PROBE_MS, treeBusy, watchSpawns } from '../agent-tree.mjs';
 // Skills registry §4.1: the CLI's refusal of `--plugin-dir` under managed `disableSideloadFlags` (P3's one regex).
 import { SIDELOAD_REFUSAL_RE as SIDELOAD_REFUSED_RE } from '../skills-registry/host.mjs';
+import { initVerdict } from '../model-guard.mjs';
 
 /** The reserved synthesized gate input. Scheduler-only: it never reaches `bindings`,
  *  is never listed in the Ports block, selects no mode, and carries no renderer. */
@@ -445,7 +448,7 @@ export function resolveMockRole({ meta, expandsPort = null }) {
 // ── verdicts ──────────────────────────────────────────────────────────────────
 
 import { readVerdict, checkVerdict, clearAllocated, assertOutputsWritten, publishable } from './exec-io.mjs';
-import { createScopeWatch, outsideWarning, writeExecManifest } from './exec-manifest.mjs';
+import { createScopeWatch, outsideWarning, scopeRecord, writeExecManifest } from './exec-manifest.mjs';
 export { readVerdict, publishable };
 
 // ── prompt assembly ───────────────────────────────────────────────────────────
@@ -499,18 +502,25 @@ const joinHints = (a, b) => [a, b].map((s) => String(s || '').trim()).filter(Boo
 
 /** The agents whose prompt carries the Perspectives block (spec D5: the planner writes for them, Refine checks them). */
 const PERSPECTIVE_AGENT_KEYS = new Set(['planner', 'refiner']);
-/** The agent whose prompt and questions follow a run's chosen perspective set (flag proposedPerspectives). */
-const CLARIFY_AGENT_KEY = 'clarify';
 /** Spec §3.8: the agent that may write the slice outline, and the agents that get the slice scope (F15). */
 export const SLICE_PLANNER_KEY = 'planner';
 export const SLICE_SCOPE_AGENT_KEYS = PERSPECTIVE_AGENT_KEYS;
+/** Shaper small runs E6: the agents whose prompt carries the story from the first step, per variant: the agents that
+ *  write the requirements in a requirements run, clarify and the planner in a small run. */
+export const STORY_HANDOVER_KEYS = Object.freeze({
+  requirements: Object.freeze(['requirementsDrafter', 'requirementsReviewer', 'requirementsRefiner']),
+  small: Object.freeze(['clarify', 'planner']),
+});
+/** Shaper small runs C2: the Test writer's agent key (builtin-workflows.mjs `withTestWriter` places it as `n_tests`). */
+export const TEST_WRITER_AGENT_KEY = 'testWriter';
 
 /** The Planner's slicing text: the rules plus a revise note while the outline is open, the flat note after
  *  Don't slice, '' otherwise. Driven by ctx fields the orchestrator sets, never by ctx.shape alone. */
 function slicingPromptBlock(ctx) {
   if (ctx.shapeOutlineNote?.decision === 'flat') return FLAT_NOTE;
   if (!ctx.shapeSlicing) return '';
-  return slicingBlock({ file: ctx.shapeSlicing.file, size: ctx.shapeSlicing.size || null, requirements: ctx.shapeSlicing.requirements === true })
+  return slicingBlock({ file: ctx.shapeSlicing.file, size: ctx.shapeSlicing.size || null, requirements: ctx.shapeSlicing.requirements === true,
+    smallRuns: ctx.shapeSlicing.smallRuns === true, care: ctx.shapeSlicing.care })
     + (ctx.shapeOutlineNote?.decision === 'revise' ? outlineFeedbackBlock(ctx.shapeOutlineNote.feedback) : '')
     + mockMarkers({ MOCK_SLICES: ctx.shapeSlicing.file }) + '\n\n';
 }
@@ -574,7 +584,7 @@ function roleBriefFor(ctx) {
   const spec = ctx.roleSpec;
   const provider = roleChecklistOf(spec);
   const concerns = ctx.bindings?.requirements && roleTargetOf(spec).requirementConcerns
-    ? requirementConcernBlock(criterionIds(ctx.roleRequirementsText || '')) : '';
+    ? requirementConcernBlock(criterionIds(ctx.roleRequirementsText || ''), { proposals: ctx.roleProposals === true }) : '';
   if (provider) return provider.brief(ctx.role, ctx.rolePlanText || '', { houseBrief: ctx.houseBrief, shape: ctx.roleShape || null }) + concerns;
   return genericRoleBrief(spec.roles.find((r) => r.key === ctx.role) || { key: ctx.role, label: ctx.role }, spec.target) + concerns;
 }
@@ -612,9 +622,6 @@ export function buildAgentPrompt(ctx) {
   const perspectives = PERSPECTIVE_AGENT_KEYS.has(node?.key) && Array.isArray(ctx.shape?.perspectives)
     ? perspectivesBlock(ctx.shape.perspectives, { refiner: node.key === 'refiner', agreedIds: ctx.shapeAgreedIds || [] })
     : '';
-  // A run with a chosen perspective set only (ctx.chosenPerspectives): every other Clarify prompt stays byte-identical.
-  const clarifyPersp = node?.key === CLARIFY_AGENT_KEY && Array.isArray(ctx.chosenPerspectives)
-    ? clarifyPerspectivesBlock(ctx.chosenPerspectives) : '';
   const slicing = node?.key === SLICE_PLANNER_KEY ? slicingPromptBlock(ctx) : '';
   const sliceScope = SLICE_SCOPE_AGENT_KEYS.has(node?.key) && ctx.shapeSliceScope
     ? sliceScopeBlock({ ...ctx.shapeSliceScope, refiner: node.key !== SLICE_PLANNER_KEY })
@@ -626,6 +633,11 @@ export function buildAgentPrompt(ctx) {
   // byte-identical.
   const concernFile = ctx.planConcern?.file || '';
   const concern = planConcernBlock(concernFile) + planConcernOverrideBlock(ctx.planConcernOverride);
+  // Shaper small runs C1 (D14): the confirmed prototype, set by the orchestrator only for a run whose slice owns a screen
+  // requirement; every agent node gets it, and every other prompt stays byte-identical.
+  const prototype = ctx.shapePrototype ? prototypeBlock(ctx.shapePrototype) : '';
+  // Shaper small runs E6: the story at Start, set by the orchestrator only for the agents of STORY_HANDOVER_KEYS.
+  const story = ctx.shapeStory ? storyHandoverBlock(ctx.shapeStory) : '';
   const title = meta.displayName || node?.key || node?.id || 'agent';
   // Spec §3: a role reviewer's prompt carries ITS role brief only (ctx.role is set per composite slice); a provider's
   // brief carries the house brief for the role that wants it.
@@ -642,13 +654,15 @@ export function buildAgentPrompt(ctx) {
     '\n## What to do\n\n' +
     baseInstruction(meta.runnerType, meta) + '\n\n' +
     (hints ? hints + '\n\n' : '') +
-    perspectives + clarifyPersp +
+    perspectives +
     roleBrief +
     sliceScope +
     slicing +
     concern +
+    prototype +
+    story +
     modeBlock(selectMode({ ports, bindings, freshPorts: trigger.freshPorts })) +
-    fanOutDirective(ctxFanOut(ctx), { omitProjectAgents: relative, subagentModel: ctxSubagentModel(ctx), endpointRouted: routed, investigator: !!ctxSubagentEffort(ctx), engine: node?.engine }) +
+    fanOutDirective(ctxFanOut(ctx), { omitProjectAgents: relative, subagentModel: ctxSubagentModel(ctx), endpointRouted: routed, investigator: !!ctxSubagentEffort(ctx), engine: node?.engine, personalOff: ctx?.pluginsOff === true }) +
     workspaceFanOutDirective(meta.workspaceStrategy, ctx.workspace, { relative, endpointRouted: routed, serial: node?.noSubagents === true }) +
     (siblings ? siblings + '\n' : '') +
     portIoBlock({ node, ports, bindings, outputs, verdict, ctx }) +
@@ -743,7 +757,7 @@ async function prepare(ctx) {
 }
 
 /** Test seam: `runClaude` stands in for the runner on every agent spawn (the sideload safety net's tests). */
-export const _testing = { runClaude: null };
+export const _testing = { runClaude: null, treeBusy: null };
 
 /** The member a SessionHost dispatches (session groups, Task 45): its ids, the label its definition and dispatch line
  *  carry, and its own model and effort (`_nodeModelPair`, through claudeOpts: `null` when the node pins none — C26). */
@@ -773,7 +787,10 @@ async function spawnAgent(full, { role, prompt, systemPrompt, allowedTools }) {
   let sawInit = false;
   const said = [];   // the CLI's plain (non-JSON) lines: a refusal printed on stdout lands here, not in the error
   const limit = timeLimitGuard(nodeTimeLimits(full), opts.signal, full.node?.id);
-  opts.signal = limit.signal;
+  // #1450: the [init] guard (armed by the orchestrator for Claude agent nodes off a session host): stops the step when
+  // Claude Code started a premium model nobody chose, or another model than asked for.
+  const modelGuard = initModelGuard(full.claudeOpts?.modelGuard, limit.signal);
+  opts.signal = modelGuard ? modelGuard.signal : limit.signal;
   const scope = createScopeWatch(full);            // E9: paths outside the checkout, from the tool calls
   const startedAt = new Date().toISOString();
   let initModel = null;
@@ -783,7 +800,11 @@ async function spawnAgent(full, { role, prompt, systemPrompt, allowedTools }) {
   opts.onEvent = (e) => {
     limit.touch();
     scope.observe(e);
-    if (e?.type === 'session' && e.model && !initModel) initModel = String(e.model);
+    if (e?.type === 'session' && e.model && !initModel) {
+      initModel = String(e.model);
+      const note = modelGuard ? modelGuard.check(initModel) : null;
+      if (note) e = { ...e, modelNote: note };
+    }
     if (e?.type === 'session' && e.sessionId) sessionId = String(e.sessionId);
     if (e?.type === 'session' || (e?.type === 'system' && e.raw?.subtype === 'init')) sawInit = true;
     if (e?.type === 'log' && typeof e.text === 'string' && said.length < 20) said.push(e.text.slice(0, 500));
@@ -792,38 +813,71 @@ async function spawnAgent(full, { role, prompt, systemPrompt, allowedTools }) {
   // The seam (Task 45): a session member's unchanged runOpts go to its SessionHost, which runs them as one host turn.
   const run = full.sessionHost ? (o) => full.sessionHost.run(o, memberInfo(full)) : (_testing.runClaude || runClaude);
   try {
-    const { text } = await run(opts);
-    return { text, sessionId, outside: scope.paths() };
+    const { text } = await watchSpawns(limit.watch, () => run(opts));
+    if (modelGuard?.error) throw modelGuard.error;   // a runner that finished despite the abort still pauses
+    return { text, sessionId, scope: scope.result({ sessionId }) };
   } catch (err) {
-    outcome = 'error'; failure = limit.error || err;
+    outcome = 'error'; failure = limit.error || modelGuard?.error || err;
     if (limit.error) throw limit.error;
+    if (modelGuard?.error) throw modelGuard.error;
     if (!opts.pluginDirs?.length || sawInit || !SIDELOAD_REFUSED_RE.test([String(err?.message || err), ...said].join('\n'))) throw err;
     if (typeof full.onSkillSideloadRefused === 'function') full.onSkillSideloadRefused();
     try {
-      const { text } = await run({ ...opts, pluginDirs: undefined });
+      const { text } = await watchSpawns(limit.watch, () => run({ ...opts, pluginDirs: undefined }));
       outcome = 'ok'; failure = null;
-      return { text, sessionId, outside: scope.paths() };
+      return { text, sessionId, scope: scope.result({ sessionId }) };
     } catch (again) { failure = limit.error || again; throw failure; }
   } finally {
     limit.stop();
-    const outside = scope.paths();
-    // Telemetry sees the outside paths as one event per spawn (the recorder's `outside` record).
+    // Split at the end: the own-session classes need the session id the spawn reported.
+    const { notable: outside, expected: outsideExpected } = scope.result({ sessionId });
+    // Telemetry sees the notable outside paths as one event per spawn (the recorder's `outside` record).
     if (outside.length && typeof inner === 'function') { try { inner({ type: 'scope', paths: outside }); } catch { /* listener */ } }
-    await writeExecManifest(full, { opts, prompt, systemPrompt, sessionId, initModel, startedAt, outcome, error: failure, outside });
+    await writeExecManifest(full, { opts, prompt, systemPrompt, sessionId, initModel, startedAt, outcome, error: failure, outside, outsideExpected });
   }
+}
+
+// ── the [init] model guard (#1450) ────────────────────────────────────────────
+
+/**
+ * `guard` is the orchestrator's claudeOpts.modelGuard: `{ requested, source, step, nodeId, stepKey, confirmed,
+ * premium(id), routed(id) }`; none → no guard. `check(init)` runs initVerdict once, on the first session event that
+ * names a model: on a pause it aborts the spawn with a `model_confirm` error (the failure policy pauses on it) and the
+ * caller rethrows that error; it returns the verdict's `note` (a cli-decides premium pick), else null.
+ */
+function initModelGuard(guard, outer) {
+  if (!guard || typeof guard !== 'object') return null;
+  const ac = new AbortController();
+  const g = { error: null, signal: outer ? AbortSignal.any([outer, ac.signal]) : ac.signal, done: false };
+  g.check = (init) => {
+    if (g.done || outer?.aborted) return null;
+    g.done = true;
+    const v = initVerdict({ requested: guard.requested, init, source: guard.source, step: guard.step || guard.nodeId || 'the step',
+      confirmed: guard.confirmed, premium: guard.premium || (() => false), routed: guard.routed || (() => false) });
+    if (!v.pause) return v.note || null;
+    g.error = Object.assign(new Error(v.detail), {
+      errorClass: 'model_confirm',
+      modelConfirm: { nodeId: guard.nodeId ?? null, stepKey: guard.stepKey ?? null, model: init, requested: guard.requested ?? null, at: 'init' },
+    });
+    ac.abort(g.error);
+    return null;
+  };
+  return g;
 }
 
 // ── node time limits (E4) ─────────────────────────────────────────────────────
 
-const DEFAULT_TIME_LIMIT_MIN = 90;
-const DEFAULT_IDLE_LIMIT_MIN = 20;
+const DEFAULT_TIME_LIMIT_MIN = 600;
+const DEFAULT_IDLE_LIMIT_MIN = 300;
 const minutesOf = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null);
 
 /**
  * An agent node's wall-clock and idle limits in ms: the node's `config.timeLimitMinutes` /
  * `config.idleLimitMinutes`, else the workflow's `limits` of the same names, else the env
- * (`WORCA_NODE_TIME_LIMIT_MIN`, `WORCA_NODE_IDLE_LIMIT_MIN`), else 90 and 20 minutes —
- * generous enough for a normal node, short enough that a hung one does not hold the run forever.
+ * (`WORCA_NODE_TIME_LIMIT_MIN`, `WORCA_NODE_IDLE_LIMIT_MIN`), else 10 hours and 5 hours.
+ * Both defaults are long on purpose: a quiet agent is usually thinking or waiting on its own work,
+ * and a large step can run for hours. The earlier defaults (90 and 20 minutes) stopped real work,
+ * and a stopped node re-runs from the start. They remain a last guard against a node that never ends.
  */
 export function nodeTimeLimits(ctx) {
   const cfg = ctx?.node?.config || {};
@@ -840,6 +894,9 @@ const fmtMinutes = (ms) => (ms >= 60000 ? `${Math.round(ms / 60000)} min` : `${M
  * Abort the spawn when a limit hits. `signal` combines the run's own (Stop/Pause) with the
  * limit's; `touch()` resets the idle timer on every stream event; `error` is the limit's
  * error once one hit (class `time_limit`, which the failure policy pauses on).
+ * `watch(pid)` names the agent's process: when the idle timer fires, a tree still burning CPU
+ * (a background test suite the agent waits on) gets another idle window instead of a stop
+ * (agent-tree.mjs#treeBusy). The wall-clock limit still caps it.
  */
 function timeLimitGuard({ wallMs, idleMs }, outer, nodeId) {
   const ac = new AbortController();
@@ -856,11 +913,29 @@ function timeLimitGuard({ wallMs, idleMs }, outer, nodeId) {
   const wall = setTimeout(() => hit('NODE_TIME_LIMIT', `ran past its ${fmtMinutes(wallMs)} time limit`), wallMs).unref();
   let idle = null;
   let stopped = false;
-  guard.touch = () => {
+  let pid = null;
+  let armed = 0;   // bumped by every arm: output during the busy probe wins over its answer
+  let lastOutput = Date.now();
+  // The probe takes a quarter of a short idle limit, at most a minute: a 1 min limit is not stretched to 2.
+  const probeMs = Math.min(BUSY_PROBE_MS, Math.max(1000, Math.round(idleMs / 4)));
+  const arm = () => {
     if (stopped) return;   // an event after the spawn ended re-arms nothing
+    armed++;
     if (idle) clearTimeout(idle);
-    idle = setTimeout(() => hit('NODE_IDLE_LIMIT', `no output for ${fmtMinutes(idleMs)} (idle limit)`), idleMs).unref();
+    idle = setTimeout(() => void idleHit(), idleMs).unref();
   };
+  const idleHit = async () => {
+    const at = armed;
+    if (pid != null) {
+      let busy = false;
+      try { busy = await (_testing.treeBusy || treeBusy)(pid, { signal: guard.signal, probeMs }); } catch { /* not busy */ }
+      if (stopped || at !== armed) return;
+      if (busy) { arm(); return; }
+    }
+    hit('NODE_IDLE_LIMIT', `no output for ${fmtMinutes(Date.now() - lastOutput)} (idle limit ${fmtMinutes(idleMs)})`);
+  };
+  guard.touch = () => { if (!stopped) lastOutput = Date.now(); arm(); };
+  guard.watch = (p) => { pid = p; };
   guard.touch();
   guard.stop = () => { stopped = true; clearTimeout(wall); if (idle) clearTimeout(idle); };
   return guard;
@@ -876,12 +951,13 @@ export async function runAgentExecution(ctx) {
   // E6: a fresh attempt starts from no outputs, so a retry or a resume never publishes the failed
   // attempt's files. A resumed SESSION continues the same attempt: its own earlier writes stand.
   if (!ctx.resumeSessionId) await clearAllocated({ outputs, verdict, bindings: ctx.bindings });
-  const { text, sessionId, outside = [] } = await spawnAgent(full, { role, prompt, systemPrompt, allowedTools });
+  const { text, sessionId, scope = { notable: [], expected: [] } } = await spawnAgent(full, { role, prompt, systemPrompt, allowedTools });
   const review = verdict?.path ? withRecheck(await readVerdict(verdict.path), ctx.ordinal ?? 1) : null;
   // Non-fatal problems the scheduler folds into state.warnings + the run log.
   const warnings = [];
-  const away = outsideWarning(ctx, outside);                       // E9: on the run log, not only in the manifest
-  if (away) warnings.push(away);
+  // E9: notable outside paths ride a structured record (state.scopeNotices, one quiet line on the run page) and a
+  // short run log line, never a warning banner; expected ones stay in the manifest only.
+  const scopeNotice = scopeRecord(ctx, scope);
   // An agent that stopped to ask (the questions loop resumes it with the answers), or a slicing Planner
   // that stopped at its slice outline (the outline loop resumes it), has not finished: its outputs and
   // verdict come on the resumed spawn, which is checked like any other.
@@ -901,6 +977,7 @@ export async function runAgentExecution(ctx) {
     outputs: publishable(ports, outputs),
     verdict: review,
     warnings,
+    ...(scopeNotice ? { scope: scopeNotice, scopeLine: outsideWarning(ctx, scope.notable) } : {}),
     sessionId,
     prompt,
     systemPrompt,
@@ -1050,7 +1127,7 @@ export async function runClarifierExecution(ctx) {
         const formBy = clarifyAnswerer(ctx, `${CLARIFY_ASK_KIND}-${node.id}-${ordinal}`);
         const formNight = clarifyNightDecision(ctx, `${CLARIFY_ASK_KIND}-${node.id}-${ordinal}`);
         const answerRow = { kind: 'form', form: gate.ask.form, version: gate.ask.version, values, ...(formBy ? { answeredBy: formBy } : {}), ...(formNight ? { night: formNight } : {}) };
-        auditClarify(ctx, meta, node, formBy);
+        auditClarify(ctx, meta, node, formBy, Object.keys(values || {}).length);
         await writeStepQuestions(ctx.pipelineId, ctx.executionId, ordinal, {
           agentKey: node?.key, nodeId: node?.id, answers: answerRow,
         });
@@ -1064,17 +1141,6 @@ export async function runClarifierExecution(ctx) {
     }
     questions = gate.questions;               // the downgrade takes the legacy arm below
     sessionId = gate.sessionId ?? sessionId;
-  }
-
-  // A run with a chosen perspective set: one question per perspective, 3 in total, on the questions arm only and before
-  // the node's own cap, so the cap holds even when the agent ignores the prompt's block. Gated like that block: the
-  // Clarify node only.
-  if (node?.key === CLARIFY_AGENT_KEY && Array.isArray(ctx.chosenPerspectives)) {
-    const kept = capClarifyByPerspective(questions, ctx.chosenPerspectives);
-    if (kept.dropped.length) {
-      warnings.push(`${node.id}: Clarify asked ${questions.length} questions; keeping ${kept.questions.length} (one per perspective, ${CLARIFY_TOTAL} in total)`);
-      questions = kept.questions;
-    }
   }
 
   // Shape it first (spec D3): a node may cap its questions below the protocol's 8. normalizeClarify already
@@ -1110,7 +1176,7 @@ export async function runClarifierExecution(ctx) {
         agentKey: node?.key, nodeId: node?.id, answers: row,
       });
       await writeClarify(ctx.pipelineId, { answers: row });
-      auditClarify(ctx, meta, node, by);
+      auditClarify(ctx, meta, node, by, Array.isArray(answers) ? answers.length : null);
     }
   }
 
@@ -1148,9 +1214,13 @@ function clarifyAnswerer(ctx, id) {
 }
 
 /** The audit line for a human clarifier answer (actor stored always; named unless 'local'). */
-function auditClarify(ctx, meta, node, by) {
+function auditClarify(ctx, meta, node, by, answers = null) {
   if (!by || !ctx.pipelineId) return;
-  appendAuditById(ctx.pipelineId, `${meta?.displayName || node?.key || 'Clarify'}: questions answered${byActor(by)}.`, { actor: by });
+  // Shaper D7: the orchestrator's logMeta seam gives the row's record (null on a run that is not marked, or no seam).
+  let record = null;
+  try { record = typeof ctx.logMeta === 'function' ? ctx.logMeta({ kind: 'decision', source: 'clarify', actor: by, ...(answers != null ? { facts: { answers } } : {}) }) : null; }
+  catch { record = null; }
+  appendAuditById(ctx.pipelineId, `${meta?.displayName || node?.key || 'Clarify'}: questions answered${byActor(by)}.`, { actor: by, meta: record });
 }
 
 // ── flow executors (pure engine: instant, $0, no process spawn) ───────────────

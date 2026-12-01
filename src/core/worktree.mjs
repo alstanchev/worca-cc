@@ -26,13 +26,19 @@ import { readStagedChanges } from './commit-message.mjs';
 import { runRootMode } from './settings.mjs';
 import {
   readRunManifest, rmGuarded, rescueModifiedMounts, scanStrayEntries, copyRunManifestTo, liveRetainMembers,
-  removeInjectedPaths,
+  removeInjectedPaths, removeRunMcpConfig,
 } from './run-manifest.mjs';
 import { removeRunScratch } from './run-manifest.mjs';
 import { gitAvailable, gitMissingResult } from './git-available.mjs';
+import { testCopyKeyOf } from './store.mjs';
+import { tryGitEnv } from './workflow-tests/try-guard-env.mjs';
 import { guardedGitEnv, guardedWorktreeAdd } from './git-guard.mjs';
 import { stripHostCredentials } from './host-credentials.mjs';
 import { ownWorkDir } from './no-project-work.mjs';
+
+/** Round 4: Worca's git in its workflow-test copy of a project always runs under the try env (the guard; no hook, fsmonitor
+ *  or signing program of the copy), whoever calls: a try's teardown, an archive of a try, the boot sweep of a try's run. */
+const copyEnvOr = (projectDir, gitEnv) => gitEnv || (projectDir && testCopyKeyOf(projectDir) ? tryGitEnv() : null);
 
 const WORKTREES_DIRNAME = join('.worca-cc', 'worktrees');
 const BRANCH_PREFIX = 'worca-cc/';
@@ -57,28 +63,34 @@ const BRANCH_STOPWORDS = new Set([
 // 30 s on large repos — give them a longer leash before the SIGKILL deadline.
 const SLOW_GIT_TIMEOUT_MS = 120_000;
 
-/** `git worktree add` through git-guard's guardedWorktreeAdd (G2), with git()'s result shape. */
-export function worktreeAdd(projectDir, dir, commitish, { branch, detach = false, signal } = {}) {
+/** `git worktree add` through git-guard's guardedWorktreeAdd (G2), with git()'s result shape. `env` (workflow tests 3a):
+ *  a try's guarded env as the base env of both git calls (null = process.env). */
+export function worktreeAdd(projectDir, dir, commitish, { branch, detach = false, signal, env = null } = {}) {
   if (!gitAvailable()) return Promise.resolve(gitMissingResult());
-  return guardedWorktreeAdd(projectDir, dir, commitish, { branch, detach, signal, timeout: SLOW_GIT_TIMEOUT_MS });
+  return guardedWorktreeAdd(projectDir, dir, commitish, { branch, detach, signal, timeout: SLOW_GIT_TIMEOUT_MS, ...(env ? { env } : {}) });
 }
 
 /** Run git and resolve to { ok, stdout, stderr, code }. Never throws.
  *  `env` is MERGED OVER process.env (never a replacement): the git binary and the
  *  credential helper need PATH/HOME. Only the Ask Worca callers pass it.
- *  Repository-local hooks and config commands never run (git-guard.mjs, security G2); `hooks: true`
- *  (Apply to branch's commit) keeps the project's hooks, with every host credential stripped. */
-async function git(cwd, args, { signal, timeout = 30_000, env, maxBytes = 0, hooks = false } = {}) {
+ *  `fullEnv` REPLACES process.env instead (a workflow-test try's guarded env, workflow tests 3a: what it dropped must stay dropped).
+ *  Repository-local hooks and config commands never run (git-guard.mjs, security G2): the guard lists config over the
+ *  base env (fullEnv, or process.env + env); `hooks: true` (Apply to branch's commit) keeps the project's hooks, with
+ *  every host credential stripped (a try's env keeps its own no-hooks settings either way). */
+async function git(cwd, args, { signal, timeout = 30_000, env, fullEnv = null, maxBytes = 0, hooks = false } = {}) {
   if (!gitAvailable()) return gitMissingResult();
-  let fullEnv;
+  const base = fullEnv
+    ? (hooks ? stripHostCredentials(fullEnv) : { ...fullEnv })
+    : { ...(hooks ? stripHostCredentials(process.env) : process.env), ...env };
+  let guarded;
   // `timeout` bounds the guard's config listing too, so a slow git gives up within the caller's budget.
   try {
-    fullEnv = await guardedGitEnv(cwd, { hooks, timeout, env: { ...(hooks ? stripHostCredentials(process.env) : process.env), ...env } });
+    guarded = await guardedGitEnv(cwd, { hooks, timeout, env: base });
   } catch (err) { return { ok: false, stdout: '', stderr: err.message, code: -1 }; }
   return new Promise((res) => {
     let child;
     try {
-      child = spawn('git', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], signal, env: fullEnv });
+      child = spawn('git', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], signal, env: guarded });
     } catch (err) {
       res({ ok: false, stdout: '', stderr: err.message, code: -1 });
       return;
@@ -332,10 +344,11 @@ async function gitCommonDir(projectDir) {
  * @param {string} [args.checkoutName]  checkout dir name (default: pipelineId)
  */
 export async function createWorktree({
-  projectDir, pipelineId, sourceBranch, featureBranch, signal, baseDir, checkoutName,
+  projectDir, pipelineId, sourceBranch, featureBranch, signal, baseDir, checkoutName, gitEnv = null,
 }) {
   if (!projectDir) throw new Error('projectDir required');
   if (!pipelineId) throw new Error('pipelineId required');
+  gitEnv = copyEnvOr(projectDir, gitEnv);
   if (!sourceBranch) throw new Error('sourceBranch required');
   // S2: pipelineId becomes a path segment and is later passed to a recursive
   // remove — reject anything that could escape the worktrees base.
@@ -378,7 +391,7 @@ export async function createWorktree({
     // M2: git forbids checking out one branch in two worktrees at once. Reap
     // stale registrations first; if a *live* worktree still holds it, fail with
     // an actionable message rather than a raw exit-128 mid-pipeline.
-    await git(projectDir, ['worktree', 'prune']);
+    await git(projectDir, ['worktree', 'prune'], { fullEnv: gitEnv });
     const inUse = await worktreePathForBranch(projectDir, branch);
     if (inUse && resolve(inUse) !== resolve(worktreeDir)) {
       throw new Error(`branch "${branch}" is already checked out in worktree ${inUse}`);
@@ -393,7 +406,8 @@ export async function createWorktree({
     }
     add = { commitish: sourceBranch, branch };
   }
-  const r = await worktreeAdd(projectDir, worktreeDir, add.commitish, { branch: add.branch, signal });
+  // gitEnv (workflow tests 3a, final review I2): a try's env, so `worktree add` runs no hook (post-checkout) of the copy.
+  const r = await worktreeAdd(projectDir, worktreeDir, add.commitish, { branch: add.branch, signal, env: gitEnv });
   if (!r.ok) {
     const err = new Error(`git worktree add failed: ${r.stderr.trim() || `exit ${r.code}`}`);
     // The ONE abort path that surfaced as a PLAIN error: on signal abort Node
@@ -418,13 +432,17 @@ export async function createWorktree({
  * leaks. With force:true the dir is also removed directly as a backstop, and
  * the registration is pruned so a later reuse of the branch won't trip M2.
  */
-export async function removeWorktree({ projectDir, worktreeDir, branch, force = false } = {}) {
+export async function removeWorktree({ projectDir, worktreeDir, branch, force = false, gitEnv = null } = {}) {
   const steps = [];
+  gitEnv = copyEnvOr(projectDir, gitEnv);
   if (worktreeDir) {
+    // Round 5: a checkout of Worca's workflow-test copy is unlocked first (a try may lock its checkout), so a forced remove
+    // leaves no locked registration behind. Normal runs are unchanged.
+    if (force && projectDir && testCopyKeyOf(projectDir)) await git(projectDir, ['worktree', 'unlock', worktreeDir], { fullEnv: gitEnv });
     const args = force
       ? ['worktree', 'remove', '--force', worktreeDir]
       : ['worktree', 'remove', worktreeDir];
-    const r = await git(projectDir, args, { timeout: SLOW_GIT_TIMEOUT_MS });
+    const r = await git(projectDir, args, { timeout: SLOW_GIT_TIMEOUT_MS, fullEnv: gitEnv });
     steps.push({ step: 'worktree-remove', ok: r.ok, stderr: r.stderr.trim() });
     // fs backstop whenever the checkout survives the git remove — not only on
     // force. Git for Windows routinely leaves the directory behind (a read-only
@@ -441,10 +459,10 @@ export async function removeWorktree({ projectDir, worktreeDir, branch, force = 
       if (fsRes) steps.push({ step: 'rm-dir', ok: false, stderr: fsRes });
     }
     // Reap the (now-missing) registration so it can't collide on reuse.
-    await git(projectDir, ['worktree', 'prune']);
+    await git(projectDir, ['worktree', 'prune'], { fullEnv: gitEnv });
   }
   if (branch) {
-    const r = await git(projectDir, ['branch', force ? '-D' : '-d', branch]);
+    const r = await git(projectDir, ['branch', force ? '-D' : '-d', branch], { fullEnv: gitEnv });
     steps.push({ step: 'branch-delete', ok: r.ok, stderr: r.stderr.trim() });
   }
   return { ok: steps.every((s) => s.ok), steps };
@@ -546,6 +564,113 @@ export async function isAncestor(dir, a, b, { timeout } = {}) {
   return (await git(dir, ['merge-base', '--is-ancestor', x, y], { timeout })).ok;
 }
 
+/** Where a conflict run's synthetic diff base is pinned while the run lives (gc insurance). */
+export const DIFF_BASE_REF_PREFIX = 'refs/worca/diff-base/';
+const DIFF_BASE_PART = /^[A-Za-z0-9._-]+$/;
+const validDiffBasePart = (s) => typeof s === 'string' && DIFF_BASE_PART.test(s) && s !== '.' && s !== '..';
+
+/** A fixed identity and dates: the same two parents always give the same synthetic commit. */
+const AUTO_MERGE_ENV = Object.freeze({
+  GIT_AUTHOR_NAME: 'worca', GIT_AUTHOR_EMAIL: 'worca@localhost',
+  GIT_COMMITTER_NAME: 'worca', GIT_COMMITTER_EMAIL: 'worca@localhost',
+  GIT_AUTHOR_DATE: '@0 +0000', GIT_COMMITTER_DATE: '@0 +0000',
+});
+
+/** git's own merge of `ours` and `theirs` as a deterministic commit pinned under
+ *  refs/worca/diff-base/<pipelineId>/<key>. null on bad input, a non-commit side, git < 2.38 or any failure.
+ *  The tree is `merge-tree --write-tree`'s, conflict markers included, so `git diff <sha>` against the
+ *  agent's resolution shows only the resolution (the same lines `git show --remerge-diff` shows). Never throws. */
+export async function autoMergeBase(dir, { ours, theirs, pipelineId, key, timeout = 120_000 } = {}) {
+  if (!validDiffBasePart(pipelineId) || !validDiffBasePart(key)) return null;
+  const [o, t] = await Promise.all([commitOf(dir, ours), commitOf(dir, theirs)]);
+  if (!o || !t) return null;
+  const mt = await git(dir, ['merge-tree', '--write-tree', '--no-messages', o, t], { timeout });
+  const tree = (mt.stdout.split('\n')[0] || '').trim();
+  if ((mt.code !== 0 && mt.code !== 1) || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(tree)) return null;
+  const ct = await git(dir, ['commit-tree', tree, '-p', o, '-p', t, '-m', 'worca: auto-merge diff base'], { timeout, env: AUTO_MERGE_ENV });
+  const sha = ct.ok ? ct.stdout.trim() : '';
+  if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha)) return null;
+  // The ref is gc insurance only: a failure here still returns the base.
+  await git(dir, ['update-ref', `${DIFF_BASE_REF_PREFIX}${pipelineId}/${key}`, sha], { timeout });
+  return { sha, tree, ours: o, theirs: t, conflicted: mt.code === 1 };
+}
+
+const FULL_SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+const validTips = (tips) => (Array.isArray(tips) ? tips : [])
+  .filter((t) => t && typeof t.ref === 'string' && typeof t.sha === 'string' && FULL_SHA.test(t.sha));
+
+/** The newest base commit in `heads`' history that `start` does not already have — what GitHub measures a pull
+ *  request from (`git merge-base <base> <head>`), limited to base content newer than the run's start. For each head
+ *  (HEAD, and MERGE_HEAD while a merge is in progress) and each of `tips` (`[{ref, sha}]`, full shas: the run's base
+ *  refs now and at its start), the merge base of the two counts unless it is `start` or an ancestor of it. Of those,
+ *  the one every other is an ancestor of; when none is (two unrelated lines), the one with the fewest commits up to
+ *  its head. How the commit got there does not matter: a merge (either parent order, or via another branch that
+ *  contains it), a fast-forward, a rebase or a reset. `{onto, ref}`, or null when the heads hold no base commit newer
+ *  than the start. Never throws. */
+export async function newestBaseIn(dir, { heads, start, tips } = {}) {
+  const s = await commitOf(dir, start);
+  if (!s) return null;
+  const found = [];
+  for (const head of Array.isArray(heads) ? heads : []) {
+    const h = await commitOf(dir, head);
+    if (!h) continue;
+    for (const t of validTips(tips)) {
+      const mb = await git(dir, ['merge-base', h, t.sha]);
+      const onto = mb.ok ? mb.stdout.trim().split('\n')[0] : '';
+      if (!FULL_SHA.test(onto) || found.some((f) => f.onto === onto)) continue;
+      if (onto === s || (await git(dir, ['merge-base', '--is-ancestor', onto, s])).ok) continue;
+      const c = await git(dir, ['rev-list', '--count', `${onto}..${h}`]);
+      const count = c.ok ? Number(c.stdout.trim()) : NaN;
+      found.push({ onto, ref: t.ref, count: Number.isFinite(count) ? count : Infinity });
+    }
+  }
+  if (!found.length) return null;
+  found.sort((x, y) => x.count - y.count);
+  for (const f of found) {
+    let newest = true;
+    for (const o of found) {
+      if (o !== f && !(await git(dir, ['merge-base', '--is-ancestor', o.onto, f.onto])).ok) { newest = false; break; }
+    }
+    if (newest) return { onto: f.onto, ref: f.ref };
+  }
+  return { onto: found[0].onto, ref: found[0].ref };
+}
+
+/** Lines added + removed by `git diff --numstat a b` (binary files count 0), or null on failure. Never throws. */
+export async function diffLineCount(dir, a, b) {
+  const [x, y] = await Promise.all([commitOf(dir, a), commitOf(dir, b)]);
+  if (!x || !y) return null;
+  const r = await git(dir, ['diff', '--no-renames', '--numstat', x, y], { timeout: 120_000 });
+  if (!r.ok) return null;
+  let n = 0;
+  for (const line of r.stdout.split('\n')) {
+    const [add, del] = line.split('\t');
+    n += (Number(add) || 0) + (Number(del) || 0);
+  }
+  return n;
+}
+
+/** Point refs/worca/diff-base/<pipelineId>/<key> at `sha` (gc insurance for a synthetic diff base). Never throws. */
+export async function pinDiffBase(dir, pipelineId, key, sha) {
+  if (!validDiffBasePart(pipelineId) || !validDiffBasePart(key) || !FULL_SHA.test(String(sha))) return false;
+  return (await git(dir, ['update-ref', `${DIFF_BASE_REF_PREFIX}${pipelineId}/${key}`, sha])).ok;
+}
+
+/** Remove refs/worca/diff-base/<pipelineId>/<key> (or every key of the pipeline when key is omitted).
+ *  Returns how many refs were removed. Never throws. */
+export async function dropDiffBaseRefs(dir, pipelineId, key = null) {
+  if (!validDiffBasePart(pipelineId) || (key != null && !validDiffBasePart(key))) return 0;
+  const prefix = `${DIFF_BASE_REF_PREFIX}${pipelineId}/`;
+  const r = await git(dir, ['for-each-ref', '--format=%(refname)', prefix]);
+  if (!r.ok) return 0;
+  // for-each-ref matches a literal pattern as a prefix of path components; keep exact matches only.
+  const names = r.stdout.split('\n').map((s) => s.trim())
+    .filter((n) => n.startsWith(prefix) && (key == null ? DIFF_BASE_PART.test(n.slice(prefix.length)) : n === prefix + key));
+  let removed = 0;
+  for (const n of names) if ((await git(dir, ['update-ref', '-d', n])).ok) removed++;
+  return removed;
+}
+
 /**
  * The diff base of a REUSED feature branch: where it forks from the source — the remote's copy
  * first (`<remote>/<source>`: what is merged upstream is not this branch's change), else the local
@@ -630,7 +755,7 @@ export async function withoutIgnored(paths, runGit) {
  * @returns {Promise<{ok:true, committed:boolean, sha:string|null, hooksBypassed:boolean}
  *                  |{ok:false, step:'status'|'branch'|'add'|'commit', message:string}>}
  */
-export async function commitStagedWork(worktreeDir, { message, exclude = [], bypassHooks = false, branch = null } = {}) {
+export async function commitStagedWork(worktreeDir, { message, exclude = [], bypassHooks = false, hooksOff = false, branch = null } = {}) {
   const run = (args, o = {}) => git(worktreeDir, args, { timeout: SLOW_GIT_TIMEOUT_MS, ...o });
   const msgOf = (r) => r.stderr.trim() || r.stdout.trim() || `exit ${r.code}`;
   const indexWrite = async (args, o) => {
@@ -665,9 +790,10 @@ export async function commitStagedWork(worktreeDir, { message, exclude = [], byp
   // A function message is built from what is staged now (Apply's run commit message, commit-message.mjs).
   const text = typeof message === 'function' ? await message(await readStagedChanges((args) => run(args))) : message;
   const local = ['-c', 'user.email=orchestrator@local', '-c', 'user.name=orchestrator'];
-  // As at teardown, the project's own commit hooks run (git-guard.mjs: never under agent isolation).
-  let commit = await indexWrite(['commit', '-m', text], { hooks: true });
-  if (!commit.ok) commit = await run([...local, 'commit', '-m', text], { hooks: true });
+  // As at teardown, the project's own commit hooks run (git-guard.mjs: never under agent isolation), except when the
+  // work came from a sandbox (hooksOff, an exec-env run): then no repo hook runs on this machine for it.
+  let commit = await indexWrite(['commit', '-m', text], { hooks: !hooksOff });
+  if (!commit.ok) commit = await run([...local, 'commit', '-m', text], { hooks: !hooksOff });
   let hooksBypassed = false;
   if (!commit.ok && bypassHooks) {
     commit = await run(['-c', 'core.hooksPath=', ...local, 'commit', '-m', text]);
@@ -702,16 +828,17 @@ export async function indexTracks(dir, rel) {
  * When stale git locks had to be removed first, every result after that carries
  * `clearedLocks: [{ kind, path, ageMs }]` so the caller can leave a trace of each.
  */
-export async function snapshotWorktreePatch(worktreeDir, outFile) {
+// gitEnv (workflow tests 3a, final review round 2): a try's env (the guard, no hook / fsmonitor of the copy) for every git here.
+export async function snapshotWorktreePatch(worktreeDir, outFile, { gitEnv = null } = {}) {
   if (!worktreeDir || !outFile) {
     return { ok: false, step: 'path', message: 'worktreeDir and outFile are required' };
   }
-  let add = await git(worktreeDir, ['add', '-A'], { timeout: SLOW_GIT_TIMEOUT_MS });
+  let add = await git(worktreeDir, ['add', '-A'], { timeout: SLOW_GIT_TIMEOUT_MS, fullEnv: gitEnv });
   // Leftover locks from a killed git are the usual reason a retained run's commit failed;
   // without this, discard and delete could never save the work once they are stale.
   const clearedLocks = add.ok ? [] : await clearStaleGitLocks(worktreeDir);
   if (clearedLocks.length) {
-    add = await git(worktreeDir, ['add', '-A'], { timeout: SLOW_GIT_TIMEOUT_MS });
+    add = await git(worktreeDir, ['add', '-A'], { timeout: SLOW_GIT_TIMEOUT_MS, fullEnv: gitEnv });
   }
   const done = (res) => (clearedLocks.length ? { ...res, clearedLocks } : res);
   if (!add.ok) {
@@ -719,7 +846,7 @@ export async function snapshotWorktreePatch(worktreeDir, outFile) {
   }
   const part = `${outFile}.part`;
   const diff = await git(worktreeDir, ['diff', '--binary', '--no-ext-diff', `--output=${part}`, 'HEAD', '--'],
-    { timeout: SLOW_GIT_TIMEOUT_MS });
+    { timeout: SLOW_GIT_TIMEOUT_MS, fullEnv: gitEnv });
   if (!diff.ok) {
     await rm(part, { force: true }).catch(() => {});
     return done({ ok: false, step: 'diff', message: diff.stderr.trim() || `exit ${diff.code}`, fromStderr: !!diff.stderr.trim() });
@@ -839,6 +966,9 @@ export async function sweepRunRoots({
       say('info', `keep ${dir} (${status})`);
       continue;
     }
+    // G22: the run is over (or its row is gone), so its MCP config and any literal secret in it go now, whatever
+    // becomes of the root below (a retained or quarantined root is kept). Unknown statuses are left alone.
+    if (!status || RUN_ROOT_REMOVE.has(status)) await removeRunMcpConfig(dir).catch(() => {});
 
     // A manifest retain record is live only while at least one named checkout
     // still exists. This makes manual recovery/removal self-clearing instead of

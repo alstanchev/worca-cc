@@ -9,8 +9,10 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _testing as gitInfo } from '../src/core/git-info.mjs';
-import { _resetForTests } from '../src/core/db.mjs';
-import { seedPipeline } from './helpers/db-seed.mjs';
+import { _resetForTests, getDb } from '../src/core/db.mjs';
+import { _testing as prStore } from '../src/core/pr-status-cache.mjs';
+import { _testing as hostLimits } from '../src/core/host-rate-limit.mjs';
+import { seedPipeline, seedWorkspacePipeline } from './helpers/db-seed.mjs';
 import { checkRows } from './helpers/rows.mjs';
 
 let home, prevHome, repo;
@@ -171,11 +173,23 @@ function stubQuota() {
   gitInfo.setRunner((cmd, args) => {
     if (cmd === 'gh' && args[0] === '--version') return Promise.resolve({ ok: true, stdout: 'gh 2.x', stderr: '', code: 0 });
     if (cmd === 'gh' && args[0] === 'pr') return Promise.resolve({ ok: false, stdout: '', stderr: 'GraphQL: API rate limit exceeded', code: 1 });
+    if (cmd === 'git' && args[0] === 'rev-parse') return Promise.resolve({ ok: true, stdout: 'ref\n', stderr: '', code: 0 });
     return Promise.resolve({ ok: true, stdout: '', stderr: '', code: 0 });
   });
 }
 
-test('enrichPipelinesPr: a failed lookup never clears a known PR (F-3-01, F-7a-01, C-2)', async () => {
+// gh answers: the recorded PR reads CLOSED and the branch has no PR, so the lookup worked and found none.
+function stubClosedView(url, number) {
+  gitInfo.setRunner((cmd, args) => {
+    if (cmd === 'gh' && args[0] === '--version') return Promise.resolve({ ok: true, stdout: 'gh 2.x', stderr: '', code: 0 });
+    if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'view') return Promise.resolve({ ok: true, stdout: JSON.stringify({ number, state: 'CLOSED', url }), stderr: '', code: 0 });
+    if (cmd === 'gh' && args[0] === 'pr') return Promise.resolve({ ok: true, stdout: '[]', stderr: '', code: 0 });
+    if (cmd === 'git' && args[0] === 'rev-parse') return Promise.resolve({ ok: true, stdout: 'ref\n', stderr: '', code: 0 });
+    return Promise.resolve({ ok: true, stdout: '', stderr: '', code: 0 });
+  });
+}
+
+test('enrichPipelinesPr: a failed lookup never clears a known PR', async () => {
   const { enrichPipelinesPr, readPrState, persistPrState, writeStoreMeta } = await import('../src/core/artifacts.mjs');
   const { projectKey } = await import('../src/core/store.mjs');
   writeStoreMeta(projectKey(repo), 'project', { key: projectKey(repo), path: repo, name: 'Repo' });
@@ -187,17 +201,18 @@ test('enrichPipelinesPr: a failed lookup never clears a known PR (F-3-01, F-7a-0
   };
   const itemOf = (batches, id) => batches.flatMap((b) => b.items).find((x) => x.id === id);
   await checkRows([
-    { name: 'a stored MERGED PR comes back stale on a quota failure, and the DB keeps it', run: async () => {
+    { name: 'a stored OPEN PR comes back stale on a quota failure, and the DB keeps it', run: async () => {
       gitInfo.reset();
       const id = await seed();
-      persistPrState(id, { url, number: 5, state: 'MERGED' });
+      persistPrState(id, { url, number: 5, state: 'OPEN' });
+      const before = readPrState(id);
       stubQuota();
       const it = itemOf(await run(), id);
       assert.ok(it, 'the row is sent');
-      assert.equal(it.pr.state, 'MERGED');
+      assert.equal(it.pr.state, 'OPEN');
       assert.equal(it.pr.url, url);
       assert.equal(it.pr.stale, true);
-      assert.equal(readPrState(id).state, 'MERGED');
+      assert.deepEqual(readPrState(id), before, 'a failed lookup writes nothing');
     } },
     { name: 'a failed lookup with nothing stored omits the row; the final batch still says done', run: async () => {
       gitInfo.reset();
@@ -208,30 +223,20 @@ test('enrichPipelinesPr: a failed lookup never clears a known PR (F-3-01, F-7a-0
       assert.equal(batches.at(-1).done, true);
       assert.equal(batches.filter((b) => b.done).length, 1, 'exactly one final batch');
     } },
-    { name: 'a successful empty list after a stored MERGED PR still sends null', run: async () => {
+    { name: 'a successful empty list after a stored OPEN PR reads closed sends the closed PR; a fresh row sends null', run: async () => {
       gitInfo.reset();
       const id = await seed();
-      persistPrState(id, { url, number: 5, state: 'MERGED' });
-      gitInfo.setRunner((cmd, args) => {
-        if (cmd === 'gh' && args[0] === '--version') return Promise.resolve({ ok: true, stdout: 'gh 2.x', stderr: '', code: 0 });
-        if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'view') return Promise.resolve({ ok: true, stdout: JSON.stringify({ number: 5, state: 'CLOSED', url }), stderr: '', code: 0 });
-        if (cmd === 'gh' && args[0] === 'pr') return Promise.resolve({ ok: true, stdout: '[]', stderr: '', code: 0 });
-        return Promise.resolve({ ok: true, stdout: '', stderr: '', code: 0 });
-      });
+      persistPrState(id, { url, number: 5, state: 'OPEN' });
+      stubClosedView(url, 5);
       const it = itemOf(await run(), id);
       assert.ok(it);
       // includeClosed: the recorded PR, now closed, is the last resort — a known answer, never stale.
       assert.equal(it.pr?.state ?? null, 'CLOSED');
       assert.equal('stale' in it.pr, false);
-      gitInfo.setRunner((cmd, args) => {
-        if (cmd === 'gh' && args[0] === '--version') return Promise.resolve({ ok: true, stdout: 'gh 2.x', stderr: '', code: 0 });
-        if (cmd === 'gh' && args[0] === 'pr') return Promise.resolve({ ok: true, stdout: '[]', stderr: '', code: 0 });
-        return Promise.resolve({ ok: true, stdout: '', stderr: '', code: 0 });
-      });
       const fresh = await seed();
       assert.equal(itemOf(await run(), fresh).pr, null, 'a genuine no PR still clears');
     } },
-    { name: 'a successful lookup carries no stale key (classic unchanged)', run: async () => {
+    { name: 'a successful lookup carries no stale key', run: async () => {
       gitInfo.reset();
       const id = await seed();
       stubGh({ state: 'MERGED', url, number: 5 });
@@ -242,117 +247,213 @@ test('enrichPipelinesPr: a failed lookup never clears a known PR (F-3-01, F-7a-0
   ]);
 });
 
-// ── C-2 / F-X-02: the shared PR-status store and the quota window ───────────────────────────
-import { _testing as prStatus, prStatusKey, writePrStatus } from '../src/core/pr-status-cache.mjs';
-import { _testing as ghQuota } from '../src/core/github-quota.mjs';
-import { getDb } from '../src/core/db.mjs';
-
-// A GHE base remote: the store key is shared (ghe.corp/o/r) and the lookup is today's gh pr list.
-const GHE_REMOTE = 'origin\tgit@ghe.corp:o/r.git (fetch)\norigin\tgit@ghe.corp:o/r.git (push)\n';
-function stubShared({ list, calls = [] }) {
-  gitInfo.setRunner((cmd, args) => {
-    if (cmd === 'gh' && args[0] === '--version') return Promise.resolve({ ok: true, stdout: 'gh 2.x', stderr: '', code: 0 });
-    if (cmd === 'git' && args[0] === 'remote') return Promise.resolve({ ok: true, stdout: GHE_REMOTE, stderr: '', code: 0 });
-    if (cmd === 'gh' && args[0] === 'pr') { calls.push(args); return list(args); }
-    if (cmd === 'git' && args[0] === 'rev-parse') return Promise.resolve({ ok: true, stdout: 'ref\n', stderr: '', code: 0 });
-    return Promise.resolve({ ok: true, stdout: '', stderr: '', code: 0 });
-  });
-}
-async function ownRepo(branch) {
-  const { writeStoreMeta } = await import('../src/core/artifacts.mjs');
-  const { projectKey } = await import('../src/core/store.mjs');
-  const dir = await mkdtemp(join(tmpdir(), 'worca-cc-prs-own-'));
-  writeStoreMeta(projectKey(dir), 'project', { key: projectKey(dir), path: dir, name: 'Own' });
-  const { id } = await seedPipeline(dir, { title: 'Own', status: 'done', startedAt: '2026-06-01T00:00:00Z',
-    branch: { source: 'main', feature: branch, branchKept: true } });
-  return { dir, id };
-}
-const enrichAll = async () => {
-  const { enrichPipelinesPr } = await import('../src/core/artifacts.mjs');
-  const items = [];
-  await enrichPipelinesPr((batch) => items.push(...batch), { batchSize: 4 });
-  return items;
-};
-
-test('C-2: a known PR survives an exhausted quota on every history path', async () => {
+test('withPr: a failed lookup keeps the stored PR, stale', async () => {
+  const { listPipelines, readPrState, persistPrState } = await import('../src/core/artifacts.mjs');
+  const url = 'https://gh/x/pull/5';
+  const rowOf = async (id) => (await listPipelines(repo, { withPr: true })).find((r) => r.id === id);
   await checkRows([
-    { name: 'C-2: listing a run (withPr) whose MERGED PR is stored shows it stale while the quota is exhausted, never null/Ready', run: async () => {
+    { name: 'a stored OPEN PR and a quota failure: the row keeps it, stale, and the DB is unchanged', run: async () => {
       gitInfo.reset();
-      const { listPipelines, persistPrState } = await import('../src/core/artifacts.mjs');
       const id = await seed();
-      persistPrState(id, { url: 'https://gh/x/pull/5', number: 5, state: 'MERGED' });
+      persistPrState(id, { url, number: 5, state: 'OPEN' });
+      const before = readPrState(id);
       stubQuota();
-      const row = (await listPipelines(repo, { withPr: true })).find((r) => r.id === id);
-      assert.equal(row.pr?.state, 'MERGED');
-      assert.equal(row.pr.url, 'https://gh/x/pull/5');
+      const row = await rowOf(id);
+      assert.equal(row.pr.state, 'OPEN');
+      assert.equal(row.pr.url, url);
       assert.equal(row.pr.stale, true);
-      // Nothing known: still null (looked, cannot say), never a thrown error.
-      const fresh = await seed();
-      assert.equal((await listPipelines(repo, { withPr: true })).find((r) => r.id === fresh).pr, null);
+      assert.deepEqual(readPrState(id), before, 'a failed lookup writes nothing');
     } },
-    { name: 'C-2: with nothing in the DB, enrich sends the shared cache\'s last PR stale instead of omitting the row', run: async () => {
+    { name: 'nothing stored and a quota failure: pr is null', run: async () => {
       gitInfo.reset();
-      const branch = 'worca-cc/shared-last';
-      stubShared({ list: () => Promise.resolve({ ok: false, stdout: '', stderr: 'HTTP 502', code: 1 }) });
-      const tmpStore = await mkdtemp(join(tmpdir(), 'worca-cc-prs-store-'));
-      prStatus.useDir(tmpStore); ghQuota.useDir(tmpStore);
-      const { dir, id } = await ownRepo(branch);
-      try {
-        const open = { state: 'OPEN', url: 'https://ghe.corp/o/r/pull/4', number: 4, isDraft: false, mergeable: 'MERGEABLE' };
-        await writePrStatus(prStatusKey({ repo: 'ghe.corp/o/r', head: branch }), { checkedAt: Date.now() - 11 * 60_000, live: open, closed: null, verdict: null });
-        const it = (await enrichAll()).find((x) => x.id === id);
-        assert.ok(it, 'the row is sent, not omitted');
-        assert.equal(it.pr.state, 'OPEN');
-        assert.equal(it.pr.url, open.url);
-        assert.equal(it.pr.stale, true);
-        const { readPrState } = await import('../src/core/artifacts.mjs');
-        assert.equal(readPrState(id), null, 'the last state is never persisted');
-      } finally {
-        await rm(dir, { recursive: true, force: true }); await rm(tmpStore, { recursive: true, force: true });
-      }
+      const id = await seed();
+      stubQuota();
+      assert.equal((await rowOf(id)).pr, null);
     } },
-    { name: 'runEndedAt reaches the lookup: a month-old run with no PR is re-asked after 24 h, not 10 min', run: async () => {
+    { name: 'a lookup that worked and found the recorded PR closed: pr is null', run: async () => {
       gitInfo.reset();
-      const branch = 'worca-cc/month-old';
-      const calls = [];
-      stubShared({ calls, list: () => Promise.resolve({ ok: true, stdout: '[]', stderr: '', code: 0 }) });
-      const tmpStore = await mkdtemp(join(tmpdir(), 'worca-cc-prs-store-'));
-      prStatus.useDir(tmpStore);
-      const { dir, id } = await ownRepo(branch);
-      try {
-        await writePrStatus(prStatusKey({ repo: 'ghe.corp/o/r', head: branch }), { checkedAt: Date.now() - 11 * 60_000, live: null, closed: null });
-        const mine = () => calls.filter((a) => a.includes(branch)).length;
-        getDb().prepare('UPDATE pipelines SET updated_at = ? WHERE id = ?').run(new Date(Date.now() - 40 * 86_400_000).toISOString(), id);
-        assert.equal((await enrichAll()).find((x) => x.id === id).pr, null);
-        assert.equal(mine(), 0, 'a month-old run: "no PR" 11 minutes ago is still fresh');
-        getDb().prepare('UPDATE pipelines SET updated_at = ? WHERE id = ?').run(new Date().toISOString(), id);
-        await enrichAll();
-        assert.equal(mine(), 1, 'a recent run: asked again after 10 min');
-      } finally {
-        await rm(dir, { recursive: true, force: true }); await rm(tmpStore, { recursive: true, force: true });
-      }
+      const id = await seed();
+      persistPrState(id, { url, number: 5, state: 'OPEN' });
+      stubClosedView(url, 5);
+      assert.equal((await rowOf(id)).pr, null);
     } },
   ]);
 });
 
-test('C1: a PR Worca recorded as MERGED never reads OPEN again from a cached or late answer', async () => {
+// ── The shared PR-status read under the list and run paths (#1727) ──────────
+
+/**
+ * A scripted gh/git for runs on `repo`, with both stores in a temp dir. `gh.calls` records every `gh pr|api` argv;
+ * `gh.fail` makes every one fail ('limit' or 'down'); branches in `gh.unpushed` have no remote-tracking ref.
+ * `gh.refReads` records every `git for-each-ref` argv: one branch's remote refs, or a listing's read of every ref.
+ */
+async function stored() {
+  const gh = { calls: [], fail: null, unpushed: new Set(), list: [], refReads: [] };
+  const ok = (v) => ({ ok: true, stdout: typeof v === 'string' ? v : JSON.stringify(v), stderr: '', code: 0 });
   gitInfo.reset();
-  const branch = 'worca-cc/merged-by-worca';
-  const open = { state: 'OPEN', url: 'https://ghe.corp/o/r/pull/9', number: 9, isDraft: false, mergeable: 'MERGEABLE' };
-  stubShared({ list: () => Promise.resolve({ ok: true, stdout: JSON.stringify([open]), stderr: '', code: 0 }) });
-  const tmpStore = await mkdtemp(join(tmpdir(), 'worca-cc-prs-store-'));
-  prStatus.useDir(tmpStore);
-  const { dir, id } = await ownRepo(branch);
+  gitInfo.setRunner(async (cmd, args) => {
+    if (cmd === 'git' && args[0] === 'remote') return ok('origin\tgit@github.com:o/r.git (fetch)\norigin\tgit@github.com:o/r.git (push)\n');
+    if (cmd === 'git' && args[0] === 'for-each-ref') {
+      gh.refReads.push(args.slice(2));
+      if (args[2]?.startsWith('refs/remotes/*/')) {
+        const branch = args[2].slice('refs/remotes/*/'.length);
+        return ok(gh.unpushed.has(branch) ? '' : `refs/remotes/origin/${branch}\n`);
+      }
+      // Every ref: each seeded run's branch, a workspace run's members included.
+      const rows = getDb().prepare('SELECT branch, workspace_meta FROM pipelines').all();
+      const features = new Set(rows.flatMap((r) => [...`${r.branch} ${r.workspace_meta}`.matchAll(/"feature":"([^"]+)"/g)].map((m) => m[1])));
+      return ok([...features].filter((f) => !gh.unpushed.has(f)).map((f) => `refs/heads/${f} a1\nrefs/remotes/origin/${f} a1\n`).join(''));
+    }
+    if (cmd === 'git') return ok('ref\n');
+    if (cmd !== 'gh' || args[0] === '--version') return ok('gh 2.x');
+    gh.calls.push(args);
+    if (gh.fail === 'limit') return { ok: false, stdout: '', stderr: 'GraphQL: API rate limit exceeded', code: 1 };
+    if (gh.fail === 'down') return { ok: false, stdout: '', stderr: 'HTTP 502', code: 1 };
+    if (args[1] === 'list') return ok(gh.list);
+    if (args[1] === 'view') return ok({ number: 5, state: 'OPEN', url: args[2], isDraft: false, mergeable: 'MERGEABLE', statusCheckRollup: [] });
+    return ok('');
+  });
+  const dir = await mkdtemp(join(tmpdir(), 'worca-cc-prs-store-'));
+  prStore.useDir(dir); hostLimits.useDir(dir);
+  const { writeStoreMeta } = await import('../src/core/artifacts.mjs');
+  const { projectKey } = await import('../src/core/store.mjs');
+  writeStoreMeta(projectKey(repo), 'project', { key: projectKey(repo), path: repo, name: 'Repo' });
+  getDb().exec('DELETE FROM pipeline_member_prs; DELETE FROM pipelines');
+  gh.done = () => rm(dir, { recursive: true, force: true });
+  return gh;
+}
+let branches = 0;
+async function seedOn(extra = {}) {
+  const feature = `worca-cc/stored-${++branches}`;
+  const { id } = await seedPipeline(repo, { title: 'Stored', status: 'done', startedAt: '2026-06-01T00:00:00Z',
+    branch: { source: 'main', feature, branchKept: true }, ...extra });
+  return { id, feature };
+}
+async function seedWs() {
+  const WK = `wks-stored-${++branches}-00000001`;
+  const members = ['api', 'web'].map((n, i) => ({ projectKey: `${n}-0000000${i + 1}`, projectDir: join(repo, n), projectName: n }));
+  const wsBranches = Object.fromEntries(members.map((m) => [m.projectKey, { source: 'main', feature: `worca-cc/ws-${branches}-${m.projectName}`, branchKept: true }]));
+  const { id } = await seedWorkspacePipeline(repo, WK, { title: 'WS', status: 'done', projects: members, projectKeys: members.map((m) => m.projectKey),
+    branches: wsBranches, branch: { ...wsBranches[members[0].projectKey] } }, members);
+  const { writeStoreMeta } = await import('../src/core/artifacts.mjs');
+  writeStoreMeta(WK, 'workspace', { key: WK, name: 'WS', projectPaths: members.map((m) => m.projectDir), projectKeys: members.map((m) => m.projectKey) });
+  return { id, members };
+}
+async function refresh() {
+  const { enrichPipelinesPr } = await import('../src/core/artifacts.mjs');
+  const items = [];
+  await enrichPipelinesPr((batch) => { items.push(...batch); });
+  return (id) => items.find((x) => x.id === id);
+}
+
+test('a History refresh reads remote branches once per batch of runs, not once per run (#1728)', async () => {
+  const gh = await stored();
   try {
-    const { persistPrState, readPrState, listPipelines } = await import('../src/core/artifacts.mjs');
-    await enrichAll(); await enrichAll();            // the OPEN answer is cached, by branch and by URL
-    assert.equal(readPrState(id).state, 'OPEN');
-    persistPrState(id, { url: open.url, number: 9, state: 'MERGED' });   // what /api/pr/merge records
-    const it = (await enrichAll()).find((x) => x.id === id);
-    assert.equal(it.pr.state, 'MERGED');
-    assert.equal(readPrState(id).state, 'MERGED', 'the DB row is not rewritten to OPEN');
-    assert.equal((await listPipelines(dir, { withPr: true })).find((r) => r.id === id).pr.state, 'MERGED');
-  } finally {
-    await rm(dir, { recursive: true, force: true }); await rm(tmpStore, { recursive: true, force: true });
-  }
+    const runs = [];
+    for (let i = 0; i < 40; i++) runs.push(await seedOn());
+    for (const r of runs.slice(0, 3)) gh.unpushed.add(r.feature);
+    gh.fail = 'down';
+    const sent = await refresh();
+    const perBranch = gh.refReads.filter((a) => a[0].startsWith('refs/remotes/*/'));
+    assert.deepEqual(perBranch, [], 'no process per run');
+    assert.ok(gh.refReads.length <= 1 + Math.ceil(runs.length / 16), `the list read plus one per batch, got ${gh.refReads.length}`);
+    assert.equal(runs.slice(0, 3).some((r) => sent(r.id)?.prUnknown), false, 'a never-pushed branch is not unknown');
+    assert.equal(runs.slice(3).every((r) => sent(r.id)?.prUnknown === true), true, 'a pushed branch with a failed read is unknown');
+  } finally { await gh.done(); }
+});
+
+test('the stored PR read under enrich and GET /api/runs rows', async () => {
+  const { listPipelines, listAllPipelines, persistPrState, persistMemberPrState, readPrState } = await import('../src/core/artifacts.mjs');
+  const url = 'https://github.com/o/r/pull/5';
+  const rowOf = async (id) => (await listPipelines(repo, { withPr: true })).find((r) => r.id === id);
+  const withStore = (fn) => async () => { const gh = await stored(); try { await fn(gh); } finally { await gh.done(); } };
+  await checkRows([
+    { name: 'a recorded MERGED PR is never asked on enrich, GET /api/runs rows or members', run: withStore(async (gh) => {
+      const { id } = await seedOn();
+      persistPrState(id, { url, number: 5, state: 'MERGED' });
+      const ws = await seedWs();
+      for (const [i, m] of ws.members.entries()) persistMemberPrState(ws.id, m.projectKey, { url: `https://github.com/o/${m.projectName}/pull/${i + 1}`, number: i + 1, state: 'MERGED' });
+      const item = await refresh();
+      assert.equal(item(id).pr.state, 'MERGED');
+      assert.deepEqual(item(ws.id).members.map((m) => m.pr.state), ['MERGED', 'MERGED']);
+      assert.equal((await rowOf(id)).pr.state, 'MERGED');
+      const all = await listAllPipelines({ withPr: true });
+      assert.equal(all.find((r) => r.id === id).pr.state, 'MERGED');
+      assert.deepEqual(all.find((r) => r.id === ws.id).members.map((m) => m.pr.state), ['MERGED', 'MERGED']);
+      assert.deepEqual(gh.calls, []);
+    }) },
+    { name: 'an immediate second refresh asks nothing', run: withStore(async (gh) => {
+      await seedOn(); await seedOn();
+      const open = await seedOn();
+      persistPrState(open.id, { url, number: 5, state: 'OPEN' });
+      await seedWs();
+      await refresh();
+      assert.ok(gh.calls.length > 0);
+      const asked = gh.calls.length;
+      const item = await refresh();
+      assert.equal(gh.calls.length, asked);
+      assert.equal(item(open.id).pr.state, 'OPEN');
+    }) },
+    { name: 'GET /api/runs after a refresh asks nothing', run: withStore(async (gh) => {
+      const a = await seedOn();
+      const open = await seedOn();
+      persistPrState(open.id, { url, number: 5, state: 'OPEN' });
+      await refresh();
+      const asked = gh.calls.length;
+      assert.equal((await rowOf(a.id)).pr, null);
+      assert.equal((await rowOf(open.id)).pr.state, 'OPEN');
+      assert.equal(gh.calls.length, asked);
+    }) },
+    { name: 'a failed lookup with nothing known and a pushed branch sends prUnknown', run: withStore(async (gh) => {
+      const pushed = await seedOn();
+      const local = await seedOn();
+      gh.unpushed.add(local.feature);
+      const ws = await seedWs();
+      gh.fail = 'down';
+      const item = await refresh();
+      assert.deepEqual(item(pushed.id), { projectKey: item(pushed.id).projectKey, id: pushed.id, pr: null, prUnknown: true });
+      assert.equal(item(local.id), undefined, 'a never-pushed branch is left out, not unknown');
+      assert.equal(item(ws.id).prUnknown, true);
+      assert.deepEqual(item(ws.id).members.map((m) => [m.pr, m.prUnknown]), [[null, true], [null, true]]);
+      const row = await rowOf(pushed.id);
+      assert.deepEqual([row.pr, row.prUnknown], [null, true]);
+      const localRow = await rowOf(local.id);
+      assert.deepEqual([localRow.pr, 'prUnknown' in localRow], [null, false]);
+      const wsRow = (await listAllPipelines({ withPr: true })).find((r) => r.id === ws.id);
+      assert.deepEqual([wsRow.pr, wsRow.prUnknown, wsRow.members.map((m) => m.prUnknown)], [null, true, [true, true]]);
+    }) },
+    { name: 'a held read keeps the stored PR stale', run: withStore(async (gh) => {
+      const { id } = await seedOn();
+      persistPrState(id, { url, number: 5, state: 'OPEN' });
+      const before = readPrState(id);
+      gh.fail = 'limit';
+      await refresh();
+      const asked = gh.calls.length;
+      const item = await refresh();
+      assert.equal(gh.calls.length, asked, 'held');
+      assert.deepEqual([item(id).pr.state, item(id).pr.stale, 'prUnknown' in item(id)], ['OPEN', true, false]);
+      assert.equal((await rowOf(id)).pr.stale, true);
+      assert.deepEqual(readPrState(id), before);
+    }) },
+    { name: 'a closed PR known only to the store stays, stale, when a later read fails', run: withStore(async (gh) => {
+      const { id } = await seedOn();
+      gh.list = [{ number: 8, state: 'CLOSED', url: 'https://github.com/o/r/pull/8' }];
+      await refresh();
+      gh.fail = 'down';
+      prStore.setNow(() => Date.now() + 2 * 86_400_000);
+      const item = await refresh();
+      assert.deepEqual([item(id).pr.state, item(id).pr.stale], ['CLOSED', true]);
+      assert.equal(readPrState(id), null);
+    }) },
+    { name: 'MERGED never reads OPEN again', run: withStore(async (gh) => {
+      const { id } = await seedOn();
+      gh.list = [{ number: 5, state: 'OPEN', url }];
+      await refresh();                                  // the store holds OPEN
+      persistPrState(id, { url, number: 5, state: 'MERGED' });
+      const item = await refresh();
+      assert.equal(item(id).pr.state, 'MERGED');
+      assert.equal((await rowOf(id)).pr.state, 'MERGED');
+      assert.equal(readPrState(id).state, 'MERGED');
+    }) },
+  ]);
 });

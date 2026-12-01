@@ -6,7 +6,7 @@
 // test/settings-projects-root.test.mjs).
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
+import { appServer } from './helpers/app-server.mjs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -29,7 +29,7 @@ before(async () => {
   _resetForTests();
   const { app, _testing: t } = await import('../ui/server.mjs');
   testing = t;
-  srv = http.createServer(app);
+  srv = appServer(app);
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${srv.address().port}`;
 });
@@ -185,6 +185,23 @@ test('keepAwake: GET defaults to true, POST false round-trips, a non-boolean ans
   ]);
 });
 
+test('chatLinksInPanel (issue 1064): default true, false is stored, true deletes the key, a non-boolean is a 400 naming it', async () => {
+  const { readSettings } = await import('../src/core/settings.mjs');
+  assert.equal((await (await fetch(`${base}/api/settings`)).json()).chatLinksInPanel, true);
+  try {
+    assert.equal((await (await postJson({ chatLinksInPanel: false })).json()).chatLinksInPanel, false);
+    assert.equal(readSettings().chatLinksInPanel, false);
+  } finally {
+    assert.equal((await (await postJson({ chatLinksInPanel: true })).json()).chatLinksInPanel, true);
+  }
+  assert.equal(Object.hasOwn(readSettings(), 'chatLinksInPanel'), false);
+  const r = await postJson({ chatLinksInPanel: 'yes' });
+  assert.equal(r.status, 400);
+  const j = await r.json();
+  assert.equal(j.field, 'chatLinksInPanel');
+  assert.match(j.error, /Open chat links in the panel/);
+});
+
 test('GET /api/app/version: unknown with no fetch under tests; a fake fetcher drives outdated + links; setting off = no fetch', async () => {
   const get = async () => (await fetch(`${base}/api/app/version`)).json();
   const pkgVersion = JSON.parse(readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8')).version;
@@ -293,8 +310,9 @@ test('every SETTINGS_POST_KEYS key is exempt from the legacy "no known key clear
     // key, each with a value its setter accepts as "no change / default".
     const probes = {
       projectsRoot: '', chat: {}, pipelineCostLimitUsd: '', totalCostLimitUsd: '', costLimitResetPeriod: '', humanRateUsdPerHour: '',
-      askMaxTurns: '', askMaxBudgetUsd: '', askWeb: null, smartNaming: null, debugSpawnEnabled: false, keepAwake: true, resumeAfterUsageLimit: false, autoGeneratePrDescription: false, updateCheck: true,
-      titleModel: '', hideBuiltinModels: false, theme: '', pulseFor: '', uiLevel: '',
+      askMaxTurns: '', askMaxBudgetUsd: '', askWeb: null, smartNaming: null, debugSpawnEnabled: false, keepAwake: true, chatLinksInPanel: false, resumeAfterUsageLimit: false, autoGeneratePrDescription: false, updateCheck: true,
+      titleModel: '', hideBuiltinModels: false, hideBuiltinEngines: {}, theme: '', uiLevel: '',
+      screensaver: {},                                       // Settings › Appearance: {} is a no-op
       autoWorkflowModel: '',
       prDescriptionModel: '',
       memoryDefrag: null,
@@ -303,6 +321,7 @@ test('every SETTINGS_POST_KEYS key is exempt from the legacy "no known key clear
       namingModel: null,
       secondOpinionModel: null,
       commandSummaryModel: null,
+      guideModel: null,
       workspaceScan: null,
       schedule: {},
       nightMode: {}, nightModeToggle: 'auto',
@@ -313,11 +332,14 @@ test('every SETTINGS_POST_KEYS key is exempt from the legacy "no known key clear
       runEngine: null, stepModels: {}, utilityModels: {},   // cascading settings (Plan 2a): null / {} change nothing
       designModels: {},                                      // Models › Engines › Design: {} changes nothing
       modelRoles: {},                                        // Models › Roles: {} changes nothing
+      execEnv: null, e2bMaxSandboxes: null, e2bMaxWaitMin: null,   // the execution environment (docs/e2b.md): null clears
+      dockerMaxSandboxes: null, dockerMaxWaitMin: null, dockerSandbox: null,   // the Local sandbox (Docker) limits (docs/local-sandbox.md)
       askEngine: null, askModels: {},                        // Chat's engine (Plan 2b, D17): null / {} change nothing
       flags: {},                                             // feature flags (docs/feature-flags.md): {} is a no-op
       tagDimensions: [],                                     // Settings › Tags › Tag dimensions: [] clears (already clear)
       enforceTags: false,                                    // Settings › Tags › Require mandatory tags: false clears (already clear)
     };
+    for (const k of Object.keys(probes)) assert.ok(SETTINGS_POST_KEYS.includes(k), `${k} is probed but not a POST key: a ${k}-only body would clear root`);
     for (const k of SETTINGS_POST_KEYS) {
       if (k === 'root') continue;
       assert.ok(k in probes, `test probe missing for new key ${k}`);
@@ -383,6 +405,48 @@ test('POST rejects an unknown theme → 400, nothing written', async () => {
   assert.equal(j.theme, 'system');
 });
 
+test('screensaver: defaults, round-trip, refusals', async () => {
+  const file = join(home, '.worca-cc', 'settings.json');
+  const stored = () => (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {});
+  // A capturing socket in the broadcast set: this suite serves `app` alone, with no /ws upgrade.
+  const frames = [];
+  const sock = { OPEN: 1, readyState: 1, send: (d) => { try { frames.push(JSON.parse(String(d))); } catch { /* not JSON */ } } };
+  testing.sockets.add(sock);
+  try {
+    assert.deepEqual((await (await fetch(`${base}/api/settings`)).json()).screensaver, { enabled: false, idleMinutes: 5 });
+
+    const ok = await postJson({ screensaver: { enabled: true, idleMinutes: 15 } });
+    assert.equal(ok.status, 200);
+    assert.deepEqual((await ok.json()).screensaver, { enabled: true, idleMinutes: 15 });
+    assert.deepEqual((await (await fetch(`${base}/api/settings`)).json()).screensaver, { enabled: true, idleMinutes: 15 });
+    assert.deepEqual(stored().screensaver, { enabled: true, idleMinutes: 15 });
+    for (const t0 = Date.now(); !frames.some((f) => f.type === 'settings-changed') && Date.now() - t0 < 1500;) await new Promise((res) => setTimeout(res, 10));
+    assert.ok(frames.some((f) => f.type === 'settings-changed'), JSON.stringify(frames.map((f) => f.type)));
+
+    const before = readFileSync(file, 'utf8');
+    const badOn = await postJson({ screensaver: { enabled: 'yes' } });
+    assert.equal(badOn.status, 400);
+    assert.deepEqual(await badOn.json(), { error: '“Screensaver” must be true or false.', field: 'screensaver.enabled' });
+    const badMin = await postJson({ screensaver: { idleMinutes: 7 } });
+    assert.equal(badMin.status, 400);
+    assert.deepEqual(await badMin.json(), { error: '“Start after” must be 5, 10, 15, 20, 25 or 30.', field: 'screensaver.idleMinutes' });
+    const str = await postJson({ screensaver: { idleMinutes: '10' } });
+    assert.equal(str.status, 400);
+    assert.equal(readFileSync(file, 'utf8'), before, 'a refusal writes nothing');
+
+    const mixed = await postJson({ theme: 'dark', screensaver: { idleMinutes: 7 } });
+    assert.equal(mixed.status, 400);
+    assert.equal(readFileSync(file, 'utf8'), before, 'a mixed body with a bad screensaver changes neither theme nor screensaver');
+    assert.equal((await (await fetch(`${base}/api/settings`)).json()).theme, 'system');
+
+    assert.deepEqual((await (await postJson({ screensaver: { enabled: false, idleMinutes: 5 } })).json()).screensaver, { enabled: false, idleMinutes: 5 });
+    assert.equal('screensaver' in stored(), false, 'all-default removes the key');
+  } finally {
+    testing.sockets.delete(sock);
+    await postJson({ screensaver: null });
+  }
+});
+
 test('GET has askWeb; POST askWeb validates, saves, and null clears', async () => {
   const get = async () => (await fetch(`${base}/api/settings`)).json();
   assert.deepEqual((await get()).askWeb, { enabled: false, anyHost: false, allowedDomains: [], search: null });
@@ -391,6 +455,18 @@ test('GET has askWeb; POST askWeb validates, saves, and null clears', async () =
   const bad = await postJson({ askWeb: { enabled: true, allowedDomains: ['nope'] } });
   assert.equal(bad.status, 400); assert.match((await bad.json()).error, /not a host name/);
   assert.deepEqual((await (await postJson({ askWeb: null })).json()).askWeb, { enabled: false, anyHost: false, allowedDomains: [], search: null });
+});
+
+test('POST modelRoles.claude.deep { cliDecides: true } saves ("Let Claude Code decide", #1450); with a model it is 400', async () => {
+  const file = join(home, '.worca-cc', 'settings.json');
+  const ok = await postJson({ modelRoles: { claude: { deep: { cliDecides: true } } } });
+  assert.equal(ok.status, 200, await ok.clone().text());
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).modelRoles, { claude: { deep: { cliDecides: true } } });
+  const both = await postJson({ modelRoles: { claude: { deep: { cliDecides: true, model: 'claude-opus-5-5' } } } });
+  assert.equal(both.status, 400);
+  assert.match((await both.json()).field, /^modelRoles/);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).modelRoles, { claude: { deep: { cliDecides: true } } }, 'a refused POST writes nothing');
+  assert.equal((await postJson({ modelRoles: { claude: { deep: null } } })).status, 200);
 });
 
 test('smartNaming: GET has defaults, POST saves a partial block, rejects a bad pattern, null clears', async () => {
@@ -494,20 +570,30 @@ test('chat.summariseCommands defaults on, saves false, rejects a non-boolean (#9
   assert.equal(typeof body.error, 'string');
 });
 
-test('chat.promptCheck defaults off, saves true, rejects a non-boolean', async () => {
-  let s = await (await fetch(`${base}/api/settings`)).json();
-  assert.equal(s.chat.promptCheck, false);
-  let r = await fetch(`${base}/api/settings`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ chat: { promptCheck: true } }) });
-  assert.equal(r.status, 200);
-  s = await (await fetch(`${base}/api/settings`)).json();
-  assert.equal(s.chat.promptCheck, true);
-  r = await fetch(`${base}/api/settings`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ chat: { promptCheck: 'yes' } }) });
-  assert.equal(r.status, 400);
-  const body = await r.json();
-  assert.equal(body.field, 'chat');
-  assert.equal(typeof body.error, 'string');
-  r = await fetch(`${base}/api/settings`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ chat: { promptCheck: false } }) });
-  assert.equal(r.status, 200);
+test('chat.sourceBranch at user level is refused: 400 on field chat.sourceBranch, names the project\'s Settings, writes nothing', async () => {
+  const file = join(home, '.worca-cc', 'settings.json');
+  await postJson({ enforceTags: false });   // the file exists before the byte comparison
+  const before = readFileSync(file, 'utf8');
+  for (const value of ['require', 'x', null]) {
+    const r = await postJson({ chat: { sourceBranch: value }, enforceTags: true });
+    assert.equal(r.status, 400, String(value));
+    const body = await r.json();
+    assert.equal(body.field, 'chat.sourceBranch');
+    assert.match(body.error, /is set per project\. Set in this project's Settings › Chat › Chat runs: source branch\./);
+    assert.equal(readFileSync(file, 'utf8'), before, 'nothing is written');
+  }
+});
+
+test('a stale stored chat.sourceBranch survives a chat.suggestions POST as it was', async () => {
+  const file = join(home, '.worca-cc', 'settings.json');
+  await postJson({ enforceTags: false });
+  const stored = JSON.parse(readFileSync(file, 'utf8'));
+  writeFileSync(file, JSON.stringify({ ...stored, chat: { ...stored.chat, sourceBranch: 'someday' } }));
+  assert.equal((await postJson({ chat: { suggestions: false } })).status, 200);
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).chat.sourceBranch, 'someday');
+  const got = (await (await fetch(`${base}/api/settings`)).json()).chat;
+  assert.equal('sourceBranch' in got, false, 'GET never reports it');
+  writeFileSync(file, JSON.stringify(stored));
 });
 
 test('POST modelRoles: a model outside the catalog or a bad effort is 400 and writes nothing; ids are stored canonical', async () => {
@@ -527,4 +613,23 @@ test('POST modelRoles: a model outside the catalog or a bad effort is 400 and wr
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).modelRoles, { claude: { deep: { model: 'claude-opus-5-5' } } });
   assert.equal((await postJson({ modelRoles: { claude: { deep: null } } })).status, 200);
   assert.equal('modelRoles' in JSON.parse(readFileSync(file, 'utf8')), false);
+});
+
+const getApi = async () => (await fetch(`${base}/api/settings`)).json();
+test('execution environment: GET has the raw values, POST saves and echoes them, null clears, bad values are 400', async () => {
+  const g0 = await getApi();
+  assert.deepEqual([g0.execEnv, g0.e2bMaxSandboxes, g0.e2bMaxWaitMin], [null, null, null], 'unset: the UI shows the defaults as placeholders');
+  const r = await postJson({ execEnv: 'e2b', e2bMaxSandboxes: 2, e2bMaxWaitMin: 30 });
+  assert.equal(r.status, 200);
+  const g1 = await getApi();
+  assert.deepEqual([g1.execEnv, g1.e2bMaxSandboxes, g1.e2bMaxWaitMin], ['e2b', 2, 30]);
+  for (const [body, field] of [[{ execEnv: 'podman' }, 'execEnv'], [{ e2bMaxSandboxes: 0 }, 'e2bMaxSandboxes'], [{ e2bMaxWaitMin: 2 }, 'e2bMaxWaitMin']]) {
+    const bad = await postJson(body);
+    const j = await bad.json();
+    assert.equal(bad.status, 400, JSON.stringify(j));
+    assert.equal(j.field, field, JSON.stringify(j));
+  }
+  await (await postJson({ execEnv: null, e2bMaxSandboxes: null, e2bMaxWaitMin: null })).json();
+  const g2 = await getApi();
+  assert.deepEqual([g2.execEnv, g2.e2bMaxSandboxes, g2.e2bMaxWaitMin], [null, null, null]);
 });

@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { settingsErrorReply, SETTINGS_FIELD_LABELS } from '../src/core/settings-errors.mjs';
 import { checkRows } from './helpers/rows.mjs';
+import { CHAT_SOURCE_BRANCH_SETTING, SOURCE_BRANCH_TEXT } from '../src/shared/chat-source-branch.mjs';
 
 const NO_KEY = /\b[a-z]+[A-Z][a-z]\w*\b|\b(?:askWeb|memoryDefrag|workspaceScan|nightMode|actions|sync|schedule|criteria|chat|search)\.\w+/;
 // [raw validator message (verbatim from src/core), ctx, field, error]
@@ -12,6 +13,8 @@ const cases = [
   ['actions: the low port must not be above the high port', 'actions', 'actions.portRange', 'The low port can’t be higher than the high port.'],
   ['actions.portLow must be a whole number from 1024 to 65535', 'actions', 'actions.portLow', '“Low port” must be a whole number from 1024 to 65535.'],
   ['actions.maxCheckouts must be a whole number from 1 to 100', 'actions', 'actions.maxCheckouts', '“Keep at most” must be a whole number from 1 to 100.'],
+  ['actions.previewPorts must be one of all | range', 'actions', 'actions.previewPorts', '“Preview ports” must be one of all, range.'],
+  ['actions.previewPorts stays "Actions range only" on a hosted Worca', 'actions', 'actions.previewPorts', 'Preview ports stays "Actions range only" on a hosted Worca.'],
   ['The editor command must be text of at most 2000 characters', 'actions', 'actions.editor', 'The editor command must be at most 2000 characters.'],
   ['runLimits.maxConcurrentRuns must be a whole number from 1 to 20', 'runLimits', 'runLimits.maxConcurrentRuns', '“Runs at once” must be a whole number from 1 to 20.'],
   ['askMaxTurns must be an integer between 1 and 500', 'askMaxTurns', 'askMaxTurns', '“Turn limit” must be an integer between 1 and 500.'],
@@ -27,7 +30,6 @@ const cases = [
   ['actions must be an object', 'actions', 'actions', '“Actions” got a value Worca can’t read. Reload the page and try again.'],
   ['claude-sonnet-4-5 does not offer effort "max"', 'memoryDefrag', 'memoryDefrag', 'claude-sonnet-4-5 does not offer effort "max".'],
   ['theme must be system, light or dark', 'theme', 'theme', '“Theme” must be system, light or dark.'],
-  ['pulseFor must be until-read, 10s, 1m or never', 'pulseFor', 'pulseFor', '“Pulse icon” must be until-read, 10s, 1m or never.'],
   ['uiLevel must be simple, advanced or expert', 'uiLevel', 'uiLevel', '“Interface mode” must be simple, advanced or expert.'],
   ['resumeAfterUsageLimit must be true or false', 'resumeAfterUsageLimit', 'resumeAfterUsageLimit', '“Resume after a usage limit” must be true or false.'],
   ['autoGeneratePrDescription must be true or false', 'autoGeneratePrDescription', 'autoGeneratePrDescription', '“Draft the PR description automatically” must be true or false.'],
@@ -54,4 +56,21 @@ test('settingsErrorReply: table of validator messages → {error, field}; no-ctx
       assert.match(settingsErrorReply(new Error('sync.remote must be a remote NAME (e.g. origin), never a URL'), 'sync').error, /e\.g\. origin/);
     } },
   ]);
+});
+
+test('the chatLinksInPanel label (issue 1064)', () => {
+  assert.equal(SETTINGS_FIELD_LABELS.chatLinksInPanel, 'Open chat links in the panel');
+});
+
+test('chat.sourceBranch: its field label is the setting name, and a refusal names the field', () => {
+  assert.equal(SETTINGS_FIELD_LABELS['chat.sourceBranch'], CHAT_SOURCE_BRANCH_SETTING);
+  const reply = settingsErrorReply(new Error('chat.sourceBranch must be one of current | ask | require'), 'chat');
+  assert.equal(reply.field, 'chat.sourceBranch');
+  assert.match(reply.error, /^“Chat runs: source branch” must be one of/);
+});
+
+test('the per-project refusal maps to field chat.sourceBranch and names the project\'s Settings', () => {
+  const reply = settingsErrorReply(new Error(SOURCE_BRANCH_TEXT.perProject), 'chat');
+  assert.equal(reply.field, 'chat.sourceBranch');
+  assert.equal(reply.error, '“Chat runs: source branch” is set per project. Set in this project\'s Settings › Chat › Chat runs: source branch.');
 });

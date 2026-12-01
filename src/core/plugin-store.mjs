@@ -44,6 +44,7 @@ import { parseFrontmatter } from './frontmatter.mjs';
 import { agentIdentity } from './agent-user.mjs';
 import { gitAvailable } from './git-available.mjs';
 import { withNoGitPath } from './nogit-stub.mjs';
+import { runNpm } from './npm-command.mjs';
 
 const execFileP = promisify(execFile);
 const defaultExec = (cmd, args, opts = {}) =>
@@ -288,20 +289,19 @@ export function ignoredContributions(name, dir, opts = {}) {
 const setupEnv = () => (gitAvailable() ? {} : { env: withNoGitPath(process.env) });
 
 /** Declared setup FACTS only (spec §4.1): setup.node -> npm ci (lockfile
- *  required, scripts ignored); setup.python 'pyproject' -> uv sync. */
-export async function runSetup(versionDir, manifest, { exec = defaultExec } = {}) {
+ *  required, scripts ignored); setup.python 'pyproject' -> uv sync. `npm` is
+ *  npmCommand's context (platform, env, execPath, exists), for tests. */
+export async function runSetup(versionDir, manifest, { exec = defaultExec, npm } = {}) {
   const commands = [];
   if (manifest?.setup?.node) {
     if (!existsSync(join(versionDir, 'package-lock.json'))) {
       throw new Error(`setup.node declared but ${join(versionDir, 'package-lock.json')} is missing (npm ci requires a lockfile)`);
     }
-    // cwd instead of --prefix so no native path is passed as an argument: on
-    // Windows npm is `npm.cmd`, which needs a shell (bare `npm` -> ENOENT, and
-    // execFile of a `.cmd` -> EINVAL on modern Node), and shell:true does NOT
-    // quote args — a `--prefix C:\…` path would be mangled. With the dir as cwd
-    // the only args left are flag literals, safe through the shell.
-    await exec('npm', ['ci', '--ignore-scripts', '--omit=dev'],
-      { cwd: versionDir, shell: IS_WINDOWS, ...setupEnv() });
+    // On Windows npm is `npm.cmd`, which needs a shell; runNpm starts npm's
+    // npm-cli.js with node there, or one quoted command line through the shell
+    // (npm-command.mjs). The dir is the cwd, not a --prefix argument, to keep
+    // the arguments to flag literals.
+    await runNpm(exec, ['ci', '--ignore-scripts', '--omit=dev'], { cwd: versionDir, ...setupEnv() }, npm);
     commands.push('npm ci');
   }
   if (manifest?.setup?.python === 'pyproject') {
@@ -734,7 +734,7 @@ export async function uninstallPlugin(name, { purge = false } = {}) {
   }
   const dataDir = pluginDataDir(name);
   const dataKept = !purge && existsSync(dataDir);
-  if (!dataKept) rmSync(pluginDir(name), { recursive: true, force: true });
+  if (!dataKept) await removeDataWithSecrets(name, () => rmSync(pluginDir(name), { recursive: true, force: true }));
   return {
     ok: true, dataKept,
     note: dataKept ? `config/secrets/state kept at ${dataDir} — "worca plugin purge ${name}" removes them` : null,
@@ -756,9 +756,9 @@ export function listOrphanPluginData() {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** Purge an ORPHAN's leftovers (spec §6.3 tail). Installed plugins purge via
- *  uninstallPlugin({purge:true}) — refusing here keeps one purge path each. */
-export function purgePluginData(name) {
+/** Purge an ORPHAN's leftovers (spec §6.3 tail), with the vault entries its secrets held. Installed plugins purge
+ *  via uninstallPlugin({purge:true}) — refusing here keeps one purge path each. */
+export async function purgePluginData(name) {
   if (Object.hasOwn(readPluginsLock(), name)) {   // own keys: "constructor" is a name, not an installed plugin
     throw Object.assign(
       new Error(`plugin "${name}" is still installed — uninstall with purge instead`),
@@ -770,8 +770,19 @@ export function purgePluginData(name) {
   if (!DIR_NAME_RE.test(String(name ?? ''))) throw new Error(`plugin "${name}": nothing to purge`);
   const dir = pluginDir(name); // cannot throw: guarded above
   if (!existsSync(dir)) throw new Error(`plugin "${name}": nothing to purge`);
-  rmSync(dir, { recursive: true, force: true });
+  await removeDataWithSecrets(name, () => rmSync(dir, { recursive: true, force: true }));
   return { ok: true, name };
+}
+
+// Remove a plugin's data (`rm`), then (the vault in use) release every vault entry its secrets.json held: file first,
+// vault second. A failed release never fails the removal (store-vault.mjs logs it; the entry stays an orphan).
+async function removeDataWithSecrets(name, rm) {
+  const { vaultInUse } = await import('./secrets/flag.mjs');
+  const refs = vaultInUse() ? (await import('./plugin-config.mjs')).pluginSecretRefs(name) : [];
+  rm();
+  if (!refs.length) return;
+  const { releaseStoreRefs } = await import('./secrets/store-vault.mjs');
+  await releaseStoreRefs('plugin', refs, { stillReferenced: () => false });
 }
 
 /** Enable/disable (spec §6.5): lockfile flag only; no file removal. */

@@ -498,13 +498,15 @@ test('plugin validate --run-cases streams the script\'s lines, WHOLE, to a reade
   let stdout = '';
   let stderr = '';
   child.stdout.on('data', (b) => (stdout += b.toString()));
-  // The reader is attached at spawn but paused: a stream with no consumer at all would be dropped by Node when the
-  // child exits first, while a paused one stops reading once its buffer is full, so the CLI still meets a full pipe.
-  child.stderr.on('data', (b) => (stderr += b.toString()));
-  child.stderr.pause();
   const exited = new Promise((res) => child.on('close', (code) => res(code)));
   // ~210 KB of lines against a 64 KiB pipe: nothing is read until the run is long
   // over, so whatever the CLI had not flushed when it called process.exit is lost.
+  // The lag is a PAUSED stream with its listener already on, never a listener added
+  // late: when the CLI exits first (Linux's pipe plus this side's read buffer can
+  // hold it all), child_process resumes every stdio stream nobody reads, and with no
+  // listener yet that drops the whole output here: "0 of 3000" with nothing cut.
+  child.stderr.on('data', (b) => (stderr += b.toString()));
+  child.stderr.pause();
   await new Promise((r) => setTimeout(r, 1500));
   child.stderr.resume();
   assert.equal(await exited, 0, stdout);

@@ -8,17 +8,21 @@ import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { checkPackFiles, packJsonPaths } from '../tools/check-pack.mjs';
+import { npmCommand } from '../src/core/npm-command.mjs';
 import { FIREFOX_CI_JOB, CI_ONLY } from '../tools/readiness/e2e.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const PKG = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
-const npm = (args, cwd) => spawnSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', args, { cwd, encoding: 'utf8', shell: process.platform === 'win32' });
+const npm = (args, cwd) => {
+  const c = npmCommand(args);   // never an args array with shell true (Node DEP0190)
+  return spawnSync(c.file, ...(c.args ? [c.args] : []), { cwd, encoding: 'utf8', shell: c.shell });
+};
 
 test('files lists exactly the three built extension folders, never source, e2e, *-test or zips', () => {
   const ext = PKG.files.filter((f) => /^(extension|e2e)\b/.test(f));
   assert.deepEqual(ext, ['extension/dist/chrome/', 'extension/dist/edge/', 'extension/dist/firefox/']);
   assert.ok(!PKG.files.includes('tools/build-extension.mjs'));
-  assert.equal(PKG.scripts.prepack, 'node tools/build-extension.mjs --pack && node tools/stillhet-build.mjs', 'npm pack/publish build the production extension');
+  assert.equal(PKG.scripts.prepack, 'node tools/build-extension.mjs --pack', 'npm pack/publish build the production extension');
   assert.match(readFileSync(join(ROOT, '.gitignore'), 'utf8'), /^extension\/dist\/$/m, 'builds stay out of git');
 });
 
@@ -84,6 +88,9 @@ test('the Playwright image tag in CI and in update-linux equals the pinned @play
   // so the tag and its digest move together, by hand: dependabot.yml's docker entry reads /docker only).
   assert.match(ci, new RegExp(`image: ${tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}@sha256:[0-9a-f]{64}\\s`), 'ci.yml pins the image by digest');
   assert.ok(PKG.scripts['e2e:extension:update-linux'].includes(tag), 'update-linux image');
+  // The quarantine workflow runs quarantined specs in the same image (the pixel baselines only hold there).
+  const pin = ci.match(new RegExp(`image: ${tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}@sha256:[0-9a-f]{64}`))[0];
+  assert.ok(readFileSync(join(ROOT, '.github/workflows/quarantine.yml'), 'utf8').includes(pin), 'quarantine.yml pins the same image tag and digest');
 });
 
 // The Firefox e2e suite runs in CI on Linux (D13): a required check, so it has its own workflow with no paths filter

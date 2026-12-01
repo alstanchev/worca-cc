@@ -2,17 +2,19 @@
 // Read-only git facts + gh (GitHub CLI) actions that the History UI needs.
 // Leaf module: depends only on node:child_process so artifacts.mjs and the UI
 // server can both import it without the worktree.mjs <-> artifacts.mjs cycle.
+// Read-only host calls pass the shared limit window (ghRead); Worca's own PR writes drop the shared PR-status answers.
 // Every command goes through an injectable runner (_testing.setRunner) so tests
 // never shell out to real git/gh/GitHub. Nothing here ever throws.
 
 import { spawn } from 'node:child_process';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { mkdtemp, writeFile, rm, readFile, copyFile, rename, stat } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm, readFile, copyFile, rename, stat } from 'node:fs/promises';
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, isAbsolute } from 'node:path';
-import { githubEnv } from './github-credentials.mjs';
+import { join, isAbsolute, dirname, resolve, resolve as resolvePath } from 'node:path';
+import { githubEnv, credentialEnv } from './github-credentials.mjs';
 import { gitEnvFor, githubOnlyEnv, hostLookupNeeded, stripHostCredentials } from './host-credentials.mjs';
-import { parseRemoteUrl, parseGithubPrUrl, remoteRepoSlug, forgeOf, forgeOfPrUrl, FORGE_LABEL } from './forge.mjs';
+import { parseRemoteUrl, parseGithubPrUrl, remoteRepoSlug, sshUrlHost, forgeOf, forgeOfPrUrl, FORGE_LABEL } from './forge.mjs';
 import { redactSecrets } from './redact.mjs';
 import * as azurePr from './pr/azure.mjs';
 import { readAzureCredentials } from './azure-credentials.mjs';
@@ -22,8 +24,8 @@ import { readBitbucketCredentials } from './bitbucket-credentials.mjs';
 import { parseBitbucketPrUrl } from '../shared/bitbucket-remote.mjs';
 import { gitAvailable, gitMissingResult } from './git-available.mjs';
 import { guardedGitEnv } from './git-guard.mjs';
-import { quotaBlocked, quotaTracking, noteQuotaExhausted, isRateLimitText, formatResetTime, _testing as quotaTesting } from './github-quota.mjs';
-import { prStatusKey, readPrStatus, writePrStatus, forgetPrStatus, entryFresh, singleFlight, derivePr, _testing as prStatusTesting } from './pr-status-cache.mjs';
+import { limitTracking, limitBlocked, noteLimited, isRateLimitText, probeGhReset, RateLimitedError, _testing as limitsTesting } from './host-rate-limit.mjs';
+import { forgetPrStatus, _testing as prStatusTesting } from './pr-status-cache.mjs';
 export { parseRemoteUrl, remoteRepoSlug, sameRepo } from './forge.mjs';
 
 /** Default runner: spawn `cmd args` in `cwd`, resolve { ok, stdout, stderr, code }.
@@ -66,50 +68,54 @@ export const DIFF_TIMEOUT_MS = 120_000;
 const ghRunsGit = (args) => args[0] === 'pr' && (args[1] === 'create' || (!args.includes('--repo') && !/^https?:\/\//.test(String(args[2] ?? ''))));
 let _runner = defaultRun; const _run = (cmd, args, o) => ((cmd === 'git' || (cmd === 'gh' && ghRunsGit(args))) && !gitAvailable() ? Promise.resolve(gitMissingResult()) : _runner(cmd, args, o));
 let _ghCache = null;
-let _now = () => Date.now();
 
-const quotaSkipped = (until) => ({ ok: false, stdout: '', code: -1, quotaSkipped: true,
-  stderr: `API rate limit exceeded (Worca waits for the GitHub quota reset at ${formatResetTime(until)})` });
+// ── The host limit gate ─────────────────────────────────────────────────────
+
+const defaultGhHost = (env) => String((env || process.env).GH_HOST || 'github.com').trim() || 'github.com';
+
+/** The host a gh call talks to: --hostname, a URL argument, a HOST/OWNER/REPO --repo, else (`gh api`) gh's default,
+ *  else the checkout's base remote. */
+async function ghHostOf(args, { cwd = null, env = null } = {}) {
+  const named = args.indexOf('--hostname');
+  if (named >= 0) return String(args[named + 1]);
+  if (args[0] === 'api') return defaultGhHost(env);
+  const url = args.find((a) => /^https?:\/\//.test(String(a)));
+  if (url) { try { return new URL(url).hostname; } catch { /* not a URL after all */ } }
+  const at = args.indexOf('--repo');
+  if (at >= 0) { const parts = String(args[at + 1]).split('/'); return parts.length > 2 ? parts[0] : defaultGhHost(env); }
+  return (await projectHost(cwd)) || defaultGhHost(env);
+}
+
+const heldText = (key, until) => `API rate limit exceeded: ${new RateLimitedError({ ...key, retryAt: until }).message}`;
+
+/** A gh answer said the limit is hit: record the window (gh names no reset, so ask once). → { until } */
+async function noteGhLimit(key, env = null) {
+  const open = limitBlocked(key);
+  if (open) return open;
+  const resetAt = await probeGhReset(key, (args) => _run('gh', args, env ? { env } : {}));
+  return noteLimited(key, { resetAt });
+}
 
 /**
- * The one gate for read-only gh calls (F-X-02): while `resource`'s quota ('graphql' | 'core') is used up it
- * spawns nothing and answers like a rate-limited gh (so every classifier reads 'rate-limit'); a rate-limited
- * answer records the window. Writes never pass through here.
+ * The one gate for read-only gh calls: while the host's `resource` limit ('graphql' | 'core') is used up it spawns
+ * nothing and answers like a rate-limited gh; a rate-limited answer records the window. Either way the result carries
+ * `rateLimited: { until }`. Writes never pass through here (ghWrite).
  */
-async function ghRead(resource, args, opts) {
-  const blocked = quotaBlocked(resource, { now: _now() });
-  if (blocked) return quotaSkipped(blocked.until);
+async function ghRead(resource, args, opts = {}) {
+  if (!limitTracking()) return _run('gh', args, opts);
+  const key = { host: await ghHostOf(args, opts), resource };
+  const blocked = limitBlocked(key);
+  if (blocked) return { ok: false, stdout: '', code: -1, rateLimited: blocked, stderr: heldText(key, blocked.until) };
   const r = await _run('gh', args, opts);
-  if (!r.ok && isRateLimitText(r.stderr)) await noteGhRateLimit(resource, opts?.env);
+  if (r.ok || !isRateLimitText(r.stderr)) return r;
+  return { ...r, rateLimited: await noteGhLimit(key, opts.env) };
+}
+
+/** A gh write: never held, but a rate-limited answer records the window for the reads. */
+async function ghWrite(resource, args, opts = {}) {
+  const r = await _run('gh', args, opts);
+  if (!r.ok && limitTracking() && isRateLimitText(r.stderr)) await noteGhLimit({ host: await ghHostOf(args, opts), resource }, opts.env);
   return r;
-}
-
-/**
- * Learn when `resource`'s quota resets: gh gives no reset for a GraphQL limit, so ask `GET rate_limit` once (it does
- * not count against the quota). Remaining > 0 there means a secondary limit: one minute. Unreadable: 15 min. Only
- * when no window is open yet, so it is one probe per window. Nothing while the quota store is suspended.
- */
-async function noteGhRateLimit(resource, env = null) {
-  const now = _now();
-  if (!quotaTracking() || quotaBlocked(resource, { now })) return;
-  // Lookups that hit the limit together share one probe (one per resource in flight).
-  const running = _rateProbes.get(resource);
-  if (running) return running;
-  const probe = probeRateLimit(resource, env, now).finally(() => _rateProbes.delete(resource));
-  _rateProbes.set(resource, probe);
-  return probe;
-}
-const _rateProbes = new Map();
-
-async function probeRateLimit(resource, env, now) {
-  const p = await _run('gh', ['api', 'rate_limit'], env ? { env } : {});
-  let resetAt = null, source = null;
-  try {
-    const r = p.ok ? JSON.parse(p.stdout).resources?.[resource] : null;
-    if (r && r.remaining > 0) { resetAt = now + 60_000; source = 'secondary'; }
-    else if (r && Number.isFinite(r.reset)) { resetAt = r.reset * 1000; source = 'reset'; }
-  } catch { /* unreadable: the fallback window */ }
-  noteQuotaExhausted(resource, { resetAt, now, source });
 }
 
 /** Parse `git diff --shortstat` output into { added, removed }. */
@@ -198,10 +204,10 @@ const aheadCache = new Map();
  * per command whether a rename is one `R` row or a `D` plus an `A`.
  * @returns {Promise<Array<{status:string, path:string, from?:string}>>}
  */
-export async function diffNameStatus(projectDir, base, head, pathspecs = []) {
+export async function diffNameStatus(projectDir, base, head, pathspecs = [], { env = null } = {}) {
   if (!projectDir || !base) return [];
   const args = ['-c', 'core.quotePath=false', 'diff', '--name-status', '-M', '-l0', base, ...(head ? [head] : []), '--', ...pathspecs];
-  const r = await _run('git', args, { cwd: projectDir, timeout: DIFF_TIMEOUT_MS });
+  const r = await _run('git', args, { cwd: projectDir, timeout: DIFF_TIMEOUT_MS, ...(env ? { env } : {}) });
   if (!r.ok) return [];
   const out = [];
   for (const line of r.stdout.split('\n')) {
@@ -224,11 +230,11 @@ export async function diffNameStatus(projectDir, base, head, pathspecs = []) {
  * and `-l0` this shares so the Map keys match the name-status paths.
  * @returns {Promise<Map<string,{added:number, removed:number, binary:boolean}>>}
  */
-export async function diffNumstat(projectDir, base, head, pathspecs = []) {
+export async function diffNumstat(projectDir, base, head, pathspecs = [], { env = null } = {}) {
   const m = new Map();
   if (!projectDir || !base) return m;
   const args = ['-c', 'core.quotePath=false', 'diff', '--numstat', '-M', '-l0', base, ...(head ? [head] : []), '--', ...pathspecs];
-  const r = await _run('git', args, { cwd: projectDir, timeout: DIFF_TIMEOUT_MS });
+  const r = await _run('git', args, { cwd: projectDir, timeout: DIFF_TIMEOUT_MS, ...(env ? { env } : {}) });
   if (!r.ok) return m;
   for (const line of r.stdout.split('\n')) {
     if (!line.trim()) continue;
@@ -265,12 +271,12 @@ export async function diffNumstat(projectDir, base, head, pathspecs = []) {
  * detection the old-path filter in ask/tools.mjs depends on.
  * @returns {Promise<string>}
  */
-export async function diffPatch(projectDir, base, head, pathspecs = []) {
+export async function diffPatch(projectDir, base, head, pathspecs = [], { env = null } = {}) {
   if (!projectDir || !base) return '';
   const args = ['-c', 'core.quotePath=false', 'diff', '-M', '-l0', '--no-color', '--no-ext-diff', '--submodule=short',
     '--src-prefix=a/', '--dst-prefix=b/',
     base, ...(head ? [head] : []), '--', ...pathspecs];
-  const r = await _run('git', args, { cwd: projectDir, timeout: DIFF_TIMEOUT_MS });
+  const r = await _run('git', args, { cwd: projectDir, timeout: DIFF_TIMEOUT_MS, ...(env ? { env } : {}) });
   return r.ok ? r.stdout : '';
 }
 
@@ -280,10 +286,10 @@ export async function diffPatch(projectDir, base, head, pathspecs = []) {
  * agent created; the live diff lists these separately. Read-only: never touches the index.
  * @returns {Promise<string[]>}
  */
-export async function untrackedFiles(projectDir, pathspecs = []) {
+export async function untrackedFiles(projectDir, pathspecs = [], { env = null } = {}) {
   if (!projectDir) return [];
   const args = ['-c', 'core.quotePath=false', 'ls-files', '--others', '--exclude-standard', '-z', '--', '.', ...pathspecs];
-  const r = await _run('git', args, { cwd: projectDir, timeout: DIFF_TIMEOUT_MS });
+  const r = await _run('git', args, { cwd: projectDir, timeout: DIFF_TIMEOUT_MS, ...(env ? { env } : {}) });
   if (!r.ok) return [];
   return r.stdout.split('\0').filter(Boolean);
 }
@@ -294,10 +300,10 @@ export async function untrackedFiles(projectDir, pathspecs = []) {
  * the success case here, so the exit code is ignored and stdout decides.
  * @returns {Promise<{patch:string, added:number, binary:boolean}>}
  */
-export async function untrackedPatch(projectDir, relPath) {
+export async function untrackedPatch(projectDir, relPath, { env = null } = {}) {
   const args = ['-c', 'core.quotePath=false', 'diff', '--no-index', '--no-color', '--no-ext-diff',
     '--src-prefix=a/', '--dst-prefix=b/', '--', '/dev/null', relPath];
-  const r = await _run('git', args, { cwd: projectDir, timeout: DIFF_TIMEOUT_MS });
+  const r = await _run('git', args, { cwd: projectDir, timeout: DIFF_TIMEOUT_MS, ...(env ? { env } : {}) });
   const patch = r.code === 0 || r.code === 1 ? r.stdout : '';
   const binary = /^Binary files /m.test(patch);
   let added = 0;
@@ -315,11 +321,12 @@ const PATCH_ENV_STRIP = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJE
  * `add -A` stages the working tree THERE, and `diff --cached --binary` renders it. So it is safe on a
  * person's own clone (a linked checkout folder) and on a checkout left mid-merge (its conflicts stay
  * unresolved). The only trace is the blobs `add` hashes into the object store (unreferenced; gc drops them).
+ * With `scratchObjects`, nothing at all is written to the repository.
  * Never throws.
  * @returns {Promise<{ok:true, file:string|null, bytes:number}|{ok:false, step:string, message:string}>}
  *   file null = nothing uncommitted.
  */
-export async function uncommittedPatch(dir, { base = 'HEAD', outFile } = {}) {
+export async function uncommittedPatch(dir, { base = 'HEAD', outFile, scratchObjects = false } = {}) {
   if (!dir || !outFile) return { ok: false, step: 'path', message: 'dir and outFile are required' };
   const env = { ...process.env };
   for (const k of PATCH_ENV_STRIP) delete env[k];
@@ -337,6 +344,16 @@ export async function uncommittedPatch(dir, { base = 'HEAD', outFile } = {}) {
     // GIT_INDEX_FILE: git answers `--git-path index` with $GIT_INDEX_FILE whenever it is set.
     const real = await _run('git', ['rev-parse', '--git-path', 'index'], { cwd: dir, env });
     const realPath = real.ok ? real.stdout.trim() : '';
+    // Workflow tests 3a (D53): the blobs `add -A` hashes go to a scratch object folder that reads through to the
+    // repository's own objects, so the person's repository gets no new object at all. Asked before any GIT_* is set.
+    if (scratchObjects) {
+      const o = await _run('git', ['rev-parse', '--git-path', 'objects'], { cwd: dir, env });
+      const objPath = o.ok ? o.stdout.trim() : '';
+      if (!objPath) return fail('objects', o);
+      env.GIT_OBJECT_DIRECTORY = join(tmp, 'objects');
+      await mkdir(env.GIT_OBJECT_DIRECTORY, { recursive: true });
+      env.GIT_ALTERNATE_OBJECT_DIRECTORIES = isAbsolute(objPath) ? objPath : join(dir, objPath);
+    }
     env.GIT_INDEX_FILE = join(tmp, 'index');
     let seeded = false;
     if (realPath) {
@@ -398,9 +415,118 @@ export const parseRefTips = (out) => new Map(String(out || '').split(/\r?\n/).ma
 export const scopedRefTips = (projectDir) => (refScope.getStore() ? refSnapshot(projectDir) : null);
 function refSnapshot(projectDir) {
   if (!projectDir) return null;
-  return refScopeOnce(`git-info\0${projectDir}`, () => _run('git', ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads', 'refs/remotes', 'refs/tags'], { cwd: projectDir })
-    .then((r) => (r.ok ? parseRefTips(r.stdout) : null)));
+  return refScopeOnce(`git-info\0${refKey(projectDir)}`, () => readRefTips(projectDir));
 }
+// One repository, however the caller spells it (a trailing separator; on Windows the case and slashes).
+const refKey = (dir) => { const r = resolvePath(String(dir)); return process.platform === 'win32' ? r.toLowerCase() : r; };
+
+// ── Across requests: a repository's tips are read again only once its refs changed ──────────────────────────────
+// The UI lists History several times a page load, and a workspace row asks every member: on Windows each
+// for-each-ref costs ~100 ms of a blocked event loop. A snapshot is reused while every place git keeps those refs is
+// unchanged: packed-refs (inode, size, mtime, ctime) and each directory under refs/heads, refs/remotes and refs/tags
+// (git writes a loose ref through a lock file renamed into its directory, so any create, move or delete changes that
+// directory's mtime). Stamps are taken BEFORE the read, so a change during it shows as a mismatch next time; a stamp
+// within REF_RACY_MS of the read is never trusted (a write in the same timestamp tick would look unchanged). A
+// reftable repository, an unresolvable .git, too many ref directories or a test runner: no reuse, read every time.
+const REF_TTL_MS = 15_000;   // also bounds a ref file rewritten in place by a non-git tool (no lock-file rename)
+const refRacy = { ms: 2_000 };   // REF_RACY_MS (a test seam lowers it)
+const REF_MAX_DIRS = 4_000;
+const REF_CACHE_MAX = 256;
+const refTipsCache = new Map();   // refKey -> { stamp, tips, at }
+let refReads = 0;                 // for-each-ref listings actually run (tests)
+
+/** The common git dir of the repository holding `dir` (spawn-free: the .git walk, gitdir pointer, commondir), or null. */
+function commonGitDir(dir) {
+  try {
+    // From the physical folder, as git discovers (a project reached through a symlink belongs to the repository above
+    // the link's target).
+    for (let top = realpathSync.native(resolvePath(dir)); ;) {
+      const dotGit = join(top, '.git');
+      if (existsSync(dotGit)) {
+        let gitDir = dotGit;
+        if (!existsSync(join(dotGit, 'HEAD'))) {
+          const m = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dotGit, 'utf8'));
+          if (!m) return null;
+          gitDir = resolvePath(top, m[1]);
+        }
+        const cd = join(gitDir, 'commondir');
+        return existsSync(cd) ? resolvePath(gitDir, readFileSync(cd, 'utf8').trim()) : gitDir;
+      }
+      // As git discovers: after `.git`, the folder itself as a git directory (a bare repository, the inside of a .git).
+      if (existsSync(join(top, 'HEAD')) && existsSync(join(top, 'objects')) && existsSync(join(top, 'refs'))) {
+        const cd = join(top, 'commondir');
+        return existsSync(cd) ? resolvePath(top, readFileSync(cd, 'utf8').trim()) : top;
+      }
+      const up = dirname(top);
+      if (up === top) return null;
+      top = up;
+    }
+  } catch { return null; }
+}
+
+/** The change stamp of every place `dir`'s branch, remote-tracking and tag tips live, or null (cannot be watched). */
+function refsStamp(dir, startedAtMs) {
+  if (process.env.GIT_DIR || process.env.GIT_COMMON_DIR || process.env.GIT_WORK_TREE) return null;
+  const common = commonGitDir(dir);
+  if (!common || existsSync(join(common, 'reftable'))) return null;
+  const floor = BigInt(Math.floor(startedAtMs - refRacy.ms)) * 1_000_000n;
+  const parts = [common];
+  let dirs = 0;
+  const one = (p, isDirExpected) => {
+    let st;
+    try { st = statSync(p, { bigint: true }); } catch (err) {
+      if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') { parts.push(`${p}\0-`); return 'absent'; }
+      return null;
+    }
+    if (st.mtimeNs >= floor || st.ctimeNs >= floor) return null;
+    if (isDirExpected && !st.isDirectory()) return null;
+    parts.push(`${p}\0${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`);
+    return 'ok';
+  };
+  const walk = (p) => {
+    const r = one(p, true);
+    if (r === null) return false;
+    if (r === 'absent') return true;
+    if (++dirs > REF_MAX_DIRS) return false;
+    let ents;
+    try { ents = readdirSync(p, { withFileTypes: true }); } catch { return false; }
+    for (const e of ents) if (e.isDirectory() && !walk(join(p, e.name))) return false;
+    return true;
+  };
+  if (one(join(common, 'packed-refs'), false) === null) return null;
+  if (one(join(common, 'refs'), true) === null) return null;
+  for (const ns of ['heads', 'remotes', 'tags']) if (!walk(join(common, 'refs', ns))) return null;
+  return parts.join('\n');
+}
+
+async function readRefTips(projectDir) {
+  const key = refKey(projectDir);
+  const cacheable = _runner === defaultRun;
+  const startedAt = Date.now();
+  const stamp = cacheable ? refsStamp(projectDir, startedAt) : null;
+  const hit = stamp && refTipsCache.get(key);
+  if (hit && hit.stamp === stamp && startedAt - hit.at < REF_TTL_MS) return hit.tips;
+  // A read of the same refs already on its way (History asked twice at once): its answer is this one's.
+  const running = stamp && refTipsInflight.get(key);
+  if (running && running.stamp === stamp) return running.promise;
+  const promise = (async () => {
+    refReads += 1;
+    const r = await _run('git', ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads', 'refs/remotes', 'refs/tags'], { cwd: projectDir });
+    const tips = r.ok ? parseRefTips(r.stdout) : null;
+    if (stamp && tips) {
+      if (refTipsCache.size >= REF_CACHE_MAX && !refTipsCache.has(key)) refTipsCache.delete(refTipsCache.keys().next().value);
+      refTipsCache.set(key, { stamp, tips, at: startedAt });
+    } else refTipsCache.delete(key);
+    return tips;
+  })();
+  if (stamp) {
+    const entry = { stamp, promise };
+    refTipsInflight.set(key, entry);
+    promise.finally(() => { if (refTipsInflight.get(key) === entry) refTipsInflight.delete(key); }).catch(() => {});
+  }
+  return promise;
+}
+const refTipsInflight = new Map();   // refKey -> { stamp, promise }: the read running now
 
 export async function branchExists(projectDir, branch) {
   if (!projectDir || !branch) return false;
@@ -478,10 +604,14 @@ export async function pushBranch(projectDir, branch, remote = 'origin', { gcWait
   const cred = await pushEnv(projectDir, r0);
   if (cred.error) return { ok: false, stderr: cred.error };
   const r = await _run('git', ['push', '-u', r0, branch], { cwd: projectDir, env: cred.env });
+  if (r.ok) await forgetPrStatus({ projectDir, head: branch });
   if (r.ok || !isRemotePackFailure(r.stderr)) return { ok: r.ok, stderr: (r.stderr || '').trim() };
   await waitForGc(projectDir, gcWait);
   const again = await _run('git', ['push', '--no-thin', '-u', r0, branch], { cwd: projectDir, env: cred.env });
-  if (again.ok) return { ok: true, stderr: (again.stderr || '').trim(), retried: true };
+  if (again.ok) {
+    await forgetPrStatus({ projectDir, head: branch });
+    return { ok: true, stderr: (again.stderr || '').trim(), retried: true };
+  }
   return {
     ok: false,
     retried: true,
@@ -509,7 +639,7 @@ async function ghCreatePr({ projectDir, base, head, title, body = '', repo = nul
     '--title', title || head, '--body', body || title || head, ...(draft === true ? ['--draft'] : [])];
   const cred = await githubEnv('write', { repo: ownerRepo(repo) });
   if (cred.error) return { ok: false, error: cred.error };
-  const r = await _run('gh', args, { cwd: projectDir, env: cred.env });
+  const r = await ghWrite('graphql', args, { cwd: projectDir, env: cred.env });
   if (r.ok) {
     // gh prints the PR URL as the last stdout line.
     const url = (r.stdout.trim().split(/\r?\n/).pop() || '').trim();
@@ -744,7 +874,7 @@ export async function ghPrChecks({ projectDir, prUrl }) {
   if (!repo || !(await ghUsable())) return null;
   try {
     const [r, base] = await Promise.all([
-      ghRead('graphql', ['pr', 'view', prUrl, '--json', 'mergeable,mergeStateStatus,reviewDecision,isDraft,statusCheckRollup,latestReviews,headRefOid'],
+      ghRead('graphql', ['pr', 'view', prUrl, '--json', 'mergeable,mergeStateStatus,reviewDecision,isDraft,statusCheckRollup'],
         { cwd: projectDir, env: (await githubEnv('read', { repo })).env }),
       ghPrBaseFailing({ projectDir, prUrl }).catch(() => ({ base: null, failing: [] })),
     ]);
@@ -752,10 +882,7 @@ export async function ghPrChecks({ projectDir, prUrl }) {
     const v = JSON.parse(r.stdout);
     const checks = rollupChecks(v.statusCheckRollup, { baseFailing: base.failing });
     const mergeable = normalizeMergeable(v.mergeable);
-    const reviews = (Array.isArray(v.latestReviews) ? v.latestReviews : [])
-      .filter((x) => x?.author?.login && x.state).map((x) => ({ by: String(x.author.login), state: String(x.state) }));
-    return { checks, mergeable, base: base.base, reviews, headSha: typeof v.headRefOid === 'string' ? v.headRefOid : null,
-      draft: v.isDraft === true, reviewDecision: v.reviewDecision || null,
+    return { checks, mergeable, base: base.base,
       status: prMergeStatus({ checks, mergeable, mergeState: v.mergeStateStatus, reviewDecision: v.reviewDecision, draft: v.isDraft === true, base: base.base }) };
   } catch { return null; }
 }
@@ -763,6 +890,8 @@ export async function ghPrChecks({ projectDir, prUrl }) {
 // The PR fields findPrForBranch reads. `isDraft` and `mergeable` ride the same call, so the
 // Runs list's PR glyph (draft, conflicts) costs no extra gh call per PR.
 const PR_FIELDS = 'number,state,url,isDraft,mergeable';
+// A recorded PR read for a caller that wants the verdict: one view answers both.
+const PR_WITH_VERDICT_FIELDS = `${PR_FIELDS},reviewDecision,statusCheckRollup`;
 
 const normalizePr = (pr) => ({
   state: String(pr?.state || '').toUpperCase(),
@@ -800,24 +929,30 @@ async function ghPrVerdict(projectDir, url) {
   try { return prVerdictOf(JSON.parse(v.stdout || 'null')); } catch { return null; }
 }
 /**
- * The gh lookup as a stored entry (pr-status-cache.mjs): { ok:true, entry: { checkedAt, live, closed, verdict? } } |
- * { ok:false, reason }. `live` is the OPEN or MERGED PR, `closed` the closed fallback (the closed PR behind the URL,
- * else the branch's newest closed one). "No PR" needs every gh call the answer depends on to succeed: a failed or
- * unparseable list, or a failed read of the recorded PR with no live PR in the list, is a failure. A failed verdict
- * view is not (`verdict` is then null). `verdict` is present only when it was asked for (withVerdict, an OPEN PR).
+ * The gh lookup as a result: { ok:true, pr } | { ok:false, reason, retryAt? } (see lookupPrForBranch). "No PR" needs
+ * every gh call the answer depends on to succeed: a failed or unparseable list, or a failed read of the recorded PR
+ * with no live PR in the list, is a failure; a limit is `rate-limited` with `retryAt`. A failed verdict is not (the
+ * PR comes back without `verdict`).
  */
-async function ghFindPrEntry({ projectDir, head, prUrl = null, withVerdict = false }) {
-  const done = async (live, closed = null) => ({ ok: true, entry: { checkedAt: _now(), live, closed,
-    ...(withVerdict && live?.state === 'OPEN' ? { verdict: await ghPrVerdict(projectDir, live.url) } : {}) } });
+async function ghFindPrForBranch({ projectDir, head, prUrl = null, withVerdict = false, includeClosed = false }) {
+  const done = async (pr) => ({ ok: true, pr: withVerdict && pr.state === 'OPEN' ? { ...pr, verdict: await ghPrVerdict(projectDir, pr.url) } : pr });
+  const limited = (r) => ({ ok: false, reason: 'rate-limited', retryAt: r.rateLimited.until });
   let closedAtUrl = null;
   let viewFailed = false;
   if (prUrl) {
-    const v = await ghRead('graphql', ['pr', 'view', prUrl, '--json', PR_FIELDS], { cwd: projectDir, env: (await githubEnv('read', { repo: ownerRepoOfPrUrl(prUrl) })).env });
+    const env = (await githubEnv('read', { repo: ownerRepoOfPrUrl(prUrl) })).env;
+    const view = (fields) => ghRead('graphql', ['pr', 'view', prUrl, '--json', fields], { cwd: projectDir, env });
+    let withChecks = withVerdict;
+    let v = await view(withChecks ? PR_WITH_VERDICT_FIELDS : PR_FIELDS);
+    // A credential that may read the PR but not its checks fails the whole view: read the PR alone.
+    if (withChecks && !v.ok && !v.rateLimited) { withChecks = false; v = await view(PR_FIELDS); }
+    if (v.rateLimited) return limited(v);
     let obj = null;
     if (v.ok) { try { obj = JSON.parse(v.stdout || 'null'); } catch { obj = null; } }
     if (obj && typeof obj === 'object' && !Array.isArray(obj) && obj.url) {
       const pr = normalizePr(obj);
-      if (pr.state === 'OPEN' || pr.state === 'MERGED') return done(pr);
+      if (pr.state === 'OPEN' && withVerdict) return { ok: true, pr: { ...pr, verdict: withChecks ? prVerdictOf(obj) : null } };
+      if (pr.state === 'OPEN' || pr.state === 'MERGED') return { ok: true, pr };
       // CLOSED: fall through to the branch search below; includeClosed's last resort.
       if (pr.state === 'CLOSED') closedAtUrl = pr;
     } else viewFailed = true;
@@ -827,6 +962,7 @@ async function ghFindPrEntry({ projectDir, head, prUrl = null, withVerdict = fal
     ['pr', 'list', '--head', head, '--state', 'all', '--json', PR_FIELDS, '--limit', '30'],
     { cwd: projectDir, env: (await githubEnv('read', { repo: null })).env },
   );
+  if (r.rateLimited) return limited(r);
   if (!r.ok) return { ok: false, reason: 'gh-failed' };
   let arr;
   try { arr = JSON.parse(r.stdout || '[]'); } catch { arr = null; }
@@ -841,93 +977,13 @@ async function ghFindPrEntry({ projectDir, head, prUrl = null, withVerdict = fal
     closedAtUrl = norm.find((p) => p.url === prUrl) || null;
     if (!closedAtUrl) return { ok: false, reason: 'gh-failed' };
   }
-  return done(null, closedAtUrl || norm.find((p) => p.state === 'CLOSED') || null);
-}
-
-/** A REST pull object as findPrForBranch's PR. REST has no `mergeable` in a list: UNKNOWN until the verdict view. */
-const restPr = (j) => ({
-  state: j?.merged_at ? 'MERGED' : String(j?.state || '').toUpperCase(),
-  url: String(j?.html_url || ''),
-  number: Number(j?.number) || null,
-  isDraft: j?.draft === true,
-  mergeable: 'UNKNOWN',
-});
-
-/**
- * The github.com lookup over REST (core quota; D5): the recorded PR by `GET repos/o/r/pulls/n`, else the branch by
- * `GET repos/{base}/pulls?head={headOwner}:{branch}&state=all&per_page=30`. Selection and failure rules are
- * ghFindPrEntry's. An OPEN PR adds one GraphQL `gh pr view --json VERDICT_FIELDS` for `mergeable` and the verdict;
- * when that is skipped or fails, `last` (the stored entry) gives them for the same URL, else UNKNOWN and null.
- * → { ok:true, entry } | { ok:false, reason: 'quota'|'gh-failed'|'gh-bad-output' }.
- */
-async function ghRestFindPr({ projectDir, head, prUrl = null, base, headOwner, last = null }) {
-  let quota = false;
-  const get = async (repo, path) => {
-    const r = await ghApi({ role: 'read', repo, path });
-    if (!r.ok && r.class === 'rate-limit') quota = true;
-    return r;
-  };
-  const fail = (reason) => ({ ok: false, reason: quota ? 'quota' : reason });
-  let live = null, closedAtUrl = null, viewFailed = false, closed = null;
-  const p = prUrl ? parseGithubPrUrl(prUrl) : null;
-  if (p) {
-    const v = await get(`${p.owner}/${p.repo}`, `repos/${p.owner}/${p.repo}/pulls/${p.number}`);
-    const j = v.ok && v.json && typeof v.json === 'object' && !Array.isArray(v.json) && v.json.html_url ? v.json : null;
-    if (j) {
-      const pr = restPr(j);
-      if (pr.state === 'OPEN' || pr.state === 'MERGED') live = pr;
-      else if (pr.state === 'CLOSED') closedAtUrl = pr;
-    } else viewFailed = true;
-  } else if (prUrl) viewFailed = true;
-  if (!live) {
-    const r = await get(base, `repos/${base}/pulls?head=${encodeURIComponent(headOwner)}:${encodeURIComponent(head)}&state=all&per_page=30`);
-    if (!r.ok) return fail('gh-failed');
-    if (!Array.isArray(r.json)) return fail('gh-bad-output');
-    const norm = r.json.map(restPr);
-    live = norm.find((x) => x.state === 'OPEN') || norm.find((x) => x.state === 'MERGED') || null;
-    if (!live && viewFailed) {
-      closedAtUrl = norm.find((x) => x.url === prUrl) || null;
-      if (!closedAtUrl) return fail('gh-failed');
-    }
-    if (!live) closed = closedAtUrl || norm.find((x) => x.state === 'CLOSED') || null;
-  }
-  let verdict = null;
-  if (live?.state === 'OPEN') {
-    const v = await ghRead('graphql', ['pr', 'view', live.url, '--json', VERDICT_FIELDS],
-      { cwd: projectDir, env: (await githubEnv('read', { repo: ownerRepoOfPrUrl(live.url) })).env });
-    let read = null;
-    if (v.ok) { try { read = prVerdictOf(JSON.parse(v.stdout || 'null')); } catch { read = null; } }
-    if (read) { verdict = read; live = { ...live, mergeable: read.mergeable }; }
-    else if (last?.live?.url === live.url) { verdict = last.verdict ?? null; live = { ...live, mergeable: last.live.mergeable || 'UNKNOWN' }; }
-  }
-  return { ok: true, entry: { checkedAt: _now(), live, closed, ...(live?.state === 'OPEN' ? { verdict } : {}) } };
-}
-
-/**
- * Where a project's PRs live, from its remotes (no network): `slug` (the base remote's, for the shared key),
- * and on github.com `base` ("owner/repo") plus `headOwner()` (resolves the owner of the remote the branch was pushed
- * to, else origin's, else the base's). null when the remotes cannot be read.
- */
-async function ghLookupTarget(projectDir, head) {
-  const rl = await listRemotes(projectDir);
-  if (!rl.ok || !rl.remotes.length) return null;
-  const named = (n) => rl.remotes.find((r) => r.name === n) || null;
-  const baseRemote = named('upstream') || named('origin') || rl.remotes[0];
-  const slug = baseRemote.slug || null;
-  const ghOwner = (r) => (r && r.host === 'github.com' && r.owner ? r.owner : null);
-  if (!ghOwner(baseRemote) || !baseRemote.repo) return { slug, base: null, headOwner: null };
-  // The head's owner costs a git spawn: only a REST lookup that really runs asks for it, never a cache hit.
-  const headOwner = async () => {
-    const pushed = await branchPushedTo(projectDir, head);
-    return ghOwner(pushed && named(pushed.remote)) || ghOwner(named('origin')) || baseRemote.owner;
-  };
-  return { slug, base: `${baseRemote.owner}/${baseRemote.repo}`, headOwner };
+  return { ok: true, pr: includeClosed ? (closedAtUrl || norm.find((p) => p.state === 'CLOSED') || null) : null };
 }
 
 /** A PR's current body via its (repo-agnostic) URL. { ok, body } | { ok:false, error }. Never throws. */
 export async function readPrBody({ projectDir = null, prUrl } = {}) {
   if (!prUrl) return { ok: false, error: 'prUrl is required' };
-  const r = await _run('gh', ['pr', 'view', prUrl, '--json', 'body', '-q', '.body'],
+  const r = await ghRead('graphql', ['pr', 'view', prUrl, '--json', 'body', '-q', '.body'],
     { cwd: projectDir || undefined, env: (await githubEnv('read', { repo: ownerRepoOfPrUrl(prUrl) })).env });
   if (!r.ok) return { ok: false, error: (r.stderr || '').trim() || `gh exited ${r.code}` };
   return { ok: true, body: String(r.stdout || '').replace(/\r?\n$/, '') };
@@ -1002,7 +1058,7 @@ export async function ghForkRepo({ repo, waitMs = 60_000, stepMs = 2_000, sleep 
  * Each entry is { name, fetchUrl, pushUrl, host, owner, repo, slug, forge, org, project } with
  * host/owner/repo/slug null when the URL is not a hosted owner/repo URL. The
  * push URL is what the branch lands on, so it is parsed first; the fetch URL is
- * the fallback. Never throws: { ok:true, remotes } | { ok:false, remotes:[], error }.
+ * the fallback (also when the push URL does not parse). Never throws: { ok:true, remotes } | { ok:false, remotes:[], error }.
  * Lives here (not in worktree.mjs) so it shares the `_run` seam the tests stub.
  */
 export async function listRemotes(projectDir) {
@@ -1018,16 +1074,51 @@ export async function listRemotes(projectDir) {
     if (kind === 'fetch') e.fetchUrl = url; else e.pushUrl = url;
     byName.set(name, e);
   }
-  const remotes = [...byName.values()].map((e) => {
-    const parsed = parseRemoteUrl(e.pushUrl || e.fetchUrl);
+  const remotes = await Promise.all([...byName.values()].map(async (e) => {
+    // A push URL that is not a URL (`git remote set-url --push upstream DISABLED`) still names the fetch URL's repo.
+    const url = parseRemoteUrl(e.pushUrl) ? e.pushUrl : e.fetchUrl;
+    const parsed = await resolveSshAlias(url, parseRemoteUrl(url));
     return {
       ...e,
       host: parsed?.host ?? null, owner: parsed?.owner ?? null, repo: parsed?.repo ?? null,
       slug: remoteRepoSlug(parsed),
       forge: forgeOf(parsed), org: parsed?.org ?? null, project: parsed?.project ?? null,
     };
-  });
+  }));
   return { ok: true, remotes };
+}
+
+// ~/.ssh/config Host aliases (`git@github-work:me/repo.git` → HostName github.com): alias → Promise<real host | null>.
+// Only ssh's answers stay (null = not an alias); a failed or timed-out lookup is dropped, so the next call asks again.
+const sshAliasCache = new Map();
+const SSH_ALIAS_TIMEOUT_MS = 3_000;
+// A plain host name. Anything else (a leading `-` would be an ssh option) is never passed to ssh, nor accepted from it.
+const HOST_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
+
+/**
+ * `parsed` as the real host names it when `url` is an ssh URL whose host is no known forge: `ssh -G` prints the
+ * configuration ssh would use (reading ~/.ssh/config, no connection), and its `hostname` line is the real host. The
+ * URL is re-parsed with that host, so an Azure DevOps alias gets its org/project. Only identity changes: git keeps
+ * using the URL as written. ssh missing, failing or slow → `parsed` as is (and asked again next time). Never throws.
+ */
+async function resolveSshAlias(url, parsed) {
+  if (!parsed || forgeOf(parsed)) return parsed;
+  const ssh = sshUrlHost(url);
+  if (!ssh || !HOST_NAME_RE.test(ssh.host)) return parsed;
+  const key = ssh.host.toLowerCase();
+  if (!sshAliasCache.has(key)) {
+    const lookup = _run('ssh', ['-G', '--', ssh.host], { timeout: SSH_ALIAS_TIMEOUT_MS }).then((r) => {
+      if (!r.ok) throw new Error('ssh -G failed');
+      const real = (/^hostname\s+(\S+)\s*$/im.exec(r.stdout || '') || [])[1];
+      return real && HOST_NAME_RE.test(real) && real.toLowerCase() !== key ? real : null;
+    }).catch(() => {
+      if (sshAliasCache.get(key) === lookup) sshAliasCache.delete(key);
+      return null;
+    });
+    sshAliasCache.set(key, lookup);
+  }
+  const real = await sshAliasCache.get(key);
+  return (real && parseRemoteUrl(ssh.withHost(real))) || parsed;
 }
 
 /**
@@ -1154,11 +1245,45 @@ async function prBaseRemote(projectDir) {
   if (!rl.ok || !rl.remotes.length) return null;
   return rl.remotes.find((r) => r.name === 'upstream') || rl.remotes.find((r) => r.name === 'origin') || rl.remotes[0];
 }
+// resolved project dir → Promise<the base remote's host | null>; only an answer stays.
+const hostCache = new Map();
+/** The host a project's PRs live on (its base remote's), memoised per directory for this process; null when unknown. */
+export function projectHost(projectDir) {
+  if (!projectDir) return Promise.resolve(null);
+  const key = resolve(projectDir);
+  if (!hostCache.has(key)) {
+    const host = prBaseRemote(projectDir).then((r) => r?.host || null);
+    hostCache.set(key, host);
+    host.then((h) => { if (!h && hostCache.get(key) === host) hostCache.delete(key); });
+  }
+  return hostCache.get(key);
+}
 /** The project's base remote when it is on Azure DevOps or Bitbucket — only looked up when such a credential exists (D6). */
 async function restBaseRemote(projectDir) {
   if (!projectDir || !restCredential()) return null;
   const r = await prBaseRemote(projectDir);
   return restFor(forgeOf(r)) ? r : null;
+}
+
+/** Does gh hold a login for `host`? Local only (gh's config and keyring; no request). The token it prints is unused. */
+const ghHasLogin = async (host) => (await _run('gh', ['auth', 'token', '--hostname', host], { env: credentialEnv('read') })).ok;
+
+/**
+ * Can a PR host on this machine read this project's pull requests? Local only: no request. false for another forge
+ * (GitLab, Gitea, ...), a local remote, or an Azure DevOps / Bitbucket remote without its credential. Remotes that
+ * cannot be listed answer true: being unsure is not "no PR host".
+ */
+export async function projectHasPrHost(projectDir) {
+  if (!(await anyPrHost())) return false;
+  const rl = await listRemotes(projectDir);
+  if (!rl.ok || !rl.remotes.length) return true;
+  const rest = await restBaseRemote(projectDir);       // lookupPrForBranch asks this forge, not gh
+  if (rest) return restFor(forgeOf(rest)).configured();
+  if (!(await hasGh())) return false;
+  for (const r of rl.remotes) {
+    if (forgeOf(r) === 'github' || (r.host && !restFor(forgeOf(r)) && (await ghHasLogin(r.host)))) return true;
+  }
+  return false;
 }
 
 /**
@@ -1177,8 +1302,10 @@ async function ghUsable() {
  */
 export async function createPr(opts) {
   const rest = restFor(forgeOf(opts.baseRemote));
-  if (rest) return rest.pr.createPr({ ...opts, baseRepo: opts.baseRemote, pushRepo: opts.pushRemote || null });
-  return forgetAfter(ghCreatePr(opts), { head: opts.head });
+  const r = rest ? await rest.pr.createPr({ ...opts, baseRepo: opts.baseRemote, pushRepo: opts.pushRemote || null })
+    : await ghCreatePr(opts);
+  if (r.ok) await forgetPrStatus({ projectDir: opts.projectDir, head: opts.head, url: r.url || null });
+  return r;
 }
 
 /** MERGEABLE | CONFLICTING | UNKNOWN, by the PR URL's forge, else the base remote's (see ghPrMergeable). */
@@ -1194,66 +1321,51 @@ export async function prMergeable(opts = {}) {
 }
 
 /**
- * { state: OPEN|MERGED, url, number, isDraft, mergeable } | null for `head`, by forge (see ghFindPrEntry). Never throws.
+ * { state: OPEN|MERGED, url, number, isDraft, mergeable } | null for `head`, by forge (see ghFindPrForBranch). Never throws.
  * `includeClosed` adds a CLOSED (Azure: abandoned; Bitbucket: declined) PR as the last resort.
  * `withVerdict` (GitHub only): an OPEN PR also carries `verdict` (prVerdictOf), for the Runs list's PR chip (D31).
- * A failed lookup reads as the last known PR (the shared store's), else null; lookupPrForBranch is the failure-aware variant.
+ * A failed lookup also reads null here; lookupPrForBranch is the failure-aware variant.
  */
 export async function findPrForBranch(opts) {
   const r = await lookupPrForBranch(opts);
-  return r.ok ? r.pr : (r.last ?? null);
+  return r.ok ? r.pr : null;
+}
+
+/** A thrown Azure DevOps / Bitbucket error as a failed lookup. */
+const restFailure = (e) => ({ ok: false,
+  reason: ['rate-limited', 'auth', 'network'].includes(e?.kind) ? e.kind : e?.kind === 'timeout' ? 'network' : 'failed',
+  ...(Number.isFinite(e?.retryAt) ? { retryAt: e.retryAt } : {}) });
+
+/** The Azure DevOps / Bitbucket half of lookupPrForBranch. Throws on any failure but a 404 (strict). */
+async function restLookup(rest, { head, prUrl, baseRepo, includeClosed }) {
+  const strip = (pr) => (pr ? { state: pr.state, url: pr.url, number: pr.number, isDraft: pr.isDraft === true, mergeable: pr.mergeable || 'UNKNOWN' } : null);
+  const pr = prUrl ? await rest.pr.viewPr({ prUrl, withMergeable: true, strict: true }) : null;
+  if (pr && (pr.state === 'OPEN' || pr.state === 'MERGED')) return strip(pr);
+  // CLOSED: search the branch; the closed PR behind the URL stays the last resort.
+  const found = await rest.pr.findPrForBranch({ head, baseRepo, includeClosed, withMergeable: !prUrl, strict: true });
+  if (!prUrl || (found && found.state !== 'CLOSED')) return strip(found);
+  if (!includeClosed) return null;
+  return strip(pr?.state === 'CLOSED' ? pr : found);
 }
 
 /**
- * findPrForBranch as a result that tells a failed lookup apart from "no PR" (F-3-01). Never throws:
- * { ok:true, pr: Pr|null } | { ok:false, reason: 'quota'|'gh-failed'|'gh-bad-output'|'gh-unavailable', last?, retryAt? }
- * (`reason` is diagnostic; `last` is the shared store's last answer for this caller, `retryAt` the quota reset in ms).
- * Only the gh path reports failures; Azure and Bitbucket keep collapsing theirs to `{ ok:true, pr:null }` (not cached).
- * The gh path answers from the store every Worca process on the machine shares (pr-status-cache.mjs) while it is
- * fresh (`runEndedAt`, ms, ages a run with no PR), one lookup per key at a time; while the quota is used up it asks
- * nothing. A failed lookup never writes the store.
+ * findPrForBranch as a result that tells a failed lookup apart from "no PR". Never throws:
+ * { ok:true, pr: Pr|null } | { ok:false, reason, retryAt? }. `reason` is 'rate-limited' (with `retryAt`, ms),
+ * 'gh-failed' | 'gh-bad-output' | 'gh-unavailable' on the gh path, 'network' | 'auth' | 'failed' on Azure DevOps
+ * and Bitbucket. This is the uncached host read: list and run reads go through pr-status-read.mjs.
  */
-export async function lookupPrForBranch({ projectDir, head, prUrl = null, withVerdict = false, includeClosed = false, runEndedAt = null } = {}) {
+export async function lookupPrForBranch({ projectDir, head, prUrl = null, withVerdict = false, includeClosed = false } = {}) {
   if (!projectDir || !head) return { ok: true, pr: null };
-  const strip = (pr) => (pr ? { state: pr.state, url: pr.url, number: pr.number, isDraft: pr.isDraft === true, mergeable: pr.mergeable || 'UNKNOWN' } : null);
   const byUrl = restFor(forgeOfPrUrl(prUrl));
-  if (byUrl) {
-    const pr = await byUrl.pr.viewPr({ prUrl, withMergeable: true });
-    if (pr && (pr.state === 'OPEN' || pr.state === 'MERGED')) return { ok: true, pr: strip(pr) };
-    // CLOSED: search the branch; the closed PR behind the URL stays the last resort.
-    const found = await byUrl.pr.findPrForBranch({ head, baseRepo: byUrl.parse(prUrl), includeClosed });
-    if (found && found.state !== 'CLOSED') return { ok: true, pr: strip(found) };
-    if (!includeClosed) return { ok: true, pr: null };
-    return { ok: true, pr: strip(pr?.state === 'CLOSED' ? pr : found) };
+  const remote = byUrl || prUrl ? null : await restBaseRemote(projectDir);
+  const rest = byUrl || (remote ? restFor(forgeOf(remote)) : null);
+  if (rest) {
+    try {
+      return { ok: true, pr: await restLookup(rest, { head, prUrl: byUrl ? prUrl : null, baseRepo: byUrl ? byUrl.parse(prUrl) : remote, includeClosed }) };
+    } catch (e) { return restFailure(e); }
   }
-  const r = prUrl ? null : await restBaseRemote(projectDir);
-  if (r) return { ok: true, pr: strip(await restFor(forgeOf(r)).pr.findPrForBranch({ head, baseRepo: r, includeClosed, withMergeable: true })) };
   if (!(await ghUsable())) return { ok: false, reason: 'gh-unavailable' };
-  let where = null;
-  try { where = await ghLookupTarget(projectDir, head); } catch { where = null; }
-  const rest = !!where?.base;
-  const resource = rest ? 'core' : 'graphql';
-  const key = prStatusKey({ repo: ownerRepoOfPrUrl(prUrl) || where?.slug, head, prUrl });
-  // A stored OPEN answer read without its verdict cannot serve a caller that wants one.
-  const usable = (e) => !!e && entryFresh(e, { now: _now(), runEndedAt }) && !(withVerdict && e.live?.state === 'OPEN' && !('verdict' in e));
-  const first = readPrStatus(key);
-  if (usable(first)) return { ok: true, pr: derivePr(first, { includeClosed, withVerdict }) };
-  const res = await singleFlight(key && `${key}\0${withVerdict ? 'v' : ''}`, async () => {
-    const stored = readPrStatus(key);          // another process may have answered meanwhile
-    if (usable(stored)) return { ok: true, entry: stored };
-    const blocked = quotaBlocked(resource, { now: _now() });
-    if (blocked) return { ok: false, reason: 'quota', stored, retryAt: blocked.until };
-    const startedAt = Date.now();              // a PR write by Worca after this makes the answer stale (forgetPrStatus)
-    const got = rest
-      ? await ghRestFindPr({ projectDir, head, prUrl, base: where.base, headOwner: await where.headOwner(), last: stored })
-      : await ghFindPrEntry({ projectDir, head, prUrl, withVerdict });
-    if (got.ok) { await writePrStatus(key, got.entry, { startedAt }); return got; }
-    const after = quotaBlocked(resource, { now: _now() });
-    return { ok: false, reason: after ? 'quota' : got.reason, stored, ...(after ? { retryAt: after.until } : {}) };
-  });
-  if (res.ok) return { ok: true, pr: derivePr(res.entry, { includeClosed, withVerdict }) };
-  const last = res.stored ? derivePr(res.stored, { includeClosed, withVerdict }) : null;
-  return { ok: false, reason: res.reason, ...(last ? { last } : {}), ...(res.retryAt ? { retryAt: res.retryAt } : {}) };
+  return ghFindPrForBranch({ projectDir, head, prUrl, withVerdict, includeClosed });
 }
 
 /** OPEN | MERGED | CLOSED | null for a persisted PR URL, by its forge (see ghPrLifecycleState). */
@@ -1288,12 +1400,22 @@ export async function createDraftRelease({ projectDir = null, prUrl, tag, target
   return { ok: true, url };
 }
 
-/** The remote whose tracking ref holds `branch` ({ remote }), preferring origin; null = not pushed. No network. */
+/** The remote whose tracking ref holds `branch` ({ remote }), preferring origin; null = not pushed. No network.
+ *  Inside a withRefSnapshot scope it answers from the scope's one read of every ref, not a git process per branch. */
 export async function branchPushedTo(projectDir, branch) {
-  const r = await _run('git', ['for-each-ref', '--format=%(refname)', `refs/remotes/*/${branch}`], { cwd: projectDir });
-  if (!r.ok) return null;
-  const remotes = (r.stdout || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
-    .map((ref) => ref.slice('refs/remotes/'.length, ref.length - branch.length - 1));
+  const snap = await scopedRefTips(projectDir);   // null outside a scope, or when that read failed
+  let refs;
+  if (snap) {
+    const tail = `/${branch}`;
+    // As the pattern below: exactly one path segment (the remote) between refs/remotes/ and the branch.
+    refs = [...snap.keys()].filter((ref) => ref.startsWith('refs/remotes/') && ref.endsWith(tail)
+      && /^[^/]+$/.test(ref.slice('refs/remotes/'.length, -tail.length)));
+  } else {
+    const r = await _run('git', ['for-each-ref', '--format=%(refname)', `refs/remotes/*/${branch}`], { cwd: projectDir });
+    if (!r.ok) return null;
+    refs = (r.stdout || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  }
+  const remotes = refs.map((ref) => ref.slice('refs/remotes/'.length, ref.length - branch.length - 1));
   if (!remotes.length) return null;
   return { remote: remotes.includes('origin') ? 'origin' : remotes[0] };
 }
@@ -1348,7 +1470,7 @@ export async function restoreBranchFromRemote(projectDir, branch, remote) {
 // stderr only: stdout can carry a GraphQL payload whose fields ("author") read like an auth failure.
 const ghWatchFailure = (r) => {
   const text = String(r?.stderr || '').toLowerCase();
-  if (isRateLimitText(text)) return 'rate-limit';
+  if (/rate.?limit|secondary rate|abuse detection/.test(text)) return 'rate-limit';
   if (/\bauth(?:entication|orization)?\b|credential|login|\b40[13]\b|resource not accessible/.test(text)) return 'auth';
   return 'failed';
 };
@@ -1368,7 +1490,7 @@ async function watchGraphql(query, vars, { projectDir, repo, role = 'read' }) {
     else if (Number.isSafeInteger(v)) args.push('-F', `${k}=${v}`);
     else return { ok: false, class: 'failed', error: `GraphQL variable ${k} has an unsupported type` };
   }
-  const r = role === 'read' ? await ghRead('graphql', args, { cwd: projectDir, env: cred.env }) : await _run('gh', args, { cwd: projectDir, env: cred.env });
+  const r = await (role === 'read' ? ghRead : ghWrite)('graphql', args, { cwd: projectDir, env: cred.env });
   if (!r.ok) return { ok: false, class: ghWatchFailure(r), error: (r.stderr || '').trim() || `gh exited ${r.code}` };
   let body; try { body = JSON.parse(r.stdout); } catch { return { ok: false, class: 'failed', error: 'GitHub returned invalid JSON' }; }
   if (!body || (Array.isArray(body.errors) && body.errors.length)) return { ok: false, class: 'failed', error: 'GitHub GraphQL returned errors' };
@@ -1380,7 +1502,7 @@ async function watchGraphql(query, vars, { projectDir, repo, role = 'read' }) {
 const BASE_TARGET = 'target{oid ... on Commit{statusCheckRollup{contexts(first:100){nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}';
 // `compare` against refs/pull/<n>/head (it lives in the base repository, fork or not): behindBy is how
 // many base commits the PR lacks.
-const WATCH_QUERY = `query PrWatch($owner:String!,$repo:String!,$number:Int!,$headRef:String!,$contextsCursor:String,$threadsCursor:String,$reviewsCursor:String,$withContexts:Boolean!,$withThreads:Boolean!,$withReviews:Boolean!,$withBase:Boolean!){repository(owner:$owner,name:$repo){pullRequest(number:$number){url state headRefName headRefOid baseRefName baseRefOid mergeable author{login} statusCheckRollup{contexts(first:100,after:$contextsCursor) @include(if:$withContexts){nodes{__typename ... on CheckRun{databaseId name status conclusion detailsUrl isRequired(pullRequestNumber:$number) checkSuite{workflowRun{databaseId}}} ... on StatusContext{context state targetUrl isRequired(pullRequestNumber:$number)}} pageInfo{hasNextPage endCursor}}} reviewThreads(first:100,after:$threadsCursor) @include(if:$withThreads){nodes{id isResolved comments(first:100){nodes{databaseId body author{login} authorAssociation} pageInfo{hasNextPage endCursor}}} pageInfo{hasNextPage endCursor}} reviews(first:100,after:$reviewsCursor) @include(if:$withReviews){nodes{databaseId body state author{login} authorAssociation} pageInfo{hasNextPage endCursor}} baseRef @include(if:$withBase){compare(headRef:$headRef){behindBy} ${BASE_TARGET}}}}}`;
+const WATCH_QUERY = `query PrWatch($owner:String!,$repo:String!,$number:Int!,$headRef:String!,$contextsCursor:String,$threadsCursor:String,$commentsCursor:String,$reviewsCursor:String,$withContexts:Boolean!,$withThreads:Boolean!,$withComments:Boolean!,$withReviews:Boolean!,$withBase:Boolean!){repository(owner:$owner,name:$repo){pullRequest(number:$number){url state headRefName headRefOid baseRefName baseRefOid mergeable author{login} statusCheckRollup{contexts(first:100,after:$contextsCursor) @include(if:$withContexts){nodes{__typename ... on CheckRun{databaseId name status conclusion detailsUrl isRequired(pullRequestNumber:$number) checkSuite{workflowRun{databaseId}}} ... on StatusContext{context state targetUrl isRequired(pullRequestNumber:$number)}} pageInfo{hasNextPage endCursor}}} reviewThreads(first:100,after:$threadsCursor) @include(if:$withThreads){nodes{id isResolved comments(first:100){nodes{databaseId body author{login} authorAssociation} pageInfo{hasNextPage endCursor}}} pageInfo{hasNextPage endCursor}} issueComments:comments(first:100,after:$commentsCursor) @include(if:$withComments){nodes{databaseId body createdAt lastEditedAt updatedAt isMinimized author{login} authorAssociation} pageInfo{hasNextPage endCursor}} reviews(first:100,after:$reviewsCursor) @include(if:$withReviews){nodes{databaseId body state author{login} authorAssociation} pageInfo{hasNextPage endCursor}} baseRef @include(if:$withBase){compare(headRef:$headRef){behindBy} ${BASE_TARGET}}}}}`;
 const BASE_CHECKS_QUERY = `query PrBaseChecks($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){baseRefName baseRef{${BASE_TARGET}}}}}`;
 const COMMENTS_QUERY = `query PrWatchComments($threadId:ID!,$commentsCursor:String){node(id:$threadId){... on PullRequestReviewThread{comments(first:100,after:$commentsCursor){nodes{databaseId body author{login} authorAssociation} pageInfo{hasNextPage endCursor}}}}}`;
 
@@ -1409,13 +1531,13 @@ export async function ghPrWatchSnapshot({ projectDir, prUrl } = {}) {
   const repo = `${p.owner}/${p.repo}`;
   // Each connection pages on its own cursor; a finished one is left out of later pages (@include), so
   // uneven page counts never re-read (and re-collect) a page that was already taken.
-  const cursor = { contexts: null, threads: null, reviews: null };
-  const open = { contexts: true, threads: true, reviews: true };
-  const contexts = []; const threads = []; const reviews = []; let facts = null;
+  const cursor = { contexts: null, threads: null, comments: null, reviews: null };
+  const open = { contexts: true, threads: true, comments: true, reviews: true };
+  const contexts = []; const threads = []; const comments = []; const reviews = []; let facts = null;
   for (let pages = 0; pages < 100; pages++) {
     const q = await watchGraphql(WATCH_QUERY, { owner: p.owner, repo: p.repo, number: p.number,
-      headRef: `refs/pull/${p.number}/head`, contextsCursor: cursor.contexts, threadsCursor: cursor.threads, reviewsCursor: cursor.reviews,
-      withContexts: open.contexts, withThreads: open.threads, withReviews: open.reviews, withBase: pages === 0 }, { projectDir, repo });
+      headRef: `refs/pull/${p.number}/head`, contextsCursor: cursor.contexts, threadsCursor: cursor.threads, commentsCursor: cursor.comments, reviewsCursor: cursor.reviews,
+      withContexts: open.contexts, withThreads: open.threads, withComments: open.comments, withReviews: open.reviews, withBase: pages === 0 }, { projectDir, repo });
     if (!q.ok) return q;
     const pr = q.data?.repository?.pullRequest;
     if (!pr || typeof pr.state !== 'string' || typeof pr.headRefName !== 'string' || typeof pr.headRefOid !== 'string') return { ok: false, class: 'failed', error: 'malformed GitHub snapshot' };
@@ -1430,8 +1552,10 @@ export async function ghPrWatchSnapshot({ projectDir, prUrl } = {}) {
     }
     const done = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
     const cc = !open.contexts || pr.statusCheckRollup === null ? done : pr.statusCheckRollup?.contexts;
-    const tt = open.threads ? pr.reviewThreads : done; const rr = open.reviews ? pr.reviews : done;
-    if (!cc || !Array.isArray(cc.nodes) || !pageOk(cc.pageInfo) || !tt || !Array.isArray(tt.nodes) || !pageOk(tt.pageInfo) || !rr || !Array.isArray(rr.nodes) || !pageOk(rr.pageInfo)) return { ok: false, class: 'failed', error: 'malformed GitHub pagination' };
+    const tt = open.threads ? pr.reviewThreads : done; const ii = open.comments && pr.issueComments ? pr.issueComments : done;
+    const rr = open.reviews ? pr.reviews : done;
+    if (!cc || !Array.isArray(cc.nodes) || !pageOk(cc.pageInfo) || !tt || !Array.isArray(tt.nodes) || !pageOk(tt.pageInfo)
+      || !ii || !Array.isArray(ii.nodes) || !pageOk(ii.pageInfo) || !rr || !Array.isArray(rr.nodes) || !pageOk(rr.pageInfo)) return { ok: false, class: 'failed', error: 'malformed GitHub pagination' };
     for (const c of cc.nodes) {
       if (typeof c.isRequired !== 'boolean') return { ok: false, class: 'failed', error: 'GitHub omitted isRequired' };
       if (c.__typename === 'StatusContext') { contexts.push({ ...c, type: 'status', headSha: facts.headSha }); continue; }
@@ -1444,12 +1568,13 @@ export async function ghPrWatchSnapshot({ projectDir, prUrl } = {}) {
       threads.push({ nodeId: t.id, isResolved: !!t.isResolved, comments: [...t.comments.nodes], _page: t.comments.pageInfo });
     }
     reviews.push(...rr.nodes);
-    for (const [k, conn] of [['contexts', cc], ['threads', tt], ['reviews', rr]]) {
+    for (const t of ii.nodes) if (t?.databaseId != null && t?.body != null) comments.push(t);
+    for (const [k, conn] of [['contexts', cc], ['threads', tt], ['comments', ii], ['reviews', rr]]) {
       if (!open[k]) continue;
       open[k] = conn.pageInfo.hasNextPage;
       if (open[k]) cursor[k] = conn.pageInfo.endCursor;
     }
-    if (!open.contexts && !open.threads && !open.reviews) break;
+    if (!open.contexts && !open.threads && !open.comments && !open.reviews) break;
     if (pages === 99) return { ok: false, class: 'failed', error: 'GitHub pagination ceiling exceeded' };
   }
   for (const thread of threads) {
@@ -1464,7 +1589,7 @@ export async function ghPrWatchSnapshot({ projectDir, prUrl } = {}) {
     }
     delete thread._page;
   }
-  return { ok: true, pr: { ...facts, contexts, threads, reviews } };
+  return { ok: true, pr: { ...facts, contexts, threads, comments, reviews } };
 }
 
 export async function ghFailedJobLog({ projectDir, prUrl, databaseId } = {}) {
@@ -1483,7 +1608,7 @@ export async function ghRerunFailedJobs({ projectDir, prUrl, runId } = {}) {
   const p = parseGithubPrUrl(prUrl); if (!p || !runId) return { ok: false, class: 'failed', error: 'invalid re-run request' };
   const repo = `${p.owner}/${p.repo}`; const cred = await githubEnv('write', { repo });
   if (cred.error) return { ok: false, class: 'auth', error: cred.error };
-  const r = await _run('gh', ['run', 'rerun', String(runId), '--failed', '--repo', repo], { cwd: projectDir, env: cred.env });
+  const r = await ghWrite('core', ['run', 'rerun', String(runId), '--failed', '--repo', repo], { cwd: projectDir, env: cred.env });
   return r.ok ? { ok: true } : { ok: false, class: ghWatchFailure(r), error: (r.stderr || '').trim() || `gh exited ${r.code}` };
 }
 
@@ -1516,7 +1641,7 @@ export async function ghPrComment({ projectDir, prUrl, body } = {}) {
   const p = parseGithubPrUrl(prUrl); if (!p) return { ok: false, class: 'failed', error: 'invalid GitHub pull request URL' };
   const repo = `${p.owner}/${p.repo}`; const cred = await githubEnv('write', { repo });
   if (cred.error) return { ok: false, class: 'auth', error: cred.error };
-  const r = await _run('gh', ['pr', 'comment', String(p.number), '--repo', repo, '--body', String(body || '')], { cwd: projectDir, env: cred.env });
+  const r = await ghWrite('graphql', ['pr', 'comment', String(p.number), '--repo', repo, '--body', String(body || '')], { cwd: projectDir, env: cred.env });
   return r.ok ? { ok: true } : { ok: false, class: ghWatchFailure(r), error: (r.stderr || '').trim() || `gh exited ${r.code}` };
 }
 // The Watch PR adapter by the PR URL's forge: Azure DevOps and Bitbucket go to their REST modules, github.com to gh above.
@@ -1548,68 +1673,32 @@ export function prWatchComment(opts = {}) {
 async function ghMarkPrReady({ projectDir = null, prUrl } = {}) {
   const cred = await githubEnv('write', { repo: ownerRepoOfPrUrl(prUrl) });
   if (cred.error) return { ok: false, error: cred.error };
-  const r = await _run('gh', ['pr', 'ready', prUrl], { cwd: projectDir || undefined, env: cred.env });
+  const r = await ghWrite('graphql', ['pr', 'ready', prUrl], { cwd: projectDir || undefined, env: cred.env });
   // An already-ready PR is a success for "mark ready".
   return r.ok || /not a draft|already/i.test(r.stderr || '') ? { ok: true } : { ok: false, error: (r.stderr || '').trim() || `gh exited ${r.code}` };
 }
 async function ghClosePr({ projectDir = null, prUrl, comment = '' } = {}) {
   const cred = await githubEnv('write', { repo: ownerRepoOfPrUrl(prUrl) });
   if (cred.error) return { ok: false, error: cred.error };
-  const r = await _run('gh', ['pr', 'close', prUrl, ...(comment ? ['--comment', String(comment)] : [])], { cwd: projectDir || undefined, env: cred.env });
+  const r = await ghWrite('graphql', ['pr', 'close', prUrl, ...(comment ? ['--comment', String(comment)] : [])], { cwd: projectDir || undefined, env: cred.env });
   return r.ok ? { ok: true } : { ok: false, error: (r.stderr || '').trim() || `gh exited ${r.code}` };
 }
-/** A successful gh write leaves the shared PR-status store's answer wrong: drop it before the caller reads again (C1). */
-async function forgetAfter(write, what) {
+/** A successful PR write leaves the shared PR-status answers wrong: drop them before the caller reads again. */
+async function forgetAfter(write, url) {
   const r = await write;
-  if (r?.ok) await forgetPrStatus(what);
+  if (r?.ok) await forgetPrStatus({ url });
   return r;
 }
 /** D24: mark a draft PR ready for review, by the URL's forge. */
 export function markPrReady(opts = {}) {
   if (!opts.prUrl) return Promise.resolve({ ok: false, error: 'prUrl is required' });
-  return restWatch(opts.prUrl) ? restWatch(opts.prUrl).markReady(opts) : forgetAfter(ghMarkPrReady(opts), { url: opts.prUrl });
+  return forgetAfter(restWatch(opts.prUrl) ? restWatch(opts.prUrl).markReady(opts) : ghMarkPrReady(opts), opts.prUrl);
 }
 /** D24: close a PR with a comment, by the URL's forge (Azure: abandoned; Bitbucket: declined). */
 export function closePr(opts = {}) {
   if (!opts.prUrl) return Promise.resolve({ ok: false, error: 'prUrl is required' });
-  return restWatch(opts.prUrl) ? restWatch(opts.prUrl).closePr(opts) : forgetAfter(ghClosePr(opts), { url: opts.prUrl });
+  return forgetAfter(restWatch(opts.prUrl) ? restWatch(opts.prUrl).closePr(opts) : ghClosePr(opts), opts.prUrl);
 }
-const GH_MERGE_METHODS = [['squashMergeAllowed', 'squash'], ['mergeCommitAllowed', 'merge'], ['rebaseMergeAllowed', 'rebase']];
-async function ghMergePr({ projectDir = null, prUrl, headSha = null } = {}) {
-  const repo = ownerRepoOfPrUrl(prUrl); if (!repo) return { ok: false, class: 'failed', error: 'invalid GitHub pull request URL' };
-  const cred = await githubEnv('write', { repo });
-  if (cred.error) return { ok: false, class: 'auth', error: cred.error };
-  const v = await _run('gh', ['repo', 'view', repo, '--json', GH_MERGE_METHODS.map(([k]) => k).join(',')], { cwd: projectDir || undefined, env: cred.env });
-  if (!v.ok) return { ok: false, class: ghWatchFailure(v), error: (v.stderr || '').trim() || `gh exited ${v.code}` };
-  let allowed = {}; try { allowed = JSON.parse(v.stdout) || {}; } catch { /* unreadable: gh's default below */ }
-  const method = GH_MERGE_METHODS.find(([k]) => allowed[k] === true)?.[1] || 'squash';
-  // The head whose checks the caller read: gh refuses the merge when the branch moved since (no unchecked commit lands).
-  const r = await _run('gh', ['pr', 'merge', prUrl, `--${method}`, ...(headSha ? ['--match-head-commit', String(headSha)] : [])],
-    { cwd: projectDir || undefined, env: cred.env });
-  if (!r.ok && headSha && /head branch was modified|match-head-commit|expected head/i.test(r.stderr || '')) {
-    return { ok: false, class: 'head-moved', error: (r.stderr || '').trim(), method };
-  }
-  return r.ok ? { ok: true, method } : { ok: false, class: ghWatchFailure(r), error: (r.stderr || '').trim() || `gh exited ${r.code}`, method };
-}
-async function ghRetargetPr({ projectDir = null, prUrl, base } = {}) {
-  const cred = await githubEnv('write', { repo: ownerRepoOfPrUrl(prUrl) });
-  if (cred.error) return { ok: false, error: cred.error };
-  const r = await _run('gh', ['pr', 'edit', prUrl, '--base', String(base)], { cwd: projectDir || undefined, env: cred.env });
-  return r.ok ? { ok: true } : { ok: false, error: (r.stderr || '').trim() || `gh exited ${r.code}` };
-}
-/** Merge PR (Stillhet Tasks): merge an open PR by its forge, with the repository's first allowed method of squash, merge,
- *  rebase on GitHub (the forge's own default elsewhere). `headSha` pins the head the caller checked: a moved head is
- *  refused with class 'head-moved'. → { ok, method } | { ok: false, class: 'rate-limit'|'auth'|'head-moved'|'failed', error }. */
-export function prMerge(opts = {}) {
-  if (!opts.prUrl) return Promise.resolve({ ok: false, class: 'failed', error: 'prUrl is required' });
-  return restWatch(opts.prUrl) ? restWatch(opts.prUrl).mergePr(opts) : forgetAfter(ghMergePr(opts), { url: opts.prUrl });
-}
-/** Point an open PR at another base branch (a stacked successor after its predecessor merged). → { ok } | { ok: false, error }. */
-export function prRetarget(opts = {}) {
-  if (!opts.prUrl || !opts.base) return Promise.resolve({ ok: false, error: 'prUrl and base are required' });
-  return restWatch(opts.prUrl) ? restWatch(opts.prUrl).retargetPr(opts) : ghRetargetPr(opts);
-}
-
 /** The PR card's checks rollup, mergeability and merge verdict, by forge (see ghPrChecks). null on any failure. */
 export async function prChecks({ projectDir, prUrl } = {}) {
   const rest = restWatch(prUrl);
@@ -1617,8 +1706,7 @@ export async function prChecks({ projectDir, prUrl } = {}) {
   const f = await rest.prCheckFacts({ prUrl });
   if (!f) return null;
   const checks = rollupChecks(f.items, { baseFailing: f.baseFailing });
-  return { checks, mergeable: f.mergeable, base: f.base, reviews: Array.isArray(f.reviews) ? f.reviews : [], headSha: f.headSha || null,
-    draft: f.draft === true, reviewDecision: f.reviewDecision || null,
+  return { checks, mergeable: f.mergeable, base: f.base,
     status: prMergeStatus({ checks, mergeable: f.mergeable, mergeState: f.mergeState, reviewDecision: f.reviewDecision, draft: f.draft, base: f.base }) };
 }
 
@@ -1677,18 +1765,19 @@ export function parseGhInclude(out) {
 /**
  * One GitHub REST call through `gh api` with worca's credential for `role` (githubEnv: token, split, App or
  * push-as-person modes alike). `etag` sends If-None-Match; `body` (an object) goes as the JSON request body.
- * Never throws: { ok, status, json, etag, link, notModified? } | { ok:false, status, class: 'rate-limit'|'auth'|'failed', error, resetAt? }.
- * `link` is the Link header (pagination), or null. A GET is skipped while the REST core quota is used up (F-X-02);
- * a rate-limited answer to any method records the window (`resetAt`, ms, when GitHub named it).
+ * Never throws: { ok, status, json, etag, link, notModified? } | { ok:false, status, class: 'rate-limit'|'auth'|'failed', error }.
+ * `link` is the Link header (pagination), or null.
  */
 export async function ghApi({ role = 'read', repo = null, method = 'GET', path, body = null, etag = null, timeout = 30_000 } = {}) {
   if (!path) return { ok: false, status: null, class: 'failed', error: 'path is required' };
-  if (method === 'GET') {
-    const blocked = quotaBlocked('core', { now: _now() });
-    if (blocked) return { ok: false, status: null, class: 'rate-limit', error: quotaSkipped(blocked.until).stderr, resetAt: blocked.until };
-  }
   const cred = await githubEnv(role, { repo: ownerRepo(repo) });
   if (cred.error) return { ok: false, status: null, class: 'auth', error: cred.error };
+  const limitKey = (resource) => ({ host: defaultGhHost(cred.env), resource });
+  if (method === 'GET') {
+    const key = limitKey('core');
+    const blocked = limitBlocked(key);
+    if (blocked) return { ok: false, status: null, class: 'rate-limit', error: heldText(key, blocked.until), resetAt: blocked.until };
+  }
   const args = ['api', '--include', '-X', method, '-H', 'Accept: application/vnd.github+json', path];
   if (etag) args.push('-H', `If-None-Match: ${etag}`);
   let dir = null;
@@ -1711,31 +1800,36 @@ export async function ghApi({ role = 'read', repo = null, method = 'GET', path, 
   const err = (r.stderr || '').trim() || res.text.trim().slice(0, 300) || `gh exited ${r.code}`;
   const limited = res.status === 429 || (res.status === 403 && res.headers['x-ratelimit-remaining'] === '0') || /rate limit/i.test(err);
   if (!limited) return { ok: false, status: res.status, class: ghFailureKind(err), error: err };
-  const now = _now();
-  // retry-after first; x-ratelimit-reset only when the primary quota is really spent (remaining 0): on a secondary
-  // limit that header still names the primary window's reset, up to an hour away (D8: a secondary limit waits 60 s).
-  const reset = Number(res.headers['x-ratelimit-reset']), after = Number(res.headers['retry-after']);
+  const failure = { ok: false, status: res.status, class: 'rate-limit', error: err };
+  if (!limitTracking()) return failure;
+  const key = limitKey(res.headers['x-ratelimit-resource'] === 'graphql' ? 'graphql' : 'core');
+  const retryAfter = res.headers['retry-after'] ?? null;
+  // Quota left means a secondary limit (one minute): x-ratelimit-reset then still names the primary window's reset.
   const remaining = res.headers['x-ratelimit-remaining'];
-  const hasAfter = !!res.headers['retry-after'] && Number.isFinite(after);
-  const secondary = !hasAfter && remaining != null && remaining !== '0';
-  const resetAt = hasAfter ? now + after * 1000
-    : secondary ? now + 60_000
-      : res.headers['x-ratelimit-reset'] && Number.isFinite(reset) ? reset * 1000 : null;
-  const resource = res.headers['x-ratelimit-resource'] === 'graphql' ? 'graphql' : 'core';
-  noteQuotaExhausted(resource, { resetAt, now, source: hasAfter || secondary ? 'secondary' : null });
-  return { ok: false, status: res.status, class: 'rate-limit', error: err, ...(resetAt != null ? { resetAt } : {}) };
+  const secondary = remaining != null && remaining !== '0';
+  const reset = res.headers['x-ratelimit-reset'];
+  let resetAt = !secondary && reset ? Number(reset) * 1000 : null;
+  if (retryAfter == null && !secondary && !Number.isFinite(resetAt)) {
+    resetAt = await probeGhReset(key, (a) => _run('gh', a, { env: cred.env }));
+  }
+  const { until } = noteLimited(key, { retryAfter, resetAt, ...(secondary ? { fallbackMs: 60_000 } : {}) });
+  return { ...failure, resetAt: until };
 }
 
 export const _testing = {
   defaultRun,
-  // A scripted runner sees today's behaviour: no shared PR-status store, no quota window, unless a test opts in (useDir).
+  // A scripted runner sees today's calls: no shared PR-status store and no limit window, unless a test names a dir (useDir).
   setRunner(fn) {
-    _runner = typeof fn === 'function' ? fn : defaultRun; _ghCache = null;
-    if (_runner !== defaultRun) { quotaTesting.suspend(); prStatusTesting.suspend(); }
+    _runner = typeof fn === 'function' ? fn : defaultRun; _ghCache = null; sshAliasCache.clear(); hostCache.clear();
+    if (_runner !== defaultRun) { limitsTesting.suspendUnlessDir(); prStatusTesting.suspendUnlessDir(); }
   },
-  setNow(fn) { _now = typeof fn === 'function' ? fn : () => Date.now(); },
   reset() {
-    _runner = defaultRun; _ghCache = null; _now = () => Date.now(); relationCache.clear(); shortstatCache.clear(); aheadCache.clear();
-    quotaTesting.reset(); prStatusTesting.reset();
+    _runner = defaultRun; _ghCache = null; sshAliasCache.clear(); hostCache.clear(); relationCache.clear(); shortstatCache.clear(); aheadCache.clear();
+    refTipsCache.clear(); refTipsInflight.clear();
+    limitsTesting.reset(); prStatusTesting.reset();
   },
+  /** for-each-ref tip listings run so far (refSnapshot), and a way to forget the cross-request ones. */
+  refReads: () => refReads,
+  clearRefTips() { refTipsCache.clear(); refTipsInflight.clear(); },
+  setRefRacyMs(ms) { const prev = refRacy.ms; refRacy.ms = ms; return prev; },
 };

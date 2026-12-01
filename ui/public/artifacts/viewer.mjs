@@ -1,13 +1,15 @@
 // ui/public/artifacts/viewer.mjs — the artifact popup (Chat P5): a modal over the page with the file's preview
-// (preview.mjs), its name and `<Step> · cycle N · size`, ←/→ through a list, Download, Full screen and Close. A file
+// (preview.mjs), its name and `<Step> · cycle N · size`, ←/→ through a list, Copy (a text preview), Download, Full
+// screen and Close. A file
 // with no preview — or one too large to preview — opens the full-window info view with its facts and Download. One
 // viewer per document: opening another replaces it. Esc, the backdrop and Close dismiss it and focus goes back to
 // what opened it. While it is open, Esc and ←/→ are its own: a WINDOW capture listener runs before the run pages'
 // document capture handlers (which send a detail screen back to its list on Escape) and stops the event there.
-import {
-  relOf, baseName, displayPath, formatBytes, previewKindFor, RAW_PREVIEW_KINDS, TEXT_PREVIEW_MAX_BYTES,
-} from './common.mjs';
-import { renderPreview, PINNABLE_PREVIEW_KINDS } from './preview.mjs';
+import { relOf, baseName, displayPath, formatBytes } from './common.mjs';
+import { loadPreview, headOf, errorText, NO_PREVIEW } from './stage.mjs';
+
+export { errorText } from './stage.mjs';
+import { copyButton, copyFromButton } from '../copy-button.mjs';
 
 const GLYPH = {
   prev: '<path d="M15 6l-6 6 6 6"/>',
@@ -21,11 +23,20 @@ const GLYPH = {
 const FOCUSABLE = 'button, a[href], select, input, textarea, iframe, embed, audio[controls], video[controls], [tabindex]:not([tabindex="-1"])';
 /** What close() may hand the focus to when the opener is gone. */
 const PAGE_STOPS = 'button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
-/** Text that holds a NUL in its first 8 KB is bytes, not text (git's own test): it gets the info view, not a page of junk. */
-const NUL = String.fromCharCode(0);
 /** Dialogs that can stack over the popup (the confirm, the Stop warning, a native <dialog>): they own the keys and the focus. */
 const STACKED = '#confirm-modal:not(.hidden), #stop-modal:not(.hidden), dialog[open]';
 const OPEN = new WeakMap();                     // document -> the viewer open in it
+
+/** A rendered markdown preview as HTML for the clipboard (null for any other preview, or markdown shown as text): the
+ *  sanitized page the popup shows, without its code blocks' copy buttons or the highlight classes. */
+function renderedHtml(stage) {
+  const md = stage.querySelector('.artifact-markdown');
+  if (!md) return null;
+  const copy = md.cloneNode(true);
+  for (const b of copy.querySelectorAll('.md-code-copy')) b.remove();
+  for (const n of copy.querySelectorAll('[class]')) n.removeAttribute('class');
+  return copy.innerHTML;
+}
 
 /** Close the popup open in `doc`, if any: an entry point that opens the chat beside the page (app.js openChat), where
  *  the route to Chat used to close it. */
@@ -47,52 +58,11 @@ export function routeKeyOf(win) {
 }
 let seq = 0;
 
-async function safeJson(res) {
-  try { return await res.json(); } catch { return {}; }
-}
-
-/** The words a failed load shows — worca's (the Strings table), never the server's or the runtime's own message:
- *  a 500 body carries `err.message`, which can hold an absolute path. */
-export function errorText(err) {
-  if (!err) return '';
-  if (err.status === 404) return 'File not found';
-  if (err.status === 413) return 'Too large to preview';
-  if (err.status === 415) return 'No preview for this file type';
-  return err.status ? `Could not load (HTTP ${err.status})` : 'Could not load';
-}
-
-/** HEAD a URL → {ok, status, size}: `size` is its Content-Length when the answer is a success that carries one, else
- *  null; status 0 = the request itself failed. */
-async function headOf(fetchFn, url) {
-  try {
-    const r = await fetchFn(url, { method: 'HEAD' });
-    const v = r && r.ok && r.headers && typeof r.headers.get === 'function' ? r.headers.get('content-length') : null;
-    const n = v == null || v === '' ? NaN : Number(v);
-    return { ok: Boolean(r && r.ok), status: (r && r.status) || 0, size: Number.isFinite(n) && n >= 0 ? n : null };
-  } catch {
-    return { ok: false, status: 0, size: null };
-  }
-}
-
 /** HEAD a URL before framing or saving it (no body on the happy path: a 25 MB pdf is not pulled twice).
  *  → null when the bytes are servable, else {status} (0 = the request itself failed). */
 export async function probeUrl(fetchFn, url) {
   const r = await headOf(fetchFn, url);
   return r.ok ? null : { status: r.status };
-}
-
-/** UTF-16 text with a byte-order mark, read as bytes from the download form → its text; null when the bytes carry no
- *  UTF-16 mark (they are not text) or cannot be read. */
-async function utf16Text(fetchFn, url) {
-  try {
-    const r = await fetchFn(url);
-    if (!r || !r.ok || typeof r.arrayBuffer !== 'function') return null;
-    const b = new Uint8Array(await r.arrayBuffer());
-    const enc = b[0] === 0xff && b[1] === 0xfe ? 'utf-16le' : b[0] === 0xfe && b[1] === 0xff ? 'utf-16be' : '';
-    return enc ? new TextDecoder(enc).decode(b.subarray(2)) : null;
-  } catch {
-    return null;
-  }
 }
 
 /** Save one file: probe the download URL (a 404 must never be saved AS the file), then click a detached same-origin
@@ -189,10 +159,15 @@ export function openArtifactViewer({ doc, win = doc.defaultView, fetch: fetchFn,
   dlBtn.type = 'button';
   dlBtn.setAttribute('aria-label', 'Download');
   dlBtn.append(svg(GLYPH.download), h('span', null, 'Download'));
+  // Copy: the file's text, shown only once a text preview has rendered (a raw preview, the info view and a failed load
+  // have no text to copy). The one copy button (copy-button.mjs) as a labelled action beside Download.
+  const copyBtn = copyButton(doc, { name: 'Copy', action: true, cls: 'apv-copy' });
+  copyBtn.classList.remove('btn-sm');         // Download's size, not a small button beside it
+  copyBtn.hidden = true;
   const fullBtn = iconBtn('apv-full', 'Full screen', GLYPH.full);
   fullBtn.setAttribute('aria-pressed', 'false');
   const closeBtn = iconBtn('apv-close', 'Close', GLYPH.close);
-  actions.append(prevBtn, pos, nextBtn, dlBtn, fullBtn, closeBtn);
+  actions.append(prevBtn, pos, nextBtn, copyBtn, dlBtn, fullBtn, closeBtn);
   head.append(titles, actions);
   const note = h('p', 'apv-note');
   note.setAttribute('role', 'alert');
@@ -217,6 +192,8 @@ export function openArtifactViewer({ doc, win = doc.defaultView, fetch: fetchFn,
   let token = 0;
   let closed = false;
   let undecorate = null;
+  let copyText = null;                        // the shown file's text, once its text preview rendered
+  let copyHtml = null;                        // a markdown preview's rendered page, copied beside the source
   const undo = () => { const u = undecorate; undecorate = null; if (typeof u === 'function') { try { u(); } catch { /* a decoration never blocks the viewer */ } } };
   const sizes = new Map();                    // rel -> bytes a HEAD found for a row that did not carry them
   const sizeOf = (a) => (a.bytes != null ? a.bytes : sizes.get(relOf(a)));
@@ -296,6 +273,9 @@ export function openArtifactViewer({ doc, win = doc.defaultView, fetch: fetchFn,
     const a = items[index];
     const my = ++token;
     undo();
+    copyText = null;
+    copyHtml = null;
+    copyBtn.hidden = true;
     header(a);
     root.classList.remove('is-info');
     const stage = h('div', 'apv-stage artifact-view');
@@ -303,57 +283,22 @@ export function openArtifactViewer({ doc, win = doc.defaultView, fetch: fetchFn,
     body.replaceChildren(stage);
     const live = () => my === token && !closed;
     const rel = relOf(a);
-    const shown = displayPath(rel);             // what an alt text, a frame title or a player's label may say
-    const kind = a.previewKind
-      ? (a.previewKind === 'none' || PINNABLE_PREVIEW_KINDS.has(a.previewKind) ? a.previewKind : 'none')
-      : previewKindFor(a.kind, rel);
     try {
-      if (kind === 'none') { info(stage, a, 'No preview for this file type'); return; }
-      if (RAW_PREVIEW_KINDS.has(kind)) {
-        const url = urls.raw(rel);
-        const probe = await headOf(fetchFn, url);
-        if (!live()) return;
-        // The HEAD that clears the bytes also sizes a live row (an image, a deck, a clip) for the header.
-        if (probe.size != null && sizeOf(a) == null) { sizes.set(rel, probe.size); metaLine(a); }
-        const err = probe.ok ? null : { status: probe.status };
-        if (err && (err.status === 413 || err.status === 415)) { info(stage, a, errorText(err)); return; }
-        if (err) { fail(stage, errorText(err)); return; }
-        await renderPreview({ kind: a.kind || null, relPath: shown, url, previewKind: a.previewKind || null }, stage, deps);
-        // A player the browser cannot feed (an HEVC .mp4, a damaged file) says so instead of sitting there dead.
-        const media = stage.querySelector('audio, video');
-        if (media) {
-          const dead = () => { if (live()) info(stage, a, 'No preview for this file type'); };
-          media.addEventListener('error', dead, { once: true });
-          if (media.error) dead();
-        }
-        return;
+      const out = await loadPreview({ artifact: a, stage, urls, fetch: fetchFn, deps, live,
+        size: sizeOf(a), onSize: (n) => { sizes.set(rel, n); metaLine(a); } });
+      if (out.state === 'stale' || !live()) return;
+      if (out.state === 'info') { info(stage, a, out.reason); return; }
+      if (out.state === 'error') { fail(stage, out.message); return; }
+      // A player the browser cannot feed (an HEVC .mp4, a damaged file) says so instead of sitting there dead.
+      if (out.media) {
+        const dead = () => { if (live()) info(stage, a, NO_PREVIEW); };
+        out.media.addEventListener('error', dead, { once: true });
+        if (out.media.error) dead();
       }
-      // A live row carries no size: the download form (any type, no ceiling) answers a HEAD with it, before the text
-      // route pulls the whole file.
-      if (sizeOf(a) == null) {
-        const n = (await headOf(fetchFn, urls.download(rel))).size;
-        if (!live()) return;
-        if (n != null) { sizes.set(rel, n); metaLine(a); }
-      }
-      if (Number(sizeOf(a)) > TEXT_PREVIEW_MAX_BYTES) { info(stage, a, 'Too large to preview'); return; }
-      const res = await fetchFn(urls.text(rel));
-      const data = await safeJson(res);
-      if (!live()) return;
-      if (res.status === 413 || res.status === 415) { info(stage, a, errorText({ status: res.status })); return; }
-      if (!res.ok) { fail(stage, errorText({ status: res.status })); return; }
-      const text = typeof data.text === 'string' ? data.text : '';
-      // No kind table names every byte format (.bmp, .xls, .pkl, a bare `core`): decoded bytes are not a preview —
-      // unless they are UTF-16 text (Windows PowerShell's `>` writes it), which the text route can only read as UTF-8:
-      // its byte-order mark decodes to two U+FFFD there, and the bytes themselves say which UTF-16 it is.
-      if (text.slice(0, 8192).includes(NUL)) {
-        const wide = text.charCodeAt(0) === 0xfffd && text.charCodeAt(1) === 0xfffd ? await utf16Text(fetchFn, urls.download(rel)) : null;
-        if (!live()) return;
-        if (wide == null) { info(stage, a, 'No preview for this file type'); return; }
-        await renderPreview({ kind: a.kind || null, relPath: shown, text: wide, previewKind: a.previewKind || null }, stage, deps);
-        return;
-      }
-      await renderPreview({ kind: a.kind || null, relPath: shown, text, previewKind: a.previewKind || null }, stage, deps);
-      if (live() && typeof decorate === 'function') {
+      // Copy: the shown file's text (UTF-16 decoded, too), and a rendered markdown page as HTML beside it.
+      const copy = typeof out.text === 'string' ? out.text : typeof out.copyText === 'string' ? out.copyText : null;
+      if (copy != null) { copyText = copy; copyHtml = typeof out.text === 'string' ? renderedHtml(stage) : null; copyBtn.hidden = false; }
+      if (typeof out.text === 'string' && typeof decorate === 'function') {
         try { undecorate = decorate({ artifact: a, stage, body, root }) || null; } catch { undecorate = null; }
       }
     } catch {
@@ -492,6 +437,7 @@ export function openArtifactViewer({ doc, win = doc.defaultView, fetch: fetchFn,
 
   prevBtn.addEventListener('click', () => { if (index > 0) show(index - 1); });
   nextBtn.addEventListener('click', () => { if (index < items.length - 1) show(index + 1); });
+  copyBtn.addEventListener('click', () => { void copyFromButton(copyBtn, copyText || '', { html: copyHtml }); });
   dlBtn.addEventListener('click', (e) => { if (!(e.detail > 1)) download(); });
   fullBtn.addEventListener('click', () => setFull(!root.classList.contains('is-full')));
   closeBtn.addEventListener('click', () => close());

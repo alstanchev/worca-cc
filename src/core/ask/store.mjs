@@ -8,7 +8,7 @@
 // user-supplied name. Text kinds stay `.txt`/utf8; binary kinds (#398) keep the
 // extension of their SNIFFED mime and raw bytes.
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, lstatSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { getDb, prepare, tx } from '../db.mjs';
 import { worcaHome } from '../projects.mjs';
@@ -17,8 +17,8 @@ import { claimForAgent } from '../agent-user.mjs';
 import { currentOwner } from '../billing.mjs';
 import { extensionForAttachment } from './attachment-kind.mjs';
 import { mergeContexts } from './contexts.mjs';
-import { isSurfaceMode, SURFACE_MODES } from './thread-modes.mjs';
-import { normaliseLabels } from '../../shared/run-labels.mjs';
+import { isSurfaceMode } from './thread-modes.mjs';
+import { supersedeSafeBlock } from '../../shared/ask-merge-safe.mjs';
 
 export const ASK_ID_RE = /^[a-z]+_[0-9a-f]{8}$/;
 const ROLES = new Set(['user', 'assistant', 'system']);
@@ -44,6 +44,15 @@ export function attachmentsDir(threadId) {
 export function askOutDir(threadId) {
   if (typeof threadId !== 'string' || !ASK_ID_RE.test(threadId)) throw new Error('askOutDir: refusing a thread id the store never minted');
   return join(askRoot(), threadId, 'out');
+}
+/** The chat's output folder as a Files tab root (the tool routes' spec 'out', issue 1064 D7): the folder (lstat: a link
+ *  in its place is not the folder), else ROOT_GONE (409 on the tool routes). */
+export function askOutRoot(threadId) {
+  const dir = askOutDir(threadId);
+  let isDir = false;
+  try { isDir = lstatSync(dir).isDirectory(); } catch { isDir = false; }
+  if (!isDir) return { error: 'This chat has saved no output files yet.', code: 'ROOT_GONE' };
+  return { roots: [{ kind: 'dir', dir, root: 'out', member: null, label: 'Chat output' }], root: 'out', label: 'Chat output' };
 }
 
 /** 1.4: a chat's folder (its attachments, worktrees, skill mounts, output) belongs to the agent user of the person
@@ -90,8 +99,6 @@ function rowToThread(r) {
     pinnedAt: r.pinned_at ?? null,
     // #948 s3 (v76): the chat's topic group; null = ungrouped.
     groupId: r.group_id ?? null,
-    // Stillhet chat labels (v89): run labels' rules, in the order added; NULL reads as none.
-    labels: parse(r.labels, null) || [],
     // Workflows view (v54): a composer chat's mode and the canvas its last message carried. Absent on Ask chats.
     ...(r.mode ? { mode: r.mode } : {}),
     ...(r.composer ? { composer: parse(r.composer, null) } : {}),
@@ -104,6 +111,7 @@ function rowToMessage(r) {
     blocks: parse(r.blocks, null), status: r.status ?? null, reason: r.reason ?? null,
     model: r.model ?? null, effort: r.effort ?? null, engine: r.engine ?? null, usage: parse(r.usage, null),
     costUsd: r.cost_usd ?? null, durationMs: r.duration_ms ?? null, createdAt: r.created_at,
+    supersededBy: r.superseded_by ?? null,
   };
 }
 function rowToAttachment(r) {
@@ -150,28 +158,28 @@ const searchText = (query) => (typeof query === 'string' ? query.trim() : '');
 /** The search reads only messages the person sees as text: a synthetic event row (a card action, a terminal exit) keeps
  *  the model-facing `[worca event] …` line as its `text` and shows a notice block instead. `blocks` is JSON.stringify'd, so
  *  the bare `"synthetic":true` can only be that flag (a string value escapes its quotes); COALESCE keeps rows with no
- *  blocks (a NULL here would drop every plain user message). */
-const SEARCHED_MESSAGE = `NOT (m.role = 'user' AND COALESCE(m.blocks, '') LIKE '%"synthetic":true%')`;
-
-/** The surface modes as an SQL list for listWhere's "not in": built from constants, never from a request. */
-const SURFACE_LIST = SURFACE_MODES.map((m) => `'${m}'`).join(', ');
+ *  blocks (a NULL here would drop every plain user message). A row a voice merge replaced (superseded_by) is hidden from
+ *  the person, so it is not searched either. */
+const SEARCHED_MESSAGE = `NOT (m.role = 'user' AND COALESCE(m.blocks, '') LIKE '%"synthetic":true%') AND m.superseded_by IS NULL`;
 
 /** WHERE for a thread list: the owner filter (shared deployments) AND the surface (D9): a surface mode (thread-modes.mjs)
- *  lists only its own threads, any other mode only plain chats. `mode: 'any'` (the History "Delete all" count, which
- *  deletes composer and design chats too) skips the surface filter. A `query` (the History search) also
+ *  lists only its own threads; null and 'plain' (the browser extension) list plain chats, chats with a design included.
+ *  `mode: 'any'` (the History "Delete all" count, which deletes composer chats too) skips the surface filter. A `query` (the History search) also
  *  keeps only chats whose title OR any message's text holds it — case-insensitive (SQLite's LIKE folds ASCII only).
  *  `alias` must name the threads table: the message subquery has an `id` of its own. */
-function listWhere(visibleTo, mode, alias, query, { show = null, ids = null } = {}) {
+function listWhere(visibleTo, mode, alias, query, { show = null, ids = null, designs = false } = {}) {
   const where = [];
   const args = [];
   if (visibleTo) { where.push(`(${alias}created_by IS NULL OR ${alias}created_by = ?)`); args.push(visibleTo); }
   if (mode !== 'any') {
     if (isSurfaceMode(mode)) { where.push(`${alias}mode = ?`); args.push(mode); }
-    else where.push(`(${alias}mode IS NULL OR ${alias}mode NOT IN (${SURFACE_LIST}))`);
+    else where.push(`${alias}mode IS NULL`);
   }
   // #948 s2: 'all' = not archived, 'archived' = archived only; null (every caller before s2) = both.
   if (show === 'all') where.push(`${alias}archived_at IS NULL`);
   else if (show === 'archived') where.push(`${alias}archived_at IS NOT NULL`);
+  // The Chats column beside Design: only chats with a design (designs.thread_id, which a chat's start_design sets too).
+  if (designs) where.push(`EXISTS (SELECT 1 FROM designs d WHERE d.thread_id = ${alias}id)`);
   if (Array.isArray(ids)) {
     if (!ids.length) where.push('0');
     else { where.push(`${alias}id IN (${ids.map(() => '?').join(', ')})`); args.push(...ids); }
@@ -198,6 +206,9 @@ function excerptAround(text, q) {
   return `${from > 0 ? '…' : ''}${flat.slice(from, to)}${to < flat.length ? '…' : ''}`;
 }
 
+/** The runs a list row names as started by its chat (the Chats column draws them under it), oldest first. */
+const STARTED_REFS_MAX = 50;
+
 /** A list row's link counts and what the chat did (the Chats column's kind icon), over `t`. A run card's launch links its
  *  run WITH the card id and a track_run without one; a later track of a run the chat started only patches the row, so
  *  its card id stays. A workflow card is a propose_workflow (`workflow`) or build_workflow (`workflow-build`) card in
@@ -205,10 +216,13 @@ function excerptAround(text, q) {
 const LIST_FACTS_SQL = `(SELECT count(*) FROM ask_run_links l WHERE l.thread_id = t.id) AS run_links,
            (SELECT count(*) FROM ask_run_links l WHERE l.thread_id = t.id AND l.card_id IS NOT NULL) AS started_runs,
            (SELECT count(*) FROM ask_run_links l WHERE l.thread_id = t.id AND l.card_id IS NULL) AS tracked_runs,
+           (SELECT json_group_array(json_array(s.run_id, s.pipeline_id)) FROM (SELECT l.run_id, l.pipeline_id FROM ask_run_links l
+              WHERE l.thread_id = t.id AND l.card_id IS NOT NULL ORDER BY l.created_at, l.run_id LIMIT ${STARTED_REFS_MAX}) s) AS started_refs,
            EXISTS (SELECT 1 FROM ask_messages m, json_each(CASE WHEN json_valid(m.blocks) THEN m.blocks END) b
                    WHERE m.thread_id = t.id AND m.blocks LIKE '%"type":"workflow%' AND json_extract(b.value, '$.kind') = 'card'
                      AND json_extract(b.value, '$.card.type') IN ('workflow', 'workflow-build')) AS workflow_card,
-           (SELECT count(*) FROM ask_worktrees w WHERE w.thread_id = t.id) AS worktrees`;
+           (SELECT count(*) FROM ask_worktrees w WHERE w.thread_id = t.id) AS worktrees,
+           (SELECT d.id FROM designs d WHERE d.thread_id = t.id LIMIT 1) AS design_id`;
 
 /** A list row: the thread without its composer canvas, its link counts and, for a message hit, the excerpt. */
 function toListRow(r, q) {
@@ -217,8 +231,11 @@ function toListRow(r, q) {
   const match = !q || r.title_hit ? {}
     : r.group_hit != null ? { match: { group: r.group_hit } }
     : r.hit_text != null ? { match: { snippet: excerptAround(r.hit_text, q) } } : {};
+  const refs = parse(r.started_refs, []);
   return { ...t, runLinks: r.run_links, startedRuns: r.started_runs, trackedRuns: r.tracked_runs, hasWorkflowCard: !!r.workflow_card,
-    worktrees: r.worktrees, ...match };
+    // Each run this chat's run cards launched: { runId, pipelineId } (pipelineId null until the run's first state).
+    startedRunRefs: Array.isArray(refs) ? refs.map(([runId, pipelineId]) => ({ runId, pipelineId: pipelineId ?? null })) : [],
+    worktrees: r.worktrees, ...(r.design_id ? { designId: r.design_id } : {}), ...match };
 }
 
 export function listThreads({ limit = 50, visibleTo = null, mode = null, query = '' } = {}) {
@@ -263,13 +280,13 @@ function decodeCursor(s, sort) {
  * the first page); the answer's `cursor` is null on the last page. `show`: 'all' | 'archived' | null; `ids` limits the
  * page to those threads (Show = Needs you). Throws `code: 'BAD_CURSOR'` for a cursor of another sort or garbage.
  */
-export function listThreadsPage({ limit = 50, visibleTo = null, mode = null, query = '', show = null, sort = 'activity', cursor = null, ids = null } = {}) {
+export function listThreadsPage({ limit = 50, visibleTo = null, mode = null, query = '', show = null, sort = 'activity', cursor = null, ids = null, designs = false } = {}) {
   getDb();
   const s = THREAD_SORT_SQL[sort] ? sort : 'activity';
   const { expr, desc } = THREAD_SORT_SQL[s];
   const n = Number.isInteger(limit) && limit > 0 ? limit : 50;
   const q = searchText(query);
-  const w = listWhere(visibleTo, mode, 't.', q, { show, ids });
+  const w = listWhere(visibleTo, mode, 't.', q, { show, ids, designs });
   const after = cursor ? decodeCursor(cursor, s) : null;
   const keyset = after
     ? `${w.sql ? ' AND' : ' WHERE'} ((t.pinned_at IS NULL) > ? OR ((t.pinned_at IS NULL) = ? AND (${expr} ${desc ? '<' : '>'} ? OR (${expr} = ? AND t.id > ?))))`
@@ -310,28 +327,6 @@ export function setPinned(id, on) {
     ? prepare('UPDATE ask_threads SET pinned_at = COALESCE(pinned_at, ?) WHERE id = ?').run(now(), id)
     : prepare('UPDATE ask_threads SET pinned_at = NULL WHERE id = ?').run(id);
   return info.changes ? getThread(id) : null;
-}
-
-/** Stillhet chat labels: replace a chat's set with run labels' rules (src/shared/run-labels.mjs). Throws
- *  { code: 'BAD_LABELS' } on any invalid entry; never bumps updated_at (pin's rule). → { labels, changed }, or null when
- *  the chat does not exist. */
-export function setThreadLabels(id, input) {
-  const n = normaliseLabels(input);
-  if (n.errors.length) throw Object.assign(new Error(n.errors[0]), { code: 'BAD_LABELS' });
-  const t = getThread(id);
-  if (!t) return null;
-  if (t.labels.length === n.labels.length && t.labels.every((l, i) => l === n.labels[i])) return { labels: t.labels, changed: false };
-  prepare('UPDATE ask_threads SET labels = ? WHERE id = ?').run(n.labels.length ? JSON.stringify(n.labels) : null, id);
-  return { labels: getThread(id).labels, changed: true };
-}
-
-/** The chat labels in use on chats that are not archived (and the viewer may see): [{ label, count }], most used, then
- *  A–Z — the chat head's picker list, as labelVocabulary is the runs'. */
-export function chatLabelVocabulary({ visibleTo = null } = {}) {
-  getDb();
-  const w = listWhere(visibleTo, null, 't.', '', { show: 'all' });
-  return prepare(`SELECT j.value AS label, COUNT(*) AS count FROM ask_threads t, json_each(t.labels) j${w.sql}${w.sql ? ' AND' : ' WHERE'} t.labels IS NOT NULL
-    GROUP BY j.value ORDER BY count DESC, j.value`).all(...w.args).map((r) => ({ label: r.label, count: r.count }));
 }
 
 // ── chat topic groups (#948 s3, v76) ─────────────────────────────────────────
@@ -496,9 +491,9 @@ export function firstUserText(threadId) {
 
 /** Total saved chats — the History popover shows this, not the capped page listThreads returns. With a `query`, the
  *  chats the search matches (same filter as listThreads). */
-export function countThreads({ visibleTo = null, mode = null, query = '', show = null, ids = null } = {}) {
+export function countThreads({ visibleTo = null, mode = null, query = '', show = null, ids = null, designs = false } = {}) {
   getDb();
-  const w = listWhere(visibleTo, mode, 't.', query, { show, ids });
+  const w = listWhere(visibleTo, mode, 't.', query, { show, ids, designs });
   const row = prepare(`SELECT count(*) AS n FROM ask_threads t${w.sql}`).get(...w.args);
   return row ? Number(row.n) : 0;
 }
@@ -556,8 +551,10 @@ export function setThreadTitle(id, title, { onlyIf } = {}) {
   return info.changes > 0;
 }
 
-/** Every turn — done, stopped or error — adds to the thread totals; a null cost adds 0 but counts the turn. */
-export function addThreadTotals(id, { costUsd = null, usage = null, agents = 0 } = {}) {
+/** Every turn — done, stopped or error — adds to the thread totals; a null cost adds 0 but counts the turn.
+ *  `sessionCost` {sessionId, usd}: the CLI's running total of the thread's session after the turn (#1479). It REPLACES the
+ *  stored one (a turn without one keeps it): the next turn books only what its session total adds to it (events.mjs). */
+export function addThreadTotals(id, { costUsd = null, usage = null, agents = 0, sessionCost = null } = {}) {
   return tx(() => {
     const row = prepare('SELECT totals FROM ask_threads WHERE id = ?').get(id);
     if (!row) return null;
@@ -566,6 +563,9 @@ export function addThreadTotals(id, { costUsd = null, usage = null, agents = 0 }
     for (const k of ['input', 'output', 'cacheRead', 'cacheCreation']) t[k] += Number(usage?.[k]) || 0;
     if (Number.isFinite(usage?.ctx)) t.ctx = usage.ctx;                   // context fill: the turn's last per-call figure REPLACES (never sums)
     if (Number.isInteger(usage?.ctxWindow) && usage.ctxWindow > 0) t.ctxWindow = usage.ctxWindow;   // the model's window: REPLACES; a turn without one keeps the last
+    if (typeof sessionCost?.sessionId === 'string' && sessionCost.sessionId && typeof sessionCost.usd === 'number' && Number.isFinite(sessionCost.usd)) {
+      t.sessionCost = { sessionId: sessionCost.sessionId, usd: sessionCost.usd };
+    }
     t.turns += 1;
     t.agents += Number.isInteger(agents) && agents > 0 ? agents : 0;
     prepare('UPDATE ask_threads SET totals = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(t), now(), id);
@@ -616,7 +616,7 @@ export function deleteThread(id) {
 }
 
 /** Boot sweep (spec §6.2.1): threads that never received a message and are older than the cutoff, except threads a chat conversation (v85) is bound to
- *  and design threads (their design points at them, used or not). */
+ *  and chats with a design (their design points at them, used or not). */
 export function sweepEmptyThreads({ olderThanMs = 24 * 60 * 60 * 1000, now: nowMs = Date.now() } = {}) {
   getDb();
   const cutoff = new Date(nowMs - olderThanMs).toISOString();
@@ -624,7 +624,7 @@ export function sweepEmptyThreads({ olderThanMs = 24 * 60 * 60 * 1000, now: nowM
     SELECT t.id FROM ask_threads t
     WHERE t.created_at < ? AND NOT EXISTS (SELECT 1 FROM ask_messages m WHERE m.thread_id = t.id)
       AND NOT EXISTS (SELECT 1 FROM chat_conversations c WHERE c.ask_thread_id = t.id)
-      AND (t.mode IS NULL OR t.mode <> 'design')
+      AND NOT EXISTS (SELECT 1 FROM designs d WHERE d.thread_id = t.id)
   `).all(cutoff).map((r) => r.id);
   let removed = 0;
   for (const id of ids) if (deleteThread(id)) removed += 1;   // a row deleteThread refuses is not counted as swept
@@ -670,14 +670,80 @@ export function switchThreadEngine(threadId, { engine, model, effort, text, bloc
     if (!row) throw new Error(`switchThreadEngine: unknown thread ${threadId}`);
     // The context meter starts over: the fresh session has no fill yet, and the old model's window is not the new
     // one (addThreadTotals keeps the last window when a turn reports none, and only Claude reports one). Cost, tokens
-    // and turns stay: the chat's total spans every engine.
+    // and turns stay: the chat's total spans every engine. The old session's running total goes with the session.
     const totals = { ...emptyTotals(), ...(parse(row.totals, {}) || {}) };
     delete totals.ctx;
     delete totals.ctxWindow;
+    delete totals.sessionCost;
     prepare('UPDATE ask_threads SET engine = ?, model = ?, effort = ?, session_id = NULL, totals = ?, updated_at = ? WHERE id = ?')
       .run(engine, model, effort, JSON.stringify(totals), t, threadId);
     const id = insertMessage(threadId, { role: 'system', text, blocks }, t);
     return { thread: getThread(threadId), message: getMessage(id) };
+  });
+}
+
+// ── a voice merge replaces the turn just sent (docs/speech.md) ─────────────────────────────────────────────
+/** A stale id never hides old history: only a user message this recent can be replaced. */
+export const SUPERSEDE_MAX_AGE_MS = 120_000;
+const SUPERSEDE_ERROR = 'the earlier message cannot be replaced';
+
+/** Why `userMessageId` cannot be superseded now (null = it can). Read-only; runs inside the caller's tx when there is one. */
+function supersedeCheck(threadId, userMessageId, nowMs) {
+  const refuse = (reason) => ({ code: 'supersede-refused', error: `${SUPERSEDE_ERROR}: ${reason}` });
+  const r = prepare('SELECT * FROM ask_messages WHERE id = ?').get(userMessageId);
+  if (!r || r.thread_id !== threadId) return refuse('it is not a message of this chat');
+  const m = rowToMessage(r);
+  if (m.role !== 'user') return refuse('it is not a user message');
+  if (Array.isArray(m.blocks) && m.blocks.some((b) => b && b.kind === 'notice' && b.synthetic === true)) return refuse('it is an event, not a message');
+  if (m.supersededBy) return refuse('it was already replaced');
+  // Hiding the fragment must not hide what it carried: the merged message holds the words only. A voice fragment has at
+  // most its page's where block and the Refiner switch's story-switch stamp (the merged row gets its own from its draft);
+  // an attachment, a chat-context block or a leading quote (Pinpoint) keeps the row.
+  if ((Array.isArray(m.blocks) && m.blocks.some((b) => !b || (b.kind !== 'where' && b.kind !== 'story-switch'))) || /^>( |$)/.test(m.text || '')) return refuse('it carried a file or a quote');
+  const at = Date.parse(m.createdAt);
+  if (!Number.isFinite(at) || nowMs - at > SUPERSEDE_MAX_AGE_MS) return refuse('it is too old');
+  const later = prepare('SELECT * FROM ask_messages WHERE thread_id = ? AND seq > ? AND superseded_by IS NULL ORDER BY seq')
+    .all(threadId, m.seq).map(rowToMessage);
+  for (const x of later) {
+    if (x.role === 'user') return refuse('it is not the newest message');
+    if (x.role !== 'assistant') return refuse('something happened in the chat after it');
+    if (x.status === 'streaming') return refuse('its reply is still running');
+    if ((x.blocks || []).some((b) => !supersedeSafeBlock(b))) return refuse('its reply changed something or is waiting on a card');
+  }
+  return null;
+}
+
+/**
+ * May a merged voice message replace `userMessageId` (the newest user message of the chat, with finished, read-only
+ * replies only)? null = yes; else `{ code: 'supersede-refused', error }`. Read-only.
+ */
+export function supersedeRefusal(threadId, userMessageId, { now: nowMs = Date.now() } = {}) {
+  getDb();
+  return supersedeCheck(threadId, userMessageId, nowMs);
+}
+
+/**
+ * Append the merged user message and hide the turn it replaces (the fragment and every row after it) in ONE tx.
+ * The safety check runs again inside the tx: a refusal throws (`.code = 'supersede-refused'`) and writes nothing.
+ * Rows are never deleted: they keep `superseded_by` = the new message's id. → { message, superseded: ids in seq order }.
+ * No `supersedesId`: a plain appendMessage, `superseded: []` (startAskTurn writes every user row through here).
+ * `now`: the instant the age is judged at; the route passes its pre-check's, so the two checks cannot disagree.
+ */
+export function appendSupersedingMessage(threadId, { role = 'user', text = '', blocks = null } = {}, supersedesId = null, { now: nowMs = Date.now() } = {}) {
+  if (!supersedesId) return { message: appendMessage(threadId, { role, text, blocks }), superseded: [] };
+  return tx(() => {
+    const why = supersedeCheck(threadId, supersedesId, nowMs);
+    if (why) { const err = new Error(why.error); err.code = why.code; throw err; }
+    const from = prepare('SELECT seq FROM ask_messages WHERE id = ?').get(supersedesId).seq;
+    const t = now();
+    const id = insertMessage(threadId, { role, text, blocks }, t);
+    const to = prepare('SELECT seq FROM ask_messages WHERE id = ?').get(id).seq;
+    const superseded = prepare('SELECT id FROM ask_messages WHERE thread_id = ? AND seq >= ? AND seq < ? AND superseded_by IS NULL ORDER BY seq')
+      .all(threadId, from, to).map((x) => x.id);
+    prepare('UPDATE ask_messages SET superseded_by = ? WHERE thread_id = ? AND seq >= ? AND seq < ? AND superseded_by IS NULL')
+      .run(id, threadId, from, to);
+    prepare('UPDATE ask_threads SET updated_at = ? WHERE id = ?').run(t, threadId);
+    return { message: getMessage(id), superseded };
   });
 }
 
@@ -758,7 +824,7 @@ export function findFixRunCards(runId) {
 const CARD_PATCH_KEYS = ['state', 'runId', 'error', 'workflowId', 'scheduledFor', 'scheduleId', 'sentence', 'after'];
 
 /** Patch ⊆ {state, runId, error, workflowId} on one card block. A WORKFLOW card (card.type === 'workflow') and a
- *  METRICS, POLICY, SCHEDULE or MODEL card (card.type 'metrics' | 'policy' | 'schedule' | 'model', whose `result` lands at Apply),
+ *  METRICS, POLICY, SCHEDULE, MODEL or MCP card (card.type 'metrics' | 'policy' | 'schedule' | 'model' | 'mcp', whose `result` lands at Apply),
  *  a COMMAND card (its helper-job `summary`, #911 slice 2), a QUESTION card (its `choice` / `answerText`), a PR fix-run `progress` card, whose outcome lands later,
  *  and a Design chat card (`design-round`: its build's outcome; `design-questions`: its answers; `design-sound`: its answers, its kept
  *  brief cleared, `keyNeeded`) also take a SHALLOW `card` sub-patch; a run
@@ -774,9 +840,9 @@ export function updateCardBlock(threadId, cardId, patch = {}) {
       if (!(b && b.kind === 'card' && b.id === cardId)) return b;
       const subPatchable = !!(b.card && (b.card.type === 'workflow' || b.card.type === 'metrics'
         || b.card.type === 'policy' || b.card.type === 'schedule' || b.card.type === 'model' || b.card.type === 'clone' || b.card.type === 'web'
-        || b.card.type === 'workspace' || b.card.type === 'actions' || b.card.type === 'away' || b.card.type === 'proxy'
+        || b.card.type === 'workspace' || b.card.type === 'actions' || b.card.type === 'mcp' || b.card.type === 'away' || b.card.type === 'proxy' || b.card.type === 'environment'
         || b.card.type === 'receipt' || b.card.type === 'run-stop' || b.card.type === 'pull-request' || b.card.type === 'ship'
-        || b.card.type === 'changes' || b.card.type === 'route'
+        || b.card.type === 'changes' || b.card.type === 'route' || b.card.type === 'req-change'
         || b.card.type === 'canvas-edit' || b.card.type === 'workflow-build' || b.card.type === 'agent-draft' || b.card.type === 'script-draft'
         || b.card.type === 'scope-switch' || b.card.type === 'project' || b.card.type === 'command' || b.card.type === 'script-approval'
         || (b.card.type === 'progress' && !!b.card.fix) || b.card.type === 'question'
@@ -1023,17 +1089,6 @@ export function runLinkTarget(runId) {
   if (!r) return null;
   const historyKey = r.target === 'workspace' && r.workspace_key ? `workspaces/${r.workspace_key}` : r.project_key || null;
   return historyKey ? { pipelineId: r.id, historyKey } : null;
-}
-
-/** Every run a viewer's chats started or follow (Stillhet's run → chat lookup): `started` when the link carries its card
- *  (only POST /api/run with askCardId writes one; track_run links without). Every thread mode, archived threads kept;
- *  the owner filter is the thread list's (listWhere). Oldest first, so the first started row for a run is its chat. */
-export function runLinksForViewer({ visibleTo = null } = {}) {
-  getDb();
-  const { sql, args } = listWhere(visibleTo, 'any', 't.', '');
-  return prepare(`SELECT l.thread_id, l.run_id, l.pipeline_id, l.card_id FROM ask_run_links l
-    JOIN ask_threads t ON t.id = l.thread_id${sql} ORDER BY l.created_at ASC, l.run_id`).all(...args)
-    .map((r) => ({ threadId: r.thread_id, runId: r.run_id, pipelineId: r.pipeline_id ?? null, started: r.card_id != null }));
 }
 
 export function listRunLinks(threadId) {

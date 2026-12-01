@@ -1,14 +1,16 @@
 // Model roles (plans/setup-assistant-design.md D1–D5): three kinds of work every model slot falls back to.
-// Pure: shared by src/core (resolution) and ui/public (the Roles card and the Engines rows' "From …" text).
+// Pure: shared by src/core (resolution) and ui/public (Models › Jobs: the role picks and the job rows' "From …" text).
 import { MODEL_ENGINE_NAMES } from './engine-switch.mjs';
+import { MODEL_JOBS, jobRole } from './model-jobs.mjs';
 
 export const MODEL_ROLES = Object.freeze(['deep', 'everyday', 'quick']);
-export const ROLE_LABELS = Object.freeze({ deep: 'Deep thinking', everyday: 'Everyday coding', quick: 'Quick jobs' });
+export const ROLE_LABELS = Object.freeze({ deep: 'Deep thinking', everyday: 'Everyday tasks', quick: 'Quick jobs' });
 export const ROLE_HINTS = Object.freeze({
   deep: 'Plans and reviews. Worth the strongest model.',
   everyday: 'Writes the code and answers in Chat.',
   quick: 'Short, frequent helper calls. Cheap and fast.',
 });
+export const ROLE_SUBS = Object.freeze({ deep: 'Plans and reviews', everyday: 'Code and Chat answers', quick: 'Short helper calls' });
 // The harnesses that keep roles: every engine with catalog models. Steps (and Chat) run on all of them, so each one's
 // roles are its step fallback; helper jobs still run on Claude or Codex only (src/core/model-env.mjs HELPER_ENGINES).
 export const ROLE_HARNESSES = MODEL_ENGINE_NAMES;
@@ -16,19 +18,26 @@ export const ROLE_HARNESSES = MODEL_ENGINE_NAMES;
 // to this machine's sources (src/core/model-roles.mjs mapUpstreamModel), checked on Claude's or Codex's effort scale.
 export const TEAM_ROLE_HARNESSES = Object.freeze(['claude', 'codex']);
 
+// "Let <tool> decide" (#1450): a role stored as exactly this object runs with no model flag, so the harness picks.
+// Distinct from an empty role, which resolves to Worca's own default on Claude Code and Codex (src/core/role-defaults.mjs).
+// A flag object, not a sentinel model id: readers that treat `.model` as a catalog id see "no model" here.
+export const CLI_DECIDES = Object.freeze({ cliDecides: true });
+export const isCliDecides = (pick) => !!pick && typeof pick === 'object' && pick.cliDecides === true;
+/** The picker / tile label of a cliDecides role: "Let Claude Code decide". */
+export function decidesLabel(engineLabel) { return `Let ${engineLabel} decide`; }
+/** What an empty role shows on a harness Worca cannot know the model of. */
+export function toolDecidesText(engineLabel) { return `${engineLabel} decides: Worca can't know which model runs`; }
+
 // D4 judgement steps by agent key; "Bug Root Cause" ships only in plugins, so it is matched by its display name.
 const DEEP_STEP_KEYS = new Set(['planner', 'planReviewer', 'refiner', 'reviewer', 'deckReviewer']);
 const DEEP_STEP_NAMES = new Set(['plan', 'plan review', 'refine plan', 'review implementation', 'bug root cause', 'deck review']);
 // D4 puts memoryDefrag under quick; its step is the defragment run's only agent.
 const QUICK_STEP_KEYS = new Set(['memoryDefragmenter']);
-// D4 by setting key. autoWorkflowModel (Claude's Auto classifier) is everyday; utilityModels.<engine>.* is quick, except
-// the workspace scan: its agent surveys every member and writes the cross-project synthesis, so it is everyday.
-export const SLOT_ROLES = Object.freeze({
-  'nightMode.deciderModel': 'deep', designLead: 'deep',
-  askModels: 'everyday', agentGenModel: 'everyday', requirementsInterview: 'everyday', autoWorkflowModel: 'everyday', designBuilder: 'everyday',
-  titleModel: 'quick', namingModel: 'quick', commandSummaryModel: 'quick', prDescriptionModel: 'quick',
-  memoryDefrag: 'quick', workspaceScan: 'everyday',
-});
+// D4 by setting key, derived from the one job table (model-jobs.mjs MODEL_JOBS, each row's Claude role).
+// autoWorkflowModel (Claude's Auto classifier) is everyday; utilityModels.<engine>.* is quick, except the workspace
+// scan: its agent surveys every member and writes the cross-project synthesis, so it is everyday.
+export const SLOT_ROLES = Object.freeze(Object.fromEntries(
+  MODEL_JOBS.filter((r) => r.settingsKey).map((r) => [r.settingsKey, jobRole('claude', r.id)])));
 
 /** The role a slot falls back to, or null for a slot without one.
  *  `slot`: 'steps.<agentKey>', 'utilityModels.<job>' or a settings key from SLOT_ROLES.
@@ -54,7 +63,7 @@ const CLAUDE_JOB_KEYS = Object.freeze({
 });
 // Jobs with one key whatever the engine (user-only, Claude-only slots).
 const ENGINE_FREE_JOB_KEYS = Object.freeze({
-  agentGen: 'agentGenModel', naming: 'namingModel', commandSummary: 'commandSummaryModel', requirementsInterview: 'requirementsInterview',
+  agentGen: 'agentGenModel', naming: 'namingModel', commandSummary: 'commandSummaryModel', guide: 'guideModel', requirementsInterview: 'requirementsInterview',
 });
 
 /** The settings slot a Models-page helper job reads on `engine` (engine-settings-view.mjs JOB_LABELS keys). */
@@ -73,7 +82,7 @@ export function roleOfSettingId(settingId, { name = '' } = {}) {
   const [, engine, rest] = m;
   if (rest.startsWith('roles.')) return null;
   if (rest.startsWith('steps.')) return roleOf(rest, { name });
-  // Design's agents (Engines card › Design): the lead thinks deep, the builders write everyday code.
+  // Design's agents (Models › Jobs › Design): the lead thinks deep, the builders write everyday code.
   if (rest === 'design.lead') return roleOf('designLead');
   if (rest === 'design.builder') return roleOf('designBuilder');
   const job = rest.startsWith('utility.') ? rest.slice('utility.'.length) : rest;

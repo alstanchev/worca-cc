@@ -1,4 +1,4 @@
-// src/core/ask/command-summary.mjs — Command summaries (#911 slice 2, flag commandSummaries): the Models › Helper jobs
+// src/core/ask/command-summary.mjs — Command summaries (#911 slice 2, flag commandSummaries): the Models › Jobs › Helper jobs
 // job that writes a chat command's one-line summary when the chat gave none. It sees the command alone, secrets
 // redacted (redactAskText, the card's own redaction), never the output. Repeats are cached by the redacted command.
 import { auxTextCall, isRefusalTitle } from '../title.mjs';
@@ -71,8 +71,9 @@ export function createCommandSummariser({ pickModel, run, onCost, now = Date.now
     inFlight += 1;
     const job = (async () => {
       const chosen = await pick();
-      if (!chosen || !chosen.model) return null;            // no ready Claude model: the row keeps the raw command
-      const out = await auxTextCall({ ...buildSummaryPrompt(key), model: chosen.model },
+      // Nothing that runs (a refusal, a stale id): the row keeps the raw command. "Let Claude Code decide": no model flag.
+      if (!chosen || (!chosen.model && chosen.source !== 'cli-decides')) return null;
+      const out = await auxTextCall({ ...buildSummaryPrompt(key), model: chosen.model || undefined },
         { run, onCost, signal, effortOverride: chosen.effort || undefined });
       return parseSummary(out);
     })().catch(() => null).finally(() => { inFlight -= 1; });

@@ -24,6 +24,8 @@ import { maybeMigrateFromFs } from './migrate-fs-to-db.mjs';
 import { vcsAtUpgrade } from './project-kind.mjs';
 import { backfillHumanHours } from './human-backfill.mjs';
 import { SEED_TEMPLATES, NODE_ID_MAP, FB_WIRE_MAP } from './graph/seed-templates.mjs';
+import { WORKFLOW_REVISIONS_DDL, WORKFLOW_TESTS_DDL, WORKFLOW_TEST_PROJECTS_DDL, WORKFLOW_TEST_CRITERIA_DDL, WORKFLOW_TEST_TABLES,
+  WORKFLOW_TEST_CRITERIA_COLUMNS } from './workflow-tests/schema.mjs';
 import { AGENT_TUNABLES } from '../shared/graph/validate.mjs';
 import { pickTemplateExtras } from '../shared/graph/template.mjs';
 import { GRAPH_PRESENTATION_WORKFLOW, presentationGraphFingerprint, PRESENTATION_SHIPPED_FINGERPRINTS }
@@ -64,7 +66,7 @@ const OPEN_BACKOFF_MS = 15;
 /** Latest schema version. Bump + append a new migration step when the DDL grows.
  *  Exported so migration tests assert "reached the module's current version"
  *  instead of hardcoding the number — a schema bump then touches no test file. */
-export const SCHEMA_VERSION = 98;
+export const SCHEMA_VERSION = 110;
 
 /** store_meta row holding the install's default guardrail set id (JSON string). */
 export const GUARDRAILS_DEFAULT_META_KEY = 'guardrails:default';
@@ -271,6 +273,8 @@ CREATE TABLE pipelines (
   updated_at      TEXT,
   total_cost_usd  REAL NOT NULL DEFAULT 0,
   total_active_ms INTEGER NOT NULL DEFAULT 0,
+  elapsed_ms      INTEGER NOT NULL DEFAULT 0,  -- the run clock, folded ms; 0 with a NULL elapsed_since = no figure (an old run)
+  elapsed_since   INTEGER,                     -- epoch ms the run clock has been running since; NULL = parked or no figure
   prompt          TEXT,
   branch          TEXT,  -- JSON: { source, feature, worktreeDir, reusedExisting, ... }
   workspace_meta  TEXT,  -- JSON: { workspaceId, workspaceName, projectKeys, projects[], checkpointRefs, branches, workspaceDescription }
@@ -840,21 +844,21 @@ ${STEP_QUESTIONS_DDL}
  * against the live schema so the gap can be healed regardless of the stamp.
  */
 const INCREMENTAL_COLUMNS = {
-  designs:                { models_json: 'TEXT', pictures: 'INTEGER NOT NULL DEFAULT 1', sound_json: 'TEXT' },   // v93: the design's own lead and builder picks ({lead?, builder?}); NULL = the Models page's; v94: the design's Pictures switch, 1 = on; v95: the design's sound choice
+  designs:                { models_json: 'TEXT', pictures: 'INTEGER NOT NULL DEFAULT 1', sound_json: 'TEXT', origin_thread_id: 'TEXT' },   // v93: the design's own lead and builder picks ({lead?, builder?}); NULL = the Models page's; v94: the design's Pictures switch, 1 = on; v95: the design's sound choice; v98: the chat that asked for the design (NULL = none, or made before v98)
   req_cost_ledger:        { brief_id: 'INTEGER', attachment_id: 'TEXT', helper_message_id: 'INTEGER',
                             engine: 'TEXT', step: 'TEXT', cost_kind: 'TEXT', input_tokens: 'INTEGER', output_tokens: 'INTEGER' },   // v74: a brief look's spend (feature_seq is 0 then); v77: a file's read or ask; v78: a helper call (A3 D13); v89: 9c (engine, step, billed|estimated|unknown, tokens)
   req_features:           { early_start_reason: 'TEXT', model_json: 'TEXT' },   // v85: the reason given for starting a feature before Ready, kept until a run starts; NULL = none; v89: the feature's { engine, model, effort } (9c D2); NULL = before 9c
   req_turns:              { engine: 'TEXT', notices_json: 'TEXT' },   // v89: the harness a step ran on, its D12 notices (9c)
   req_helper_messages:    { engine: 'TEXT', notices_json: 'TEXT' },   // v89: as req_turns
   req_briefs:             { engine: 'TEXT', made_cost_usd: 'REAL', made_cost_kind: 'TEXT' },   // v89: the harness that made the brief (9c D18); NULL = Claude; the cost of its last make and its kind (billed | estimated | unknown); NULL = not booked (before 9c, a mock make)
-  req_starts:             { files_json: "TEXT NOT NULL DEFAULT '[]'" },   // v77: the files a start sent (A8 D14)
+  req_starts:             { files_json: "TEXT NOT NULL DEFAULT '[]'",   // v77: the files a start sent (A8 D14)
+                            note: 'TEXT', note_overrides: 'INTEGER NOT NULL DEFAULT 0' },   // v96: the run's note (null when empty); 1 when started anyway after a contradiction warning
   run_groups:             { name_source: "TEXT NOT NULL DEFAULT 'user'" },   // v79: 'suggested' | 'user' (Smart naming), as ask_chat_groups
   req_export_links:       { origin: "TEXT NOT NULL DEFAULT 'export'" },   // v88: where the link came from, 'export' | 'import' (A6.1 D11, D13)
   req_attachments:        { fetch_json: 'TEXT', read_engine: 'TEXT' },   // v88: the tracker file a row comes from (A6.1 D10, D13); NULL for an upload; v89: the harness that read the file (9c)
   pipelines:              { resume_point: 'TEXT', owner_pid: 'INTEGER', owner_host: 'TEXT', heartbeat_at: 'TEXT',
                             source_type: "TEXT DEFAULT 'prompt'", source_ref: 'TEXT', guardrails_id: 'TEXT',
                             archived_at: 'TEXT', cost_cap_override: 'INTEGER NOT NULL DEFAULT 0',
-                            cost_cap_usd: 'REAL',   // v91: a cap raised for this run (Stillhet's Raise the cap); NULL = the settings cap
                             pr_url: 'TEXT', pr_number: 'INTEGER', pr_state: 'TEXT', pr_checked_at: 'TEXT',
                             outcome: 'TEXT',
                             scheduled_for: 'TEXT', schedule_id: 'TEXT',   // v31: scheduled-run provenance (NULL = started by hand)
@@ -865,7 +869,10 @@ const INCREMENTAL_COLUMNS = {
                             shape_stats: 'TEXT',  // JSON: the shaped run's measurements; NULL = not a shaped run
                             run_size: 'TEXT',     // small|medium|large from the run's changed lines/files; NULL = unknown
                             review_stats: 'TEXT', // #990 s6, no version of its own: JSON RunSummary of src/shared/review/quality.mjs; NULL = no role reviews
-                            run_setup: 'TEXT',  // v62 (#712): the run's normalized setup (src/shared/run-presets.mjs keys, full picks); NULL = before v62, a CLI start or a scan
+                            // The run clock, no version of their own; reconcileSchema adds them
+                            elapsed_ms: 'INTEGER NOT NULL DEFAULT 0',   // folded elapsed ms; 0 with a NULL elapsed_since = no figure (an old run)
+                            elapsed_since: 'INTEGER',                   // epoch ms the clock has been running since; NULL = parked or no figure
+                            run_setup: 'TEXT',  // v62 (#712): the run's normalized setup (src/shared/run-presets.mjs keys, full picks); NULL = before v62, a CLI start, a scan, or a No-project run started before Rerun
                             deleted_at: 'TEXT',   // v65: Delete (runs redesign §3.2) keeps an anonymised row for Statistics
                             pr_verdict: 'TEXT',   // v65: the PR chip's CI verdict (JSON), runs redesign §2.1a
                             release_version: 'TEXT',  // v66 (Shaper s4): the Ship it dialog's draft release tag; NULL = none
@@ -873,16 +880,26 @@ const INCREMENTAL_COLUMNS = {
                             release_at: 'TEXT',       // v66: when the draft release was claimed (set once; never cleared)
                             release_url: 'TEXT',      // v66: the draft release's URL
                             release_error: 'TEXT',    // v66: why creating it failed (not retried)
-                            pr_auto: 'TEXT' },        // v87: the run's PR-when-done decision and its outcome (JSON, src/core/pr-auto.mjs); NULL = before v87 or a CLI start
+                            pr_auto: 'TEXT',          // v87: the run's PR-when-done decision and its outcome (JSON, src/core/pr-auto.mjs); NULL = before v87 or a CLI start
+                            finished_at: 'TEXT',      // v100: when the run first reached done (set once, a rename never moves it); NULL = not done yet or before v100, readers use COALESCE(finished_at, updated_at)
+                            credit_key: 'TEXT',       // v100: the run's level-credit key, written once credit is booked; NULL = none
+                            rerun_of: 'TEXT',         // Rerun, no version of its own: the id of the run this one was copied from (set at insert, never changed); NULL = not a rerun
+                            extras_names: 'TEXT',     // Rerun: JSON array of the basenames of the files attached at the start (archive wipes the artifacts rows); NULL = before this column (an archived run's attachments are then unknown); '[]' = none attached
+                            is_test: 'INTEGER' },     // v103 (workflow tests D21/D22): 1 = a test try, hidden from lists, Statistics, metrics; NULL = a normal run
   pipeline_steps:         { session_id: 'TEXT', skills: 'TEXT', graphify_count: 'INTEGER',
                             execution_id: 'TEXT', exec_kind: 'TEXT', agent_key: 'TEXT', ended_at: 'TEXT',
                             exec_trigger: 'TEXT', exec_result: 'TEXT', exec_meta: 'TEXT',
                             human_hours: 'REAL', human_signals: 'TEXT' },   // v33: per-execution human-hours credit + its signals JSON
   sub_agents:             { ui_phase: 'TEXT', skills: 'TEXT', subagent_type: 'TEXT', graphify_count: 'INTEGER',
                             run_model: 'TEXT' },   // v25: the model the child actually ran on
-  workflows:              { domain: 'TEXT', origin: 'TEXT', graph: 'TEXT', archived_at: 'TEXT' },
+  workflows:              { domain: 'TEXT', origin: 'TEXT', graph: 'TEXT', archived_at: 'TEXT',
+                            live_version_no: 'INTEGER' },   // v102: the named version new runs use (NULL = the row itself)
+  wf_test_tries:          { start_commit: 'TEXT', disk_bytes: 'INTEGER',   // v104 (workflow tests 3a): a project try's start and checkout size
+                            setup: 'TEXT', changes: 'TEXT' },              // v104: its setup run (JSON) and its change list (JSON)
+  ...WORKFLOW_TEST_CRITERIA_COLUMNS,   // v105 (workflow tests Part 4): wf_test_examples.criteria, .judge
   config_workflow_nodes:  { ask_questions: 'INTEGER', subagent_model: 'TEXT',   // v25: sub-agent model policy
-                            roles: 'TEXT' },   // v84: JSON { roleKey: { model?, effort? } }, a role-review node's per-role picks; NULL = none
+                            roles: 'TEXT',     // v84: JSON { roleKey: { model?, effort?, engine? } }, a role-review node's per-role picks; NULL = none
+                            engine: 'TEXT' },  // v108 (per-step harness): the harness the node's pick pins; NULL = none (the run's)
   ask_run_links:          { comment_ids: 'TEXT' },        // v22: JSON array of dc_ ids pending at launch
   artifacts:              { step_key: 'TEXT', node_id: 'TEXT', cycle: 'INTEGER', created_at: 'TEXT' }, // per-step attribution
   ask_attachments:        { kind: "TEXT NOT NULL DEFAULT 'text'",  // v27: text | image | binary (#398)
@@ -891,7 +908,8 @@ const INCREMENTAL_COLUMNS = {
                             // v70: where a copy found under a run's or project's folder came from, for Show in folder's
                             // fallback once a run's worktree is gone; NULL = out folder, worktree or an older row
                             source_run_id: 'TEXT', source_project_key: 'TEXT', source_rel: 'TEXT' },
-  ask_messages:           { engine: 'TEXT' },        // v83 (#943): the engine a reply ran on; NULL = a user/system row or before v83
+  ask_messages:           { engine: 'TEXT', superseded_by: 'TEXT' },        // v83 (#943): the engine a reply ran on; NULL = a user/system row or before v83
+                                                // v101: the user message id that replaced this row (a voice merge); NULL = shown
   chat_conversations:     { header_new_off: 'INTEGER NOT NULL DEFAULT 0' },   // v86: 1 = a scope pick retired the header's New conversation for good
   project_config:         { human_in_loop: 'INTEGER NOT NULL DEFAULT 1' },   // v28: the Auto entry's human-in-the-loop switch
   diff_comments:          { parent_id: 'TEXT REFERENCES diff_comments(id) ON DELETE CASCADE',  // v29: reply threads; NULL = thread root
@@ -905,8 +923,7 @@ const INCREMENTAL_COLUMNS = {
                             composer: 'TEXT',        // v54: JSON {sessionId, docToken, graph, selection, dirty, drafts} — the canvas the last message carried
                             archived_at: 'TEXT',     // v75 (#948 s2): when the chat was archived; NULL = not archived
                             pinned_at: 'TEXT',       // v75 (#948 s2): when the chat was pinned; NULL = not pinned
-                            group_id: 'TEXT',        // v76 (#948 s3): the chat's topic group (ask_chat_groups.id); NULL = ungrouped
-                            labels: 'TEXT' },        // v90 (Stillhet chat): JSON [label] (run labels' rules), in the order added; NULL = none
+                            group_id: 'TEXT' },      // v76 (#948 s3): the chat's topic group (ask_chat_groups.id); NULL = ungrouped
   shape_features:         { ship_mode: 'TEXT',        // v58 (D24): 'stacked' | 'one'; NULL = not shipped
                             ship_pr_url: 'TEXT',      // v58: the one PR (mode 'one'); NULL otherwise
                             shipped_at: 'TEXT',       // v58: when Ship as ran
@@ -919,10 +936,15 @@ const INCREMENTAL_COLUMNS = {
                             pr_open: 'TEXT',          // v87: the feature's PR-when-done choice, saved at outline approval; NULL = before v87 (reads as none)
                             pr_slices: 'TEXT',        // v87: 'each' | 'one'
                             pr_source: 'TEXT',        // v87: JSON { open, slices } — where the values came from
-                            pr_outcome: 'TEXT' },     // v87: JSON outcome of the automatic one-PR attempt; NULL = none yet
+                            pr_outcome: 'TEXT',       // v87: JSON outcome of the automatic one-PR attempt; NULL = none yet
+                            care: "TEXT NOT NULL DEFAULT 'balanced'",           // v106 (Shaper small runs A2): the feature's Care position, 'lean' | 'balanced' | 'thorough'
+                            care_chosen_by: "TEXT NOT NULL DEFAULT 'default'",  // v106 (Shaper small runs A2): who chose it, 'default' | 'person' (the person is created_by)
+                            care_worca_pick: 'TEXT',  // v106 (Shaper small runs A2): the position Worca suggested; NULL = no pick
+                            requirement_kinds: 'TEXT' },   // v106 (Shaper small runs A2): JSON { 'R-po-1': {kind:'owned'} | {kind:'confirmed', role} }; NULL = every requirement owned by its run
   shape_feature_slices:   { draft_pr_url: 'TEXT',      // v58 (D24): the PR openSliceDraft opened as a draft
                             kind: 'TEXT' },            // v67 (Shaper s5): 'extra' | 'follow-up' (appendFeatureRun); NULL = from the outline
-  pipeline_events:        { actor: 'TEXT' },         // v38: who did it (identity.mjs actor); NULL = the run itself / before attribution
+  pipeline_events:        { actor: 'TEXT',              // v38: who did it (identity.mjs actor); NULL = the run itself / before attribution
+                            meta: 'TEXT' },             // v109 (Shaper D7): the log record {v, kind, by, source, run, qid?, facts?}; NULL = before the record / an unmarked run
   workspaces:             { metrics_project: 'TEXT',    // v30: team-metrics home (member absolute path); NULL = no home
                             policy_project: 'TEXT',     // v32: team-policy home (member absolute path); NULL = no home
                             map_json: 'TEXT',           // v40: the last scan's { map, synthesis } (workspace map); NULL = none yet
@@ -930,8 +952,7 @@ const INCREMENTAL_COLUMNS = {
                             description_origin: 'TEXT',     // v40: 'generated' | 'edited'; NULL = before v40
                             actions_json: 'TEXT',           // v47: stack actions { stacks:[…] } (issue #529); NULL = none
                             scan_models_json: 'TEXT',       // v57: the scan pick captured at creation { scanModel, scanEffort, agentModel, agentEffort }; NULL = none
-                            settings_json: 'TEXT',          // v87: the workspace's own settings { "pr.open"?: … } (src/core/workspace-settings.mjs); NULL = none
-                            defaults: 'TEXT' },             // Stillhet slice 9 D19: New run prefills { tags, labels } (workspaces.mjs readWorkspaceDefaults); NULL = none
+                            settings_json: 'TEXT' },        // v87: the workspace's own settings { "pr.open"?: … } (src/core/workspace-settings.mjs); NULL = none
   schedules:              { ask_thread_id: 'TEXT', ask_card_id: 'TEXT',   // v31: the Ask Worca card a series came from
                             created_by: 'TEXT', updated_by: 'TEXT',   // v39: who made / last changed it (identity.mjs actor)
                             preset_id: 'TEXT' },   // v63: the run preset the series follows (read at fire time); NULL = none
@@ -941,7 +962,9 @@ const INCREMENTAL_COLUMNS = {
                             resume_pipeline_id: 'TEXT',   // v44: a one-off "resume this paused run" ticket (NULL = starts a new run)
                             preset_id: 'TEXT' },   // v63: the run preset this run follows (read at fire time); NULL = none
   projects:               { vcs: 'TEXT' },   // v69: 'git' | 'none' (CONTRACT §1); NULL reads as 'git'
-  pipeline_commands:      { result: 'TEXT' },        // v98: JSON outcome a payload-bearing command reports back (switch-models), written by the owner AFTER the claim; NULL = none / not yet
+  wf_test_example_projects: { project_name: 'TEXT' },   // v104 (3a): the pinned project's name, for a project no longer registered
+  tool_tabs:              { target: 'TEXT' },   // #1064 chat links: a Files tab's target — heals a tool_tabs table an earlier numbering (v84, v87) made without it
+  pipeline_commands:      { result: 'TEXT' },        // v110: JSON outcome a payload-bearing command reports back (switch-models), written by the owner AFTER the claim; NULL = none / not yet
 };
 
 /** v23: per-loop-wire cycle budgets, the graph-engine twin of
@@ -1006,7 +1029,7 @@ CREATE INDEX IF NOT EXISTS idx_night_decisions_pipeline ON night_decisions(pipel
  * pattern to reuse, not a table to merge. No FK to pipelines: pipeline rows are never
  * deleted (archived at most), so orphaned commands are reaped (pipeline-commands.mjs),
  * not cascaded.
- * v98 adds result TEXT through INCREMENTAL_COLUMNS (the owner's JSON answer, written after the claim).
+ * v110 adds result TEXT through INCREMENTAL_COLUMNS (the owner's JSON answer, written after the claim).
  */
 const PIPELINE_COMMANDS_DDL = `
 CREATE TABLE IF NOT EXISTS pipeline_commands (
@@ -1096,6 +1119,25 @@ CREATE TABLE IF NOT EXISTS pr_watch_runs (
   created_at TEXT NOT NULL,
   FOREIGN KEY (pr_url) REFERENCES pr_watches(pr_url) ON DELETE CASCADE,
   FOREIGN KEY (pipeline_id) REFERENCES pipelines(id) ON DELETE SET NULL
+);
+`;
+
+// v97 (#1064 slice 3; first written as v84, then v87, then v96): the tool panel's chat and project tabs, mirrored by the page (PUT /api/tools/tabs) so the chat's
+// tab tools work with no page open; the assistant's open_tab adds rows here first (delivered = 0). The worca server is
+// the only writer (src/core/tool-tabs-mirror.mjs).
+const TOOL_TABS_DDL = `
+CREATE TABLE IF NOT EXISTS tool_tabs (
+  owner     TEXT NOT NULL DEFAULT '',     -- the signed-in person on a shared deployment, '' otherwise
+  scope     TEXT NOT NULL,                -- chat:<threadId> | project:<projectKey>
+  id        TEXT NOT NULL,                -- tab_… (ui/public/tool-tabs.mjs)
+  kind      TEXT NOT NULL,                -- browser | terminal | files | changes | …
+  url       TEXT,                         -- a Browser tab's address
+  target    TEXT,                         -- a Files tab's file or folder: JSON { path, dir?, line?, endLine?, root?, member? }
+  opened_by TEXT NOT NULL DEFAULT 'user', -- user | assistant
+  delivered INTEGER NOT NULL DEFAULT 1,   -- 0: the assistant opened it and no page has taken it in yet
+  at        INTEGER NOT NULL,
+  pos       INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (owner, scope, id)
 );
 `;
 
@@ -1480,42 +1522,6 @@ CREATE TABLE IF NOT EXISTS req_briefs (
 );
 `;
 
-// v96 (prompt check s2, docs/prompt-check.md): a person's correction of the prompt check's kind, ids and kinds only —
-// never prompt text. No FK: a row stays after its thread or run is deleted, so deleting one never fails here.
-// Reconcile-safe: IF NOT EXISTS + INCREMENTAL_TABLES.
-const PROMPT_KIND_CORRECTIONS_DDL = `
-CREATE TABLE IF NOT EXISTS prompt_kind_corrections (
-  id            INTEGER PRIMARY KEY,
-  surface       TEXT NOT NULL,
-  thread_id     TEXT,
-  card_id       TEXT,
-  run_id        TEXT,
-  proposed_kind TEXT NOT NULL,
-  chosen_kind   TEXT NOT NULL,
-  at            TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_prompt_kind_corrections_thread ON prompt_kind_corrections (thread_id);
-CREATE INDEX IF NOT EXISTS idx_prompt_kind_corrections_run ON prompt_kind_corrections (run_id);
-`;
-
-// v97 (flag proposedPerspectives, docs/prompt-check.md "Perspectives"): one row per started run that had a proposal:
-// the proposed perspective ids and what the person dropped and added (JSON id lists). Ids, kind, surface, run id and
-// time only — never prompt text. No FK, like v96. Reconcile-safe: IF NOT EXISTS + INCREMENTAL_TABLES.
-const PERSPECTIVE_CHOICES_DDL = `
-CREATE TABLE IF NOT EXISTS perspective_choices (
-  id        INTEGER PRIMARY KEY,
-  run_id    TEXT NOT NULL,
-  surface   TEXT NOT NULL,
-  kind      TEXT,
-  proposed  TEXT NOT NULL,
-  chosen    TEXT NOT NULL,
-  dropped   TEXT NOT NULL,
-  added     TEXT NOT NULL,
-  at        TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_perspective_choices_run ON perspective_choices (run_id);
-`;
-
 // v76 (#948 s3): the Chats column's topic groups. A chat names its group in ask_threads.group_id (one at most); a
 // group is never empty (the store deletes it with its last chat). name_source: 'suggested' | 'user'.
 const ASK_CHAT_GROUPS_DDL = `
@@ -1620,7 +1626,7 @@ CREATE TABLE IF NOT EXISTS designs (
   project_key TEXT, thread_id TEXT, engine TEXT, status TEXT NOT NULL DEFAULT 'empty',
   current_build TEXT, version INTEGER NOT NULL DEFAULT 0,
   created_by TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, models_json TEXT,
-  pictures INTEGER NOT NULL DEFAULT 1, sound_json TEXT);
+  pictures INTEGER NOT NULL DEFAULT 1, sound_json TEXT, origin_thread_id TEXT);
 CREATE INDEX IF NOT EXISTS designs_updated ON designs(updated_at);
 CREATE TABLE IF NOT EXISTS design_builds (
   id TEXT PRIMARY KEY, design_id TEXT NOT NULL, round INTEGER NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL,
@@ -1640,6 +1646,19 @@ CREATE TABLE IF NOT EXISTS design_cost_ledger (
 CREATE INDEX IF NOT EXISTS design_cost_ledger_ts ON design_cost_ledger(ts);
 `;
 
+// v107 (Shaper small runs A4): one row per finished feature, its Care position and its figures (JSON). Rewritten each
+// time the feature finishes again; no foreign key (like run_group_members). Only src/core/shape/measure.mjs writes it.
+const SHAPE_FIGURES_DDL = `
+CREATE TABLE IF NOT EXISTS shape_feature_figures (
+  feature_id  TEXT PRIMARY KEY,
+  care        TEXT NOT NULL,
+  figures     TEXT NOT NULL,
+  recorded_at TEXT NOT NULL,
+  updated_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_shape_feature_figures_care ON shape_feature_figures(care);
+`;
+
 // v94 Design pictures (D10): one row per picture ask, written once when the ask ends (`made` or `failed`; "making" is a
 // frame only). A remake under the same name adds a row. Reconcile-safe: IF NOT EXISTS + INCREMENTAL_TABLES; no foreign
 // keys. designs.pictures (the design's Pictures switch) comes from INCREMENTAL_COLUMNS.
@@ -1651,16 +1670,7 @@ CREATE TABLE IF NOT EXISTS design_pictures (
 CREATE INDEX IF NOT EXISTS design_pictures_design ON design_pictures(design_id, round, id);
 `;
 
-// Project moves (Stillhet slice 9 D9): Locate folder re-keys a project (its key is derived from its path); each move
-// writes old_key → new_key here, in the same transaction, so a pre-move run (pipelines keep their old key) still
-// resolves to the project (projects.mjs currentKey). Reconcile-safe: IF NOT EXISTS + INCREMENTAL_TABLES, so no ladder step.
-const PROJECT_MOVES_DDL = `
-CREATE TABLE IF NOT EXISTS project_moves (
-  old_key TEXT PRIMARY KEY, new_key TEXT NOT NULL, moved_at TEXT NOT NULL);
-`;
-
 const INCREMENTAL_TABLES = {
-  project_moves: PROJECT_MOVES_DDL,
   config_workflow_wires: CONFIG_WORKFLOW_WIRES_DDL,
   step_questions:    STEP_QUESTIONS_DDL,
   guardrail_sets:    GUARDRAIL_SETS_DDL,
@@ -1699,6 +1709,7 @@ const INCREMENTAL_TABLES = {
   run_groups:        RUN_GROUPS_DDL,
   run_group_members: RUN_GROUPS_DDL,
   ask_chat_groups:   ASK_CHAT_GROUPS_DDL,      // v76 (#948 s3)
+  ...WORKFLOW_TEST_TABLES,   // v102–v105 (workflow tests, src/core/workflow-tests/schema.mjs)
   night_decisions:   NIGHT_DECISIONS_DDL,
   chat_conversations: CHAT_CONVERSATIONS_DDL,
   chat_controls: CHAT_CONVERSATIONS_DDL,
@@ -1723,8 +1734,8 @@ const INCREMENTAL_TABLES = {
   design_agents:      DESIGN_DDL,  // v92
   design_cost_ledger: DESIGN_DDL,  // v92
   design_pictures:    DESIGN_PICTURES_DDL,  // v94
-  prompt_kind_corrections: PROMPT_KIND_CORRECTIONS_DDL,  // v96 (prompt check s2)
-  perspective_choices: PERSPECTIVE_CHOICES_DDL,  // v97 (proposedPerspectives)
+  tool_tabs: TOOL_TABS_DDL,  // v97 (#1064)
+  shape_feature_figures: SHAPE_FIGURES_DDL,  // v107 (Shaper small runs A4)
 };
 
 /**
@@ -2916,8 +2927,7 @@ export function migrate(db) {
     // cost_kind, input_tokens, output_tokens}, req_turns/req_helper_messages.{engine, notices_json}, req_attachments.read_engine
     // (all nullable, INCREMENTAL_COLUMNS, so the whole step is the reconcile).
     if (current < 89) repairSchemaGaps(db, schemaGaps(db));
-    // v90: ask_threads.labels (Stillhet chat labels) — INCREMENTAL_COLUMNS, added by the hoisted repairSchemaGaps
-    // v91: pipelines.cost_cap_usd (Raise the cap) — INCREMENTAL_COLUMNS, added by the hoisted repairSchemaGaps
+    // v90, v91: reserved. Stillhet's ask_threads.labels and pipelines.cost_cap_usd were reverted from dev on 2026-11-14 (branch backup/dev-before-revert); the numbers stay taken, so a DB stamped up to 95 stays valid.
     // v92 Design: library, builds, agents, spend (first written as v87, then v89; PR-when-done #1156 took 87, Requirements A6.1 took 88,
     // Requirements 9c took 89 and Stillhet's chat labels and run cost cap took 90 and 91). IF NOT EXISTS, so a DB an earlier Design
     // numbering stamped 87 to 92 keeps its Design tables and gains dev's columns above.
@@ -2928,10 +2938,93 @@ export function migrate(db) {
     if (current < 94) db.exec(DESIGN_PICTURES_DDL);
     // v95 Design sound: designs.sound_json (the design's sound choice, D2) — INCREMENTAL_COLUMNS, added by the hoisted
     // repairSchemaGaps (a v92+ DB) or by the v92 DDL above (an older DB). First written as v92.
-    if (current < 96) db.exec(PROMPT_KIND_CORRECTIONS_DDL);   // v96 prompt check kind corrections (ids only)
-    if (current < 97) db.exec(PERSPECTIVE_CHOICES_DDL);   // v97 proposed perspectives: drops and adds (ids only)
-    // v98: pipeline_commands.result (switch-models answers; first written as v77, dev took 77 to 97) — INCREMENTAL_COLUMNS,
-    // added by the hoisted repairSchemaGaps
+    // v96 Requirements run note: req_starts.note + req_starts.note_overrides — INCREMENTAL_COLUMNS, added by the hoisted
+    // repairSchemaGaps (a v95 DB); the base DDL does not carry them.
+    if (current < 97) db.exec(TOOL_TABS_DDL);   // v97 the tool panel's tab mirror (#1064 slice 3; first written as v84, then v87, then v96)
+    // v98: designs.origin_thread_id (the plain chat that asked for the design; the design's own chat stays thread_id) —
+    // INCREMENTAL_COLUMNS, added by the hoisted repairSchemaGaps (a v92+ DB) or by the v92 DDL above (an older DB).
+    // v99: chats with a design are plain chats — a design chat from before (mode 'design') keeps its design (designs.thread_id).
+    // A DB stamped v98 by an earlier build of #1064 already ran the reset; running it again changes nothing.
+    // Gated `current < 100`, not `< 99`: a DB feat/workflow-tests-part4 stamped 99 (its Part 4 rung, now v105) never ran
+    // the reset; on a DB dev stamped 99 it runs again and changes nothing (nothing writes mode 'design' since v99).
+    if (current < 100) db.exec("UPDATE ask_threads SET mode = NULL WHERE mode = 'design'");
+    // v100 Levels: pipelines.finished_at and pipelines.credit_key — INCREMENTAL_COLUMNS, added by the hoisted repairSchemaGaps
+    // (comment-only rung, applySchemaV30's shape). First written as v96, then v97.
+    // v101: ask_messages.superseded_by (a voice merge hides the turn it replaces) — INCREMENTAL_COLUMNS, added by the hoisted
+    // repairSchemaGaps. First written as v89, then v96, v97 and v100 (Requirements 9c took 89; Stillhet and Design took 90–95;
+    // the Requirements run note took 96; the tool panel and design chats took 97–99; Levels took 100).
+    // A DB that feat/workflow-tests-part4 stamped 101 to 104 (the old numbers of v102–v105) has dev's v96–v100 and the
+    // workflow-tests rungs up to its stamp, but not dev's v101: the hoisted repairSchemaGaps (current < SCHEMA_VERSION) adds
+    // ask_messages.superseded_by. Every workflow-tests rung moved up by one, so such a DB runs each workflow-tests rung above
+    // its stamp (the one it last ran again: IF NOT EXISTS, and the repair is idempotent) and skips none that it lacks.
+    // v102 workflow history + versions (this rung was v78, then v79, then v83, then v84, then v85, then v87, then v89, then v90,
+    // then v96, then v101, on feat/workflow-tests before dev took 78, 79, 83, 84, 85, 86, 87, 88, 89, 90–95, 96–100 and
+    // 101). A DB that branch stamped 96 to 99 (older numbers of v102–v105) has the workflow-tests tables but none of dev's
+    // v96–v101 and skips the dev rungs at or below its stamp: the hoisted repairSchemaGaps (current < SCHEMA_VERSION) adds
+    // req_starts.note / note_overrides, designs.origin_thread_id, pipelines.finished_at / credit_key and
+    // ask_messages.superseded_by from INCREMENTAL_COLUMNS and creates
+    // tool_tabs from INCREMENTAL_TABLES (dev's v97 rung is IF NOT EXISTS), and dev's v99 reset above runs for any DB below 100.
+    // No DB that branch stamped 90 to 92 has dev's Design tables, and one it stamped 92 also skips dev's v92 Design rung
+    // (`current < 92` is false): the hoisted
+    // repairSchemaGaps (current < SCHEMA_VERSION) creates designs (with models_json, pictures and sound_json, so dev's v93
+    // and v95 too), design_builds, design_agents, design_cost_ledger and design_pictures from INCREMENTAL_TABLES, whatever
+    // the stamp; dev's v92 / v94 rungs are IF NOT EXISTS. Dev's v90 and v91 are reserved numbers with no step. A DB that
+    // branch stamped 89 to 91 before it took dev's 9c (its earlier numbering) lacks dev's v89 9c columns (one it stamped 89
+    // also skips dev's v89 rung): the hoisted repairSchemaGaps adds them. A DB that branch stamped 87 has
+    // workflow_revisions but skips dev's v87, which has no step of its own, and runs dev's v88 repair above, which adds
+    // pipelines.pr_auto, workspaces.settings_json and shape_features.pr_* with the A6.1 columns. A DB it stamped 85 also skips
+    // dev's v85 chat rung and dev's v86: the hoisted repairSchemaGaps (current < SCHEMA_VERSION) creates chat_conversations /
+    // chat_controls / chat_deliveries / chat_inbound_seen from INCREMENTAL_TABLES (with header_new_off) and adds
+    // req_features.early_start_reason. A DB it stamped 84 also lacks config_workflow_nodes.roles (and pipelines.review_stats);
+    // one it stamped 83 also lacks ask_messages.engine, and one it stamped 79 also lacks run_groups.name_source: the same
+    // repair adds them, and the v80–v82 rungs above run. A DB it stamped 78 also gets req_helper_messages and
+    // ledger.helper_message_id from INCREMENTAL_TABLES / INCREMENTAL_COLUMNS.
+    if (current < 102) db.exec(WORKFLOW_REVISIONS_DDL);   // v102 workflow history + versions; workflows.live_version_no comes from INCREMENTAL_COLUMNS
+    // v103 workflow tests (this rung was v78, then v80, then v85, then v86, then v88, then v90, then v91, then v97, then
+    // v102, on feat/workflow-tests-part2 before dev took 77/78, 80–83, 84, 85, 86, 87, 88, 89, 90–95, 96–100 and 101 and
+    // Part 1's revisions moved to 79, then 83, then 84, then 85, then 87, then 89, then 90, then 96, then 101, then 102). A
+    // DB that branch stamped 97 or 102 has the wf_test_* tables but none of dev's v96–v101, or only lacks dev's v101: the
+    // hoisted repairSchemaGaps heals it, as for v102. A DB it stamped 91
+    // has the wf_test_* tables but none of dev's Design tables: the hoisted repairSchemaGaps creates them, as for v102. A DB
+    // that branch stamped 88 skips dev's v87 and v88 rungs: the hoisted repairSchemaGaps (current < SCHEMA_VERSION)
+    // adds the PR-when-done and A6.1 columns (their tables exist on it). A DB it stamped 86 runs dev's v88 repair and also
+    // skips dev's v85 and v86 rungs: the hoisted repair creates the chat tables and adds req_features.early_start_reason. A DB
+    // it stamped 85 also lacks config_workflow_nodes.roles: the same repair adds it. A DB it stamped 80 has
+    // workflow_revisions and the wf_test_* tables but skips dev's v80 rung above: the hoisted repairSchemaGaps creates
+    // req_export_setups / req_export_links from INCREMENTAL_TABLES and adds run_groups.name_source and ask_messages.engine;
+    // the v81 / v82 / v85 / v88 rungs run. A DB it stamped 78 also gets req_attachments, req_helper_messages,
+    // ledger.attachment_id / helper_message_id and starts.files_json the same way. The v102 and v103 DDL are IF NOT EXISTS.
+    if (current < 103) db.exec(WORKFLOW_TESTS_DDL);   // v103 workflow tests; pipelines.is_test comes from INCREMENTAL_COLUMNS
+    // v104 workflow tests 3a (this rung was v81, then v86, then v87, then v89, then v91, then v92, then v98, then v103, on
+    // feat/workflow-tests-part3 before dev took 79–101 and Parts 1 and 2 moved to 102 and 103). The repair runs again: a DB
+    // without the tests tables gets wf_test_tries from the hoisted repair's table pass or the v103 rung, without its v104
+    // columns, so it gets them only from this call (v74's pattern). A DB that branch stamped 98 (the old number of this rung)
+    // has every workflow-tests table and column but none of dev's v96–v101: the hoisted repair heals it, as for v102. A DB
+    // that branch stamped 92 has every workflow-tests table and
+    // column but skips dev's v92 Design rung (`current < 92` is false): the hoisted repair creates the Design tables, and
+    // dev's v94 rung runs. A DB dev stamped 92 to 101 has the Design tables and gets the v102–v104 tables here. A DB that branch
+    // stamped 89 skips dev's v87 and v88 rungs; the hoisted repair (and this one) adds the
+    // PR-when-done and A6.1 columns. A DB it stamped 87 runs dev's v88 repair and skips dev's v85 and v86 rungs; the hoisted
+    // repair creates the chat tables and adds req_features.early_start_reason. A DB it stamped 86 also lacks
+    // config_workflow_nodes.roles: the same repair adds it. A DB it stamped 81 skips dev's v81 rung above (the guardrail
+    // default row is not written, so it reads as a new install's Normal, the stricter default); the hoisted repair creates
+    // req_export_setups / req_export_links and adds run_groups.name_source and ask_messages.engine, the v82, v85 and v88
+    // rungs run, and the v102 / v103 / v104 DDL are IF NOT EXISTS.
+    if (current < 104) { db.exec(WORKFLOW_TEST_PROJECTS_DDL); repairSchemaGaps(db, schemaGaps(db)); }
+    // v105 workflow tests Part 4 (your criteria, checked by Worca; this rung was v99, then v104, on feat/workflow-tests-part4
+    // before dev took 96–101 and Parts 1 to 3 moved to 102 to 104). A DB that branch stamped 99 has every workflow-tests
+    // table and column but none of dev's v96–v101 and skips dev's v97 rung: the hoisted repair heals it, as for v102, and dev's v99
+    // reset runs (`current < 100`). IF NOT EXISTS; the repair adds wf_test_examples.criteria and .judge
+    // (INCREMENTAL_COLUMNS) to the v103 table, as v104 did for wf_test_tries.
+    if (current < 105) { db.exec(WORKFLOW_TEST_CRITERIA_DDL); repairSchemaGaps(db, schemaGaps(db)); }
+    // v106 (Shaper small runs A2): shape_features.care, care_chosen_by, care_worca_pick, requirement_kinds — INCREMENTAL_COLUMNS, added by the hoisted repairSchemaGaps
+    // v107 (Shaper small runs A4): shape_feature_figures, one row per finished feature
+    if (current < 107) db.exec(SHAPE_FIGURES_DDL);
+    // v108 (per-step harness): config_workflow_nodes.engine — INCREMENTAL_COLUMNS, added by the hoisted repairSchemaGaps
+    // v109 (Shaper D7): pipeline_events.meta — INCREMENTAL_COLUMNS, added by the hoisted repairSchemaGaps
+    // v110: pipeline_commands.result (switch-models answers; first written as v77, then v96, dev took 77 to 109) — INCREMENTAL_COLUMNS,
+    // added by the hoisted repairSchemaGaps. A DB this branch stamped 96 has the column but none of dev's v96–v109: the same
+    // repair (current < SCHEMA_VERSION) adds dev's columns and tables, and the rungs above its stamp run (IF NOT EXISTS).
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     db.exec('COMMIT');
   } catch (err) {

@@ -67,13 +67,18 @@ test('project create + delete each broadcast projects-changed to EVERY client', 
     body: JSON.stringify({ name: 'demo', path: homeDir }),
   });
   assert.equal(res.status, 200);
+  const { key } = (await res.json()).projects.find((p) => p.name === 'demo');
+  assert.ok(key, 'the created project answers its key');
   await waitFor(() =>
     a.msgs.some((m) => m.type === 'projects-changed' && m.action === 'created') &&
     b.msgs.some((m) => m.type === 'projects-changed' && m.action === 'created'));
 
   res = await fetch(`${httpBase}/api/projects?name=demo`, { method: 'DELETE' });
   assert.equal(res.status, 200);
-  await waitFor(() => a.msgs.some((m) => m.type === 'projects-changed' && m.action === 'deleted'));
+  const deletedOn = (c) => c.msgs.find((m) => m.type === 'projects-changed' && m.action === 'deleted');
+  await waitFor(() => deletedOn(a) && deletedOn(b));
+  // The frame names the removed project, so every tab can drop what is about it.
+  for (const c of [a, b]) assert.deepEqual(deletedOn(c), { type: 'projects-changed', action: 'deleted', key });
 
   a.ws.close(); b.ws.close();
 });
@@ -156,29 +161,4 @@ test('pipeline delete broadcasts pipelines-changed to EVERY client', async () =>
     b.msgs.some((m) => m.type === 'pipelines-changed' && m.action === 'deleted'));
 
   a.ws.close(); b.ws.close();
-});
-
-test('a settled run\'s pipelines-changed carries runId, pipelineId and key', async () => {
-  const { runs } = await import('../ui/server.mjs');
-  const { projectKey } = await import('../src/core/store.mjs');
-  const dir = await freshRepo();
-  const add = await fetch(`${httpBase}/api/projects`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: `bcast-run-${Date.now()}`, path: dir }),
-  });
-  assert.ok(add.status < 300, `project add: ${add.status}`);
-  const a = connect();
-  await open(a.ws);
-  try {
-    const start = await fetch(`${httpBase}/api/run`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ projectDir: dir, prompt: 'x', mock: true }),
-    });
-    assert.equal(start.status, 200);
-    const { runId } = await start.json();
-    const pipelineId = await waitFor(() => runs.get(runId)?.orch?.state?.id, 30000);
-    await fetch(`${httpBase}/api/stop`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ runId }) });
-    const f = await waitFor(() => a.msgs.find((m) => m.type === 'pipelines-changed' && m.runId === runId), 30000);
-    assert.deepEqual({ ...f }, { type: 'pipelines-changed', action: 'updated', runId, pipelineId, key: projectKey(dir) });
-  } finally {
-    a.ws.close();
-  }
 });

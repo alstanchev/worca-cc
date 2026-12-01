@@ -38,7 +38,7 @@ exactly the commit you reviewed.
 `worca plugin update --diff` adds the full diff. `worca plugin purge <name>` deletes the settings and secrets a
 removed plugin left behind.
 
-To package your own, use **Export…** on a saved workflow or **Share as plugin…** on the Models page. See the
+To package your own, use **Export…** on a saved workflow or More › **Share as plugin** on the Models page. See the
 [authoring guide](../.claude/skills/creating-worca-cc-plugins/SKILL.md).
 
 ## The built-in marketplace
@@ -56,7 +56,7 @@ files count.
 
 ## Tasks from your tracker
 
-An installed task source adds its button to New pipeline › **Task source** (Advanced). Search issues or work items,
+An installed task source adds its button to New run › **Task source** (Advanced). Search issues or work items,
 or paste a GitHub issue URL or `owner/repo#123`, and the ticket becomes the run's task. Each source can close its
 issue or work item when the run succeeds. Ask Worca can also find a ticket and propose a run for it.
 

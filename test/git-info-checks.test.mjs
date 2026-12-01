@@ -34,20 +34,14 @@ test('ghPrChecks: one gh pr view for checks and mergeability; null on gh failure
   gitInfo.setRunner(async (cmd, args, opts) => {
     calls.push({ cmd, args, opts });
     return ok(JSON.stringify({ mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY', reviewDecision: '', isDraft: false,
-      statusCheckRollup: [run('COMPLETED', 'SUCCESS')], latestReviews: [{ author: { login: 'maya' }, state: 'APPROVED' }, { state: 'COMMENTED' }],
-      headRefOid: 'abc123' }));
+      statusCheckRollup: [run('COMPLETED', 'SUCCESS')] }));
   });
   assert.deepEqual(await ghPrChecks({ projectDir: '/p', prUrl: PR }),
     { checks: { state: 'passing', total: 1, failed: 0, pending: 0, skipped: 0, inherited: 0 }, mergeable: 'CONFLICTING', base: null,
-      reviews: [{ by: 'maya', state: 'APPROVED' }], headSha: 'abc123', draft: false, reviewDecision: null,
       status: { tone: 'bad', label: 'Merge conflicts', detail: 'Check passed' } });
   const gh = calls.filter((c) => c.cmd === 'gh' && c.args[0] === 'pr');
-  assert.deepEqual(gh.map((c) => c.args), [['pr', 'view', PR, '--json', 'mergeable,mergeStateStatus,reviewDecision,isDraft,statusCheckRollup,latestReviews,headRefOid']]);
+  assert.deepEqual(gh.map((c) => c.args), [['pr', 'view', PR, '--json', 'mergeable,mergeStateStatus,reviewDecision,isDraft,statusCheckRollup']]);
   assert.equal(gh[0].opts.cwd, '/p');
-  gitInfo.setRunner(async () => ok(JSON.stringify({ mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: 'CHANGES_REQUESTED', isDraft: true,
-    statusCheckRollup: [], latestReviews: [], headRefOid: 'abc123' })));
-  const draft = await ghPrChecks({ projectDir: '/p', prUrl: PR });
-  assert.deepEqual([draft.draft, draft.reviewDecision], [true, 'CHANGES_REQUESTED'], 'the merge guard reads draft and review decision');
 
   gitInfo.setRunner(async () => ({ ok: false, code: 1, stdout: '', stderr: 'boom' }));
   assert.equal(await ghPrChecks({ projectDir: '/p', prUrl: PR }), null);
@@ -155,8 +149,9 @@ test('findPrForBranch: the verdict is opt-in (withVerdict), read only for an OPE
     calls.push([cmd, ...args]);
     if (cmd === 'gh' && args[0] === '--version') return ok('gh 2.x');
     if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'view' && args[4] === 'number,state,url,isDraft,mergeable') return ok(JSON.stringify({ number: 781, state, url: URL }));
-    if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'view' && args[4] === 'isDraft,reviewDecision,mergeable,statusCheckRollup') {
-      return ok(JSON.stringify({ isDraft: false, reviewDecision: null, mergeable: 'MERGEABLE',
+    // A recorded URL read with the verdict: one view with both field sets.
+    if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'view' && args[4] === 'number,state,url,isDraft,mergeable,reviewDecision,statusCheckRollup') {
+      return ok(JSON.stringify({ number: 781, state, url: URL, isDraft: false, reviewDecision: null, mergeable: 'MERGEABLE',
         statusCheckRollup: [run('COMPLETED', 'FAILURE'), run('COMPLETED', 'FAILURE'), run('COMPLETED', 'FAILURE'), run('COMPLETED', 'SUCCESS')] }));
     }
     return ok('');
@@ -164,6 +159,7 @@ test('findPrForBranch: the verdict is opt-in (withVerdict), read only for an OPE
   const views = () => calls.filter((c) => c[0] === 'gh' && c[2] === 'view').length;
   const withV = await findPrForBranch({ projectDir: '/p', head: 'feat/x', prUrl: URL, withVerdict: true });
   assert.equal(withV.verdict.checks.failed, 3);
+  assert.equal(views(), 1, 'the PR and its verdict in one view');
   calls.length = 0;
   assert.deepEqual(await findPrForBranch({ projectDir: '/p', head: 'feat/x', prUrl: URL }), { state: 'OPEN', url: URL, number: 781, isDraft: false, mergeable: 'UNKNOWN' });
   assert.equal(views(), 1, 'no verdict call without withVerdict');

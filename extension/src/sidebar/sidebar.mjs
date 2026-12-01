@@ -11,7 +11,7 @@ import { buildMessageBody, pickModel, validPick, reservedSlots } from '../compos
 import { CAPTURE_MAX } from '../page-context.mjs';
 import { COMMANDS } from '../manifest.mjs';
 import { ATTACH_MAX_FILES, bytesToBase64, carriesFiles, checkAttachment, createPasteNamer, pastedFiles } from '../../../ui/public/attach-files.mjs';
-import { chatEngineOf, engineOfEntry, pickerEngineName } from '../../../ui/public/ask-engine.mjs';
+import { chatEngineOf, engineOfEntry, engineNotReady, pickerEngineName, needsHarness, SET_UP_HARNESS } from '../../../ui/public/ask-engine.mjs';
 import { createThreadModel } from '../../../ui/public/ask-model.mjs';
 import { createMarkdownRenderer } from '../../../ui/public/ask-markdown.mjs';
 import * as V from './sidebar-view.mjs';
@@ -210,7 +210,7 @@ async function enterPaired() {
     loadLists(),
   ]);
   st.catalog = catalog;
-  st.pick = validPick(catalog, st.pick) || pickModel(catalog);   // the stored pick when the catalog still offers it
+  st.pick = validPick(catalog, st.pick, { lock: lockEngine() }) || pickModel(catalog);   // the stored pick when the catalog still offers it
   st.threads = threads.threads || [];
   if (st.threadId) st.threads = V.upsertThread(st.threads, { id: st.threadId });   // the open chat stays listed
   setPhase('paired');
@@ -273,6 +273,9 @@ async function openSocket() {
       patchModel();
       if (pops && el && pops.isOpen(el.model)) pops.rebuild();   // an open model menu lists the new engine's models
     }
+    // The chat's scope moved on the server (a pasted link, or a pick in Chat): the pill follows, so the next message
+    // carries the new scope instead of switching the chat back (review M1).
+    if (f.type === 'ask-scope') adoptServerScope(f.scope, f.label);
     renderTranscript();
   };
   ws.onclose = (ev) => {
@@ -401,6 +404,10 @@ async function send() {
     // A resync may have replaced the model meanwhile (its snapshot then already holds this message, and noteLocal…
     // dedupes by id); a switch away means this thread is not on screen.
     if (st.model && st.threadId === threadId) st.model.noteLocalUserMessage({ id: r.userMessageId, text: body.text, attachments: V.echoAttachments(r.attachments) });   // kind → attKind (m8)
+    // A link in this message switched the No-project chat (docs/chat-home.md "Scope from a pasted link"): the pill
+    // follows even when the ask-scope frame was missed. Only for the chat still open (review M1).
+    const sw = r && r.scope;
+    if (st.threadId === threadId && sw && typeof sw === 'object' && sw.pinned === true && typeof sw.projectKey === 'string') adoptServerScope(sw, sw.label);
     // Only now: a failed send keeps the draft (M4). The state is cleared first. `el` may be null when the socket
     // dropped during the POST and setPhase('offline') unmounted the composer (v7); the message was still sent, so a
     // remount must not restore the text and invite a double send.
@@ -422,6 +429,16 @@ async function send() {
 
 async function stop() {
   if (st.threadId) await client.call(`/api/ask/threads/${encodeURIComponent(st.threadId)}/stop`, { method: 'POST', body: {} }).catch(() => null);
+}
+
+/** A scope the server already stored (an ask-scope frame, a send's 202): adopted with no PATCH, read as openThread
+ *  reads a snapshot's context. A label names the pin before the lists load. */
+function adoptServerScope(scope, label) {
+  const s = scope && typeof scope === 'object' ? scope : {};
+  st.scope = s.pinned === true ? { pinned: true, projectKey: s.projectKey || null, workspaceId: s.workspaceId || null } : { pinned: false };
+  if (st.scope.pinned && typeof label === 'string' && label) st.scopeNames.set(st.scope.workspaceId ? `w:${st.scope.workspaceId}` : `p:${st.scope.projectKey}`, label);
+  patchScope();
+  if (pops && el && pops.isOpen(el.scope)) pops.rebuild();
 }
 
 async function setScope(value) {
@@ -692,18 +709,32 @@ function patchScope() { if (el) V.patchScopePill(el.scope, el.scopeLabel, scopeV
 /** ask-panel.mjs updatePickerButton: the catalog label (+ ⚠ for a flagged model), the effort unless it takes none. */
 function patchModel() {
   if (!el) return;
+  const btn = el.modelLabel.parentNode;
+  const models = (st.catalog && st.catalog.models) || [];
+  const opts = { active: lockEngine(), notReady: st.catalog && st.catalog.notReady, current: st.pick && st.pick.model };
+  // No engine has a model a chat can take: the button asks for a harness to be set up (ask-panel.mjs updatePickerButton).
+  if (needsHarness(st.catalog, models.filter((m) => m && !m.hidden), { ...opts, lock: opts.active })) {
+    el.modelLabel.textContent = SET_UP_HARNESS;
+    el.modelEffort.textContent = '';
+    el.modelEffort.hidden = true;
+    el.modelEngine.textContent = '';
+    el.modelEngine.hidden = true;
+    if (btn) { delete btn.dataset.engine; btn.dataset.setup = ''; }
+    return;
+  }
   const entry = catalogEntry(st.pick && st.pick.model);
-  const flagged = !!entry && (entry.costUnreliable === true || (Array.isArray(entry.secretsMissing) && entry.secretsMissing.length > 0));
+  const eng = pickerEngine();
+  // A chat on an engine whose CLI is not installed here keeps its model, flagged (ask-panel.mjs updatePickerButton).
+  const notReady = engineNotReady(st.catalog, eng);
+  const flagged = !!notReady || (!!entry && (entry.costUnreliable === true || (Array.isArray(entry.secretsMissing) && entry.secretsMissing.length > 0)));
   el.modelLabel.textContent = (entry ? entry.label || entry.id : (st.pick ? st.pick.model : '')) + (flagged ? ' ⚠' : '');
   el.modelEffort.textContent = entry && entry.noEffort ? '' : (st.pick ? st.pick.effort : '');
   el.modelEffort.hidden = !!(entry && entry.noEffort);
   // #943: the engine the next message runs on, as Chat's button says it.
-  const eng = pickerEngine();
-  const engName = pickerEngineName((st.catalog && st.catalog.models) || [], eng);
+  const engName = pickerEngineName(models, eng, opts);
   el.modelEngine.textContent = engName;
   el.modelEngine.hidden = !engName;
-  const btn = el.modelLabel.parentNode;
-  if (btn) btn.dataset.engine = eng;
+  if (btn) { btn.dataset.engine = eng; delete btn.dataset.setup; }
 }
 
 /** The meter and an open context popover, only when the figures changed: every streaming frame lands here. */

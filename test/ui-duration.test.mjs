@@ -74,3 +74,41 @@ test('duration: the saved run\'s glance shows the total active time; durByNode b
     } },
   ]);
 });
+
+// ── The run time is the saved elapsed clock; the summed step time is not shown on run cards ──
+const KEY2 = 'proj-a1b2c3d4';
+async function openSaved(state) {
+  const row = { id: 'p1', projectKey: KEY2, title: 'Run', status: 'done', startedAt: '2026-01-01T00:00:00Z', totalActiveMs: state.totalActiveMs, elapsedMs: state.elapsedMs ?? null };
+  const detail = { state: { id: 'p1', title: 'Run', status: 'done', startedAt: row.startedAt, steps: [], ...state } };
+  const ctx = await boot({
+    fetchHandler: (url) => (url.endsWith(`/api/history/${KEY2}/p1`) ? ok(detail)
+      : url.endsWith('/api/history') ? runsList([row]) : null),
+  });
+  ctx.showDetail(KEY2, 'p1');
+  await ctx.settle(5);
+  return ctx;
+}
+const hdDur = (window) => window.document.querySelector('#hist-detail .hd-meta .hd-dur').textContent;
+const agentTile = (window) => [...window.document.querySelectorAll('#hist-detail .rd-facts .rd-stats > div')]
+  .find((t) => t.querySelector('span').textContent === 'agent time') || null;
+
+test('History shows the saved elapsed time in header and tile', async () => {
+  const ctx = await openSaved({ totalActiveMs: 200_000, elapsedMs: 83_000 });
+  assert.equal(factTiles(ctx.window).time, '1m 23s', 'the tile reads elapsed, not the 3m 20s sum');
+  assert.equal(hdDur(ctx.window), '1m 23s', 'the header reads the same figure');
+});
+
+test('History: a parallel run shows only the time tile, no agent time', async () => {
+  const ctx = await openSaved({ totalActiveMs: 200_000, elapsedMs: 83_000 });
+  assert.equal(agentTile(ctx.window), null, 'the summed time (3m 20s) is larger than the run time');
+  assert.equal(factTiles(ctx.window).time, '1m 23s');
+  assert.deepEqual(Object.keys(factTiles(ctx.window)), ['time', 'cost']);
+  assert.equal([...ctx.window.document.querySelectorAll('#hist-detail .rd-facts .rd-stats > div')].some((t) => t.title), false);
+});
+
+test('a run without an elapsed figure shows its summed time and no agent time tile', async () => {
+  const ctx = await openSaved({ totalActiveMs: 83_000, elapsedMs: null });
+  assert.equal(factTiles(ctx.window).time, '1m 23s');
+  assert.equal(hdDur(ctx.window), '1m 23s');
+  assert.equal(agentTile(ctx.window), null);
+});

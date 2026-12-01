@@ -1,142 +1,90 @@
-// src/shared/prompt-check/assessment.mjs — the ONE prompt-check assessment (docs/prompt-check.md): the kinds, their
-// labels and rubrics, the requirement window, the kind → Auto taskKind table and the normalizer every surface reads.
-// Browser-safe: relative src/shared imports only.
-import { TASK_KINDS } from '../graph/assemble.mjs';
-import { checkShape } from '../shape/shape.mjs';
-import { PERSPECTIVE_KEYS } from '../shape/perspectives.mjs';
+// src/shared/prompt-check/assessment.mjs — Shaper ask screens: the contract of Guide's check (POST /api/shape/guide/check).
+// The five checks and their two label sets (plain for a plain-register lead, technical otherwise), the default
+// questions, the sizes, the prompt limit, the request validator and the reply normalizer. The labels are fixed here,
+// never taken from a model reply. Pure and browser-safe, so the composer reads the same labels and limit.
+import { answererLeadKeys, isPlainLead } from '../answerer.mjs';
 
-export const PROMPT_KINDS = Object.freeze(['requirement', 'implementation', 'bug', 'plan', 'idea', 'run-change', 'deliverable']);
-/** Never checked: a chat message that is not a task. */
-export const NON_TASK_KINDS = Object.freeze(['conversation', 'question']);
-const ALL_KINDS = new Set([...PROMPT_KINDS, ...NON_TASK_KINDS]);
+export const GUIDE_CHECK_IDS = Object.freeze(['who', 'what', 'trigger', 'limits', 'done']);
 
-export const KIND_LABELS = Object.freeze({
-  requirement: 'Requirement',
-  implementation: 'Implementation task',
-  bug: 'Bug report',
-  plan: 'Plan',
-  idea: 'Idea',
-  'run-change': 'Change to a run',
-  deliverable: 'Deck, doc or video',
+export const GUIDE_CHECK_LABELS = Object.freeze({
+  plain: Object.freeze({
+    who: 'Who is it for', what: 'What they get', trigger: 'What starts it', limits: 'Limits', done: 'How you know it worked',
+  }),
+  technical: Object.freeze({
+    who: 'Who calls it', what: 'The behaviour', trigger: 'Trigger and scope', limits: 'Constraints', done: 'Acceptance checks',
+  }),
 });
 
-/** What a Clear prompt of each kind states (the grading call is told these ids). */
-export const KIND_RUBRICS = Object.freeze({
-  requirement: Object.freeze(['who', 'problem', 'outcome', 'done-when', 'scope', 'constraints']),
-  implementation: Object.freeze(['change', 'where', 'tests', 'done-when']),
-  bug: Object.freeze(['steps', 'expected', 'actual', 'where', 'logs', 'frequency']),
-  plan: Object.freeze(['shape-check']),
-  idea: Object.freeze(['goal']),
-  'run-change': Object.freeze(['change']),
-  deliverable: Object.freeze(['audience', 'purpose', 'length', 'sources']),
+/** The question an open check asks when the model gave none of its own. */
+export const GUIDE_DEFAULT_QUESTIONS = Object.freeze({
+  plain: Object.freeze({
+    who: 'Who will use it, and in what role?',
+    what: 'What will they have once it is done?',
+    trigger: 'When should it happen, and what makes it start?',
+    limits: 'Is there anything it must not do or change?',
+    done: 'What will you see when it works?',
+  }),
+  technical: Object.freeze({
+    who: 'Which user, service or caller invokes it?',
+    what: 'What exactly should it do, step by step?',
+    trigger: 'What event starts it, and what does it touch?',
+    limits: 'Which limits on performance, data or compatibility apply?',
+    done: 'Which checks prove it works?',
+  }),
 });
 
-export const GRADES = Object.freeze(['clear', 'needs-detail']);
-export const GRADE_LABELS = Object.freeze({ clear: 'Clear', 'needs-detail': 'Needs detail' });
-export const ASSESS_SIZES = Object.freeze(['small', 'medium', 'large', 'very-large']);
-/** The requirement-so-far window: the current message plus 2 earlier task messages. */
-export const PROMPT_CHECK_WINDOW = 3;
+export const GUIDE_SIZES = Object.freeze(['small', 'medium', 'large']);
+export const GUIDE_PROMPT_MAX = 8000;
+export const GUIDE_QUESTION_MAX = 160;
 
-/** Six kinds start a plain prompt run; `plan` is resolved by taskKindFor through the shape check. */
-export const KIND_TO_TASK_KIND = Object.freeze({
-  requirement: 'prompt',
-  implementation: 'prompt',
-  bug: 'prompt',
-  plan: 'plan',
-  idea: 'prompt',
-  'run-change': 'prompt',
-  deliverable: 'prompt',
-});
+const refusal = (code, status, message) => Object.assign(new Error(message), { code, status });
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
-const OPEN_DECISIONS_MAX = 6;
-const TEXT_MAX = 160;
-const MINOR_KINDS_MAX = 2;
-const SOURCES = new Set(['model', 'deterministic', 'mock']);
-const SHAPE_SIZES = new Set(['small', 'medium', 'large']);
-const PERSPECTIVE_SET = new Set(PERSPECTIVE_KEYS);
-
-/** The shape check's size for an assessment size: very-large checks as large; anything else is not passed. */
-const shapeSize = (size) => (size === 'very-large' ? 'large' : SHAPE_SIZES.has(size) ? size : undefined);
-
-/**
- * One of TASK_KINDS for a task kind, or null for a non-task or unknown kind (D3). A plan goes through the existing
- * shape check: failed → plan-partial; passed → plan-complete-small when small, else plan-complete-detailed.
- */
-export function taskKindFor(kind, text, { size } = {}) {
-  const mapped = Object.prototype.hasOwnProperty.call(KIND_TO_TASK_KIND, kind) ? KIND_TO_TASK_KIND[kind] : null;
-  if (mapped !== 'plan') return mapped;
-  const s = shapeSize(size);
-  const passed = checkShape(String(text ?? ''), s ? { size: s } : {}).ok;
-  const out = !passed ? 'plan-partial' : size === 'small' ? 'plan-complete-small' : 'plan-complete-detailed';
-  return TASK_KINDS.includes(out) ? out : null;
+/** 'plain' for a plain-register lead (Product, UX, Compliance), 'technical' for any other lead and for no role. */
+export function guideRegister(role) {
+  return typeof role === 'string' && role !== '' && isPlainLead(role) ? 'plain' : 'technical';
 }
 
-const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
-const clip = (s) => s.trim().slice(0, TEXT_MAX);
+/** The size by word count: under 60 words small, under 200 medium, else large. */
+export function sizeByWords(text) {
+  const n = String(text ?? '').split(/\s+/).filter(Boolean).length;
+  return n < 60 ? 'small' : n < 200 ? 'medium' : 'large';
+}
 
-function perspectivesOf(raw) {
-  if (!Array.isArray(raw)) return [];
-  const seen = new Set();
-  const out = [];
-  for (const p of raw) {
-    const id = typeof p === 'string' ? p : isObject(p) && typeof p.id === 'string' ? p.id : null;
-    if (!id || !PERSPECTIVE_SET.has(id) || seen.has(id)) continue;
-    seen.add(id);
-    out.push({ id, reason: isObject(p) && typeof p.reason === 'string' ? clip(p.reason) : '' });
+/** The request body → `{ text, role }` (`role` a known lead or null). Throws an Error with `code` and `status`. */
+export function assertGuideCheckInput(body) {
+  const obj = isObject(body);
+  const role = obj ? body.role : undefined;
+  const noRole = role === null || role === undefined || role === '';
+  if (!noRole && !(typeof role === 'string' && answererLeadKeys({ smallRuns: true }).includes(role))) {
+    throw refusal('GUIDE_BAD_ROLE', 400, 'Refiner does not know that role.');
   }
-  return out;
+  const prompt = obj ? body.prompt : undefined;
+  if (typeof prompt !== 'string' || prompt.trim() === '') throw refusal('GUIDE_BAD_PROMPT', 400, 'Refiner needs a prompt to check.');
+  if (prompt.length > GUIDE_PROMPT_MAX) {
+    throw refusal('GUIDE_PROMPT_TOO_LONG', 413, `The prompt is longer than Refiner checks (${GUIDE_PROMPT_MAX} characters).`);
+  }
+  return { text: prompt, role: noRole ? null : role };
 }
 
-/**
- * @typedef {{
- *   v: 1,
- *   isTask: boolean,
- *   kind: string|null,
- *   minorKinds: string[],
- *   confidence: number,
- *   grade: 'clear'|'needs-detail'|null,
- *   size: 'small'|'medium'|'large'|'very-large'|null,
- *   openDecisions: string[],
- *   perspectives: {id:string, reason:string}[],
- *   continuesRequirement: boolean|null,
- *   taskKind: string|null,
- *   source: 'model'|'deterministic'|'mock'
- * }} Assessment
- */
+/** One line, trimmed, at most GUIDE_QUESTION_MAX characters; '' when it is not a usable string. */
+const cleanQuestion = (q) => (typeof q === 'string' ? q.replace(/\s+/g, ' ').trim().slice(0, GUIDE_QUESTION_MAX).trimEnd() : '');
 
-/**
- * Any input (a model reply, the browser's deterministic guess, a legacy `assess`) → the full Assessment. Never throws;
- * extra keys are dropped and every string is kept as plain text.
- * @returns {Assessment}
- */
-export function normalizeAssessment(raw, { forceTask = false, text = '' } = {}) {
-  const r = isObject(raw) ? raw : {};
-  let kind = typeof r.kind === 'string' && ALL_KINDS.has(r.kind) ? r.kind : null;
-  let isTask;
-  if (NON_TASK_KINDS.includes(kind)) {
-    if (forceTask) { kind = 'requirement'; isTask = true; } else isTask = false;
-  } else isTask = kind !== null || r.isTask === true || forceTask === true;
-  const minorKinds = [...new Set(Array.isArray(r.minorKinds) ? r.minorKinds : [])]
-    .filter((k) => typeof k === 'string' && PROMPT_KINDS.includes(k) && k !== kind)
-    .slice(0, MINOR_KINDS_MAX);
-  const c = typeof r.confidence === 'number' && Number.isFinite(r.confidence) ? Math.min(1, Math.max(0, r.confidence)) : 0;
-  const size = ASSESS_SIZES.includes(r.size) ? r.size : null;
-  const openDecisions = (Array.isArray(r.openDecisions) ? r.openDecisions : [])
-    .filter((s) => typeof s === 'string' && s.trim())
-    .map(clip)
-    .slice(0, OPEN_DECISIONS_MAX);
-  return {
-    v: 1,
-    isTask,
-    kind,
-    minorKinds,
-    confidence: Math.round(c * 100) / 100,
-    grade: isTask && GRADES.includes(r.grade) ? r.grade : null,
-    size,
-    openDecisions,
-    perspectives: perspectivesOf(r.perspectives),
-    continuesRequirement: typeof r.continuesRequirement === 'boolean' ? r.continuesRequirement : null,
-    taskKind: isTask && kind ? taskKindFor(kind, text, { size }) : null,
-    source: SOURCES.has(r.source) ? r.source : 'deterministic',
-  };
+function normalizeSize(size, text) {
+  if (size === 'very-large') return 'large';
+  return GUIDE_SIZES.includes(size) ? size : sizeByWords(text);
+}
+
+/** A model reply → five checks in GUIDE_CHECK_IDS order, each covered or with a question, and a size. Never throws. */
+export function normalizeGuideCheck(raw, { register, text }) {
+  const reg = register === 'plain' ? 'plain' : 'technical';
+  const reply = isObject(raw) ? raw : {};
+  const entries = isObject(reply.checks) ? reply.checks : {};
+  const checks = GUIDE_CHECK_IDS.map((id) => {
+    const e = Object.hasOwn(entries, id) && isObject(entries[id]) ? entries[id] : {};
+    const covered = e.covered === true;
+    const question = covered ? '' : cleanQuestion(e.question) || GUIDE_DEFAULT_QUESTIONS[reg][id];
+    return { id, label: GUIDE_CHECK_LABELS[reg][id], covered, question };
+  });
+  return { register: reg, size: normalizeSize(reply.size, text), checks };
 }

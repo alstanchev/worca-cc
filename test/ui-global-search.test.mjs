@@ -236,13 +236,14 @@ test('R-po-8/17: a setting row names its tab; "dark mode" finds Appearance on Ge
   assert.equal(r[0].note, '', 'nothing to unlock');
 });
 
-test('Add-ons rows are the settings inside the four pages, never Settings rows; each names its page', () => {
+test('Add-ons rows are the settings inside the three pages, never Settings rows; each names its page (a provider row its tab)', () => {
   for (const [q, title, href] of [
-    ['openai key', 'OpenAI-compatible', '#providers/openai'],
-    ['copilot', 'GitHub Copilot', '#providers/copilot'],
-    ['openrouter', 'OpenRouter', '#providers/openai'],
-    ['helper model', 'Helper job models', '#models/engine-settings-card'],
-    ['roles', 'Roles', '#models/model-roles-card'],
+    ['openai key', 'OpenAI-compatible', '#models/providers/openai'],
+    ['copilot', 'GitHub Copilot', '#models/providers/copilot'],
+    ['openrouter', 'OpenRouter', '#models/providers/openrouter'],
+    ['helper model', 'Helper job models', '#models/jobs/helpers'],
+    ['step models', 'Step models', '#models/jobs/steps'],
+    ['roles', 'Roles', '#models/jobs/roles'],
     ['installed', 'Installed plugins', '#marketplace/installed'],
     ['integrations', 'MCP sets', '#connectors'],
   ]) {
@@ -250,10 +251,17 @@ test('Add-ons rows are the settings inside the four pages, never Settings rows; 
     const row = r.addons.find((x) => x.title === title);
     assert.ok(row, `${q} → ${title}`);
     assert.equal(row.href, href, q);
-    assert.equal(row.meta, { providers: 'Providers', models: 'Models', marketplace: 'Marketplace', connectors: 'Connectors' }[href.slice(1).split('/')[0]], q);
+    const meta = href.startsWith('#models/providers/') ? 'Models · Providers'
+      : { models: 'Models', marketplace: 'Marketplace', connectors: 'Connectors' }[href.slice(1).split('/')[0]];
+    assert.equal(row.meta, meta, q);
     assert.ok(!r.settings.some((x) => x.href === href), `${q} is not a Settings row`);
   }
   assert.ok(!setRows('connectors').addons.some((x) => x.href === '#connectors' && x.title === 'Connectors'), 'no bare page row any more');
+  // "providers" is no page title any more: the provider rows' own alt word finds them, the first ADDON_LIMIT in catalogue order.
+  const pv = setRows('providers').addons;
+  assert.deepEqual(pv.map((x) => [x.id, x.meta]), ['copilot', 'openai', 'openrouter', 'anthropic', 'speech']
+    .map((k) => [`addon:providers/${k}`, 'Models · Providers']));
+  assert.equal(pv.length, ADDON_LIMIT);
 });
 
 test('dynamic Add-ons rows: a plugin with settings, an MCP server, your own model; a built-in model has none', () => {
@@ -269,13 +277,13 @@ test('dynamic Add-ons rows: a plugin with settings, an MCP server, your own mode
 
 test('R-po-18/A-5: every name match is listed before an alternative-word-only match; a tab before its settings', () => {
   // "run": the Presets tab holds it only in an alternative word ("run presets"). It ranks after every name match
-  // (the card "Budget & cost limits" matches through its tab's name, Runs), so the five rows have no room for it.
+  // (the cards found through their tab's name, Runs, come after the titles), so the five rows have no room for it.
   assert.deepEqual(setRows('run').settings.map((x) => x.title),
     ['Runs', 'Smart run naming', 'Sync before run', 'Scheduled runs', 'Budget & cost limits']);
   assert.deepEqual(setRows('mode').settings.map((x) => x.title), ['Interface mode', 'Away mode', 'Engine & models', 'Appearance'],
     'Appearance has "mode" only in "dark mode"');
-  assert.deepEqual(setRows('chat').settings.map((x) => x.title), ['Chat', 'Chat notifications', 'Engine & models', 'Limits & access'],
-    'the Chat tab before the card that also starts with "chat", then the cards found through the tab name');
+  assert.deepEqual(setRows('chat').settings.map((x) => x.title), ['Chat', 'Chat notifications', 'Engine & models', 'Links in answers', 'Your role'],
+    'the Chat tab before the cards that also start with "chat", then the cards found through the tab name');
 });
 
 test('Settings and Add-ons rows match only where a query word starts a word of the title, tab/page title or an alt word', () => {
@@ -306,8 +314,9 @@ test('R-po-10/11: locked rows stay listed with a note naming the mode and the La
   assert.equal(labels.note, 'Turn on Labs: Run labels');
   assert.equal(setRows('cost tags', { flags: {} }).settings.find((x) => x.title === 'Cost tags').note, '', 'Cost tags left Labs');
   assert.deepEqual(setRows('marketplaces', { level: 'simple', flags: {} }).addons[0].locks, [], 'a page-level row never locks (A-9)');
-  const helper = setRows('helper model', { level: 'advanced', flags: {} }).addons[0];
-  assert.deepEqual([helper.title, helper.note], ['Helper job models', 'Switch to Expert mode'], 'a row on an Expert card locks by that card');
+  const helper = setRows('helper model', { level: 'simple', flags: {} }).addons[0];
+  assert.deepEqual([helper.title, helper.note], ['Helper job models', 'Switch to Advanced mode'], 'a row on an Advanced Jobs block locks by that block');
+  assert.equal(setRows('helper model', { level: 'advanced', flags: {} }).addons[0].note, '', 'at Advanced it opens');
 });
 
 test('group limits: Settings ≤ SETTINGS_LIMIT (5), Add-ons ≤ ADDON_LIMIT (5), Plugins ≤ PLUGIN_LIMIT (5)', () => {

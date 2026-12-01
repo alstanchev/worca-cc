@@ -3,7 +3,7 @@
 // start path (mock mode), stamps provenance on the pipeline row, and feeds notifications.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
+import { appServer } from './helpers/app-server.mjs';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { existsSync, readdirSync } from 'node:fs';
@@ -69,7 +69,7 @@ before(async () => {
   const mod = await import('../ui/server.mjs'); // imported => no port bind, no scheduler timer
   ({ runs, schedulerTick } = mod);
   ({ getDb } = await import('../src/core/db.mjs'));
-  srv = http.createServer(mod.app);
+  srv = appServer(mod.app);
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${srv.address().port}`;
   dir = gitDir('sched-api');
@@ -232,16 +232,16 @@ test('recurring: repeat creates a series, previews, pauses, resumes, skips, runs
   assert.equal((await post(`/api/schedules/${made.scheduleId}/pause`)).status, 409);
   assert.equal((await (await post(`/api/schedules/${made.scheduleId}/resume`)).json()).item.status, 'active');
 
-  // Run now: one extra occurrence through the real start path, on a dated branch.
+  // Run now: one extra run through the real start path, on a branch of its own (#1486).
   const now = await (await post(`/api/schedules/${made.scheduleId}/run-now`)).json();
   assert.equal(now.status, 'fired');
   const entry = await untilSettled(now.runId);
   assert.equal(entry.status, 'done');
   const row = getDb().prepare('SELECT schedule_id, branch FROM pipelines WHERE id = ?').get(entry.pipelineId);
   assert.equal(row.schedule_id, made.scheduleId);
-  assert.match(JSON.parse(row.branch).feature, /^nightly-lint-\d{8}/, 'each occurrence gets its own dated feature branch');
+  assert.match(JSON.parse(row.branch).feature, /^nightly-lint-\d{8}-\d{6}$/, 'an extra run never shares the day\'s dated branch');
   one = await until(async () => { const o = await get(`/api/schedules/${made.scheduleId}`); return o.item.lastResult ? o : null; });
-  assert.equal(one.item.runsCount, 1);
+  assert.equal(one.item.runsCount, 0, 'an extra run is not one of the series (#1485)');
   assert.equal(one.item.lastResult, 'completed');
   assert.equal(one.history.some((t) => t.id === now.runId && t.status === 'fired'), true);
 
@@ -269,7 +269,17 @@ test('sub-daily: preview, the 15-minute floor, and a timed branch per occurrence
   const now = await (await post(`/api/schedules/${made.scheduleId}/run-now`)).json();
   const entry = await untilSettled(now.runId);
   const row = getDb().prepare('SELECT branch FROM pipelines WHERE id = ?').get(entry.pipelineId);
-  assert.match(JSON.parse(row.branch).feature, /^poll-\d{8}-\d{4}$/, 'two runs a day need two branches');
+  assert.match(JSON.parse(row.branch).feature, /^poll-\d{8}-\d{6}$/, 'a Run now never takes a slot\'s date-HHMM branch');
+  assert.equal((await get(`/api/schedules/${made.scheduleId}`)).item.runsCount, 0, 'an extra run is not one of the series (#1485)');
+
+  // The series' own occurrence started early (Run now on its ticket: forced too, but no extra run)
+  // keeps its slot's branch and counts.
+  const early = await (await post(`/api/schedules/${made.runId}/run-now`)).json();
+  assert.equal(early.runId, made.runId);
+  const own = await untilSettled(early.runId);
+  const ownRow = getDb().prepare('SELECT branch FROM pipelines WHERE id = ?').get(own.pipelineId);
+  assert.match(JSON.parse(ownRow.branch).feature, /^poll-\d{8}-\d{4}$/, 'an occurrence keeps its slot\'s date-HHMM branch');
+  assert.equal((await get(`/api/schedules/${made.scheduleId}`)).item.runsCount, 1, 'an occurrence counts');
   await call('DELETE', `/api/schedules/${made.scheduleId}`);
 });
 
@@ -677,20 +687,4 @@ test('Models… end to end: a pick saved on a waiting ticket is what its fired r
   const plan = stepper.graph.nodes.find((n) => n.id === 'n_plan');
   assert.deepEqual([plan.model, plan.effort], ['claude-opus-5-5', 'high']);
   assert.deepEqual(stepper.runOverlay.nodes.n_plan, { model: 'claude-opus-5-5', effort: 'high' });
-});
-
-test('skippedRunAt: the slot Keep next time restores, on the list and the item; null when nothing is skipped; a GET cycle with no request is deep-equal', async () => {
-  const rule = { freq: 'daily', time: '03:00', tz: 'UTC' };
-  const made = await (await post('/api/run', { projectDir: dir, prompt: 'Skippy', title: 'Skippy', mock: true, repeat: { rule } })).json();
-  const listed = async () => (await get('/api/schedules')).schedules.find((s) => s.id === made.scheduleId);
-  assert.equal((await listed()).skippedRunAt, null);
-  assert.equal((await get(`/api/schedules/${made.scheduleId}`)).item.skippedRunAt, null);
-  const first = (await get(`/api/schedules/${made.scheduleId}`)).item.nextRunAt;
-  await post(`/api/schedules/${made.scheduleId}/skip-next`);
-  assert.equal((await listed()).skippedRunAt, first);
-  const a = await get(`/api/schedules/${made.scheduleId}`);
-  assert.equal(a.item.skippedRunAt, first);
-  // a Stillhet draft that is discarded sends nothing: the item reads the same before and after
-  assert.deepEqual(await get(`/api/schedules/${made.scheduleId}`), a);
-  assert.equal((await call('DELETE', `/api/schedules/${made.scheduleId}`)).status, 200);
 });

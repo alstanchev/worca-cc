@@ -33,7 +33,7 @@ test('previewKindFor: the existing chain\'s answer, widened with code, csv and n
     [null, 'notes.txt', 'text'], [null, 'run.log', 'text'], [null, 'data.csv', 'csv'], [null, 'data.TSV', 'csv'],
     [null, 'shot.png', 'image'], [null, 'logo.svg', 'image'], [null, 'art.avif', 'image'], [null, 'out.pdf', 'pdf'],
     [null, 'deck/deck.html', 'html'], [null, 'model.c4', 'c4'], [null, 'n.mp3', 'audio'], [null, 'c.mp4', 'video'],
-    [null, 'deck.pptx', 'none'], [null, 'f.woff2', 'none'], ['plan', 'PLAN', 'markdown'], [null, 'PLAN', 'text'],
+    [null, 'deck.pptx', 'office'], [null, 'notes.odt', 'office'], [null, 'k.key', 'none'], [null, 'f.woff2', 'none'], ['plan', 'PLAN', 'markdown'], [null, 'PLAN', 'text'],
     // An extension naming a table, a language or a byte format beats the kind; a kind still decides for the rest.
     ['result', 'out/data.csv', 'csv'], ['result', 'tools/x.py', 'code'], ['review', 'dist/a.tar.gz', 'none'],
     ['plan', 'notes.txt', 'markdown'], ['result', 'RESULT', 'diff'],
@@ -157,7 +157,8 @@ function page(respond = () => null) {
     const method = opts.method || 'GET';
     calls.push(`${method} ${url}`);
     const r = (await respond(String(url), method)) || { status: 200, body: {} };
-    return { ok: r.status >= 200 && r.status < 300, status: r.status, json: async () => r.body };
+    return { ok: r.status >= 200 && r.status < 300, status: r.status, json: async () => r.body,
+      ...(r.bytes ? { headers: { get: () => null }, arrayBuffer: async () => r.bytes.slice().buffer } : {}) };
   };
   const open = (o) => openArtifactViewer({ doc, win, fetch, urls: URLS, ...o });
   return { win, doc, calls, open, opener: doc.getElementById('opener') };
@@ -366,7 +367,7 @@ test('raw previews mount their element; a second viewer replaces the first; Tab 
 
   await p.open({ artifact: { kind: 'x', relPath: 'notes.txt' } }).ready;
   const card = p.doc.querySelector('.apv .apv-card');
-  const dl = card.querySelector('.apv-dl');
+  const dl = card.querySelector('.apv-copy');           // a text preview: Copy is the first control
   const close = card.querySelector('.apv-close');
   const stage = card.querySelector('.apv-body');
   assert.equal(stage.tabIndex, 0, 'the preview is a Tab stop: the keyboard scrolls it');
@@ -776,7 +777,8 @@ function headFetch(p, head, get = () => ({ status: 200, body: { text: 'ok' } }))
       return { ok: h.ok, status: h.status, headers: { get: (k) => (k.toLowerCase() === 'content-length' && h.length != null ? String(h.length) : null) }, json: async () => ({}) };
     }
     const r = await get(String(url));
-    return { ok: r.status >= 200 && r.status < 300, status: r.status, json: async () => r.body };
+    return { ok: r.status >= 200 && r.status < 300, status: r.status, json: async () => r.body,
+      ...(r.bytes ? { headers: { get: () => null }, arrayBuffer: async () => r.bytes.slice().buffer } : {}) };
   };
 }
 
@@ -1027,7 +1029,7 @@ test('Tab reaches the controls a preview keeps in a shadow root (the c4 viewer\'
   const zoom = shadow.querySelector('button');
   zoom.focus();
   tab(zoom);
-  assert.equal(p.doc.activeElement, card.querySelector('.apv-dl'), 'past the diagram\'s last control: round to the first');
+  assert.equal(p.doc.activeElement, card.querySelector('.apv-copy'), 'past the diagram\'s last control: round to the first (Copy: c4 is text)');
   tab(p.doc.activeElement, true);
   assert.equal(shadow.activeElement, zoom, 'Shift+Tab from the first control: the diagram\'s last one');
 });
@@ -1198,7 +1200,7 @@ test('Shift+Tab from the first control reaches a preview\'s trailing select (a s
   });
   await p.open({ artifact: { kind: 'c4', relPath: 'arch/model.c4', bytes: 16 } }).ready;
   const shadow = p.doc.querySelector('.apv worca-c4').shadowRoot;
-  const first = p.doc.querySelector('.apv .apv-dl');
+  const first = p.doc.querySelector('.apv .apv-copy');
   first.focus();
   first.dispatchEvent(new p.win.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true, composed: true, shiftKey: true }));
   assert.equal(shadow.activeElement, shadow.querySelector('select'));
@@ -1370,4 +1372,141 @@ test('a pinned html (or c4, or junk) view is never framed: the renderer reads it
   await p.open({ artifact: { relPath: 'att_6/page.html', bytes: 8, previewKind: 'html' } }).ready;
   assert.equal(p.doc.querySelector('.apv iframe'), null);
   assert.ok(!p.calls.some((c) => c.includes('/raw/att_6')), 'never fetched as raw bytes');
+});
+
+test('office in the popup: with a pdf URL it frames the converted PDF; 501 says to install LibreOffice, with Download; 422 cannot convert', async () => {
+  const urls = { ...URLS, pdf: (rel) => `/raw/${rel}?as=pdf` };
+  const artifact = { kind: null, relPath: 'deck/report.docx' };
+  const PDF = '/raw/deck/report.docx?as=pdf';
+  await checkRows([
+    { name: 'HEAD 200: an <embed type=application/pdf> on the pdf URL', run: async () => {
+      const p = page();
+      await p.open({ urls, artifact }).ready;
+      const embed = p.doc.querySelector('.apv embed[type="application/pdf"]');
+      assert.equal(embed.getAttribute('src'), PDF);
+      assert.deepEqual(p.calls, [`HEAD ${PDF}`]);
+    } },
+    ...[[501, 'Install LibreOffice to preview Office files'], [422, 'Could not convert this file']].map(([status, note]) => ({
+      name: `HEAD ${status}: the info view says "${note}" and has its Download button`, run: async () => {
+        const p = page((url, method) => (url === PDF && method === 'HEAD' ? { status, body: {} } : null));
+        await p.open({ urls, artifact }).ready;
+        const root = p.doc.querySelector('.apv');
+        assert.equal(root.querySelector('.apv-info-note').textContent, note);
+        assert.ok(root.querySelector('.apv-info-dl'));
+        assert.equal(root.querySelector('embed'), null);
+      } })),
+    { name: 'no urls.pdf (the old URL sets): "No preview for this file type", exactly as before', run: async () => {
+      const p = page();
+      await p.open({ artifact }).ready;
+      const root = p.doc.querySelector('.apv');
+      assert.equal(root.querySelector('.apv-info-note').textContent, 'No preview for this file type');
+      assert.ok(root.querySelector('.apv-info-dl'));
+      assert.deepEqual(p.calls, [], 'without fetching anything');
+    } },
+    { name: 'HEAD 501 with deps.loadOfficeLite: the pop-up shows the simplified preview inside .apv, and the header Download stays', run: async () => {
+      const { createRequire } = await import('node:module');
+      const JSZip = createRequire(import.meta.url)('jszip');
+      const { fixture } = await import('./helpers/office-lite-fixtures.mjs');
+      const XLSX = { kind: null, relPath: 'deck/q3.xlsx' };
+      const bytes = fixture('budget.xlsx');
+      const p = page((url, method) => (url === '/raw/deck/q3.xlsx?as=pdf' && method === 'HEAD' ? { status: 501, body: {} }
+        : url === '/raw/deck/q3.xlsx?download=1' && method === 'GET' ? { status: 200, bytes } : null));
+      const imports = [];
+      const officeImport = async (u) => { imports.push(u); p.win.JSZip = JSZip; };
+      await p.open({ urls, artifact: XLSX, deps: { loadOfficeLite: () => import('../ui/public/artifacts/office-lite.mjs'), officeImport } }).ready;
+      const root = p.doc.querySelector('.apv');
+      assert.equal(root.querySelector('.apv-stage .olp[data-office-path="sheet"] .olp-note').textContent, 'Simplified preview \u2014 install LibreOffice for full fidelity');
+      assert.equal(root.querySelector('.olp table.olp-table tbody td').textContent, 'Item');
+      assert.equal(root.querySelector('.apv-info-note'), null, 'not the info view');
+      assert.ok(root.querySelector('.apv-head .apv-dl'), 'the header Download stays');
+      assert.deepEqual(p.calls, ['HEAD /raw/deck/q3.xlsx?as=pdf', 'GET /raw/deck/q3.xlsx?download=1']);
+      assert.deepEqual(imports, ['/vendor/jszip/jszip.min.js']);
+    } },
+  ]);
+});
+
+test('loadPreview: known text skips the fetch; a server-flagged binary is no preview; a stale call reports stale', async () => {
+  const { loadPreview } = await import('../ui/public/artifacts/stage.mjs');
+  const calls = [];
+  const fetch = async (u, o) => { calls.push([o?.method || 'GET', u]); return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ text: 'x' }), arrayBuffer: async () => new Uint8Array([1, 2]).buffer }; };
+  const m = mountIn();
+  const r1 = await loadPreview({ artifact: { relPath: 'a/b.md' }, stage: m, urls: URLS, fetch, known: { text: '# hi', binary: false } });
+  assert.deepEqual([r1.state, r1.text, calls.length], ['shown', '# hi', 0]);
+  const r2 = await loadPreview({ artifact: { relPath: 'x.bin' }, stage: mountIn(), urls: URLS, fetch, size: 10, known: { text: '', binary: true } });
+  assert.deepEqual(r2, { state: 'info', reason: 'No preview for this file type' });
+  const r3 = await loadPreview({ artifact: { relPath: 'shot.png' }, stage: mountIn(), urls: URLS, fetch, live: () => false });
+  assert.equal(r3.state, 'stale');
+});
+
+test('Copy puts the shown file\'s text on the clipboard; it is hidden for a raw preview and the info view', async () => {
+  const bodies = { 'a.md': '# A\n\n```js\nx\n```', 'b.txt': 'B text' };
+  const p = page((url) => {
+    const rel = decodeURIComponent((url.split('rel=')[1] || ''));
+    return url.startsWith('/t?') ? { status: 200, body: { rel, text: bodies[rel] } } : null;
+  });
+  const copied = [];
+  Object.defineProperty(p.win.navigator, 'clipboard', { value: { writeText: async (t) => { copied.push(t); } }, configurable: true });
+  const list = [{ kind: 'plan', relPath: 'a.md', bytes: 10 }, { kind: 'notes', relPath: 'b.txt', bytes: 6 }, { kind: 'deck', relPath: 'deck/deck.pptx', bytes: 9 }];
+  await p.open({ artifact: list[0], list }).ready;
+  const btn = p.doc.querySelector('.apv .apv-copy');
+  assert.ok(btn.classList.contains('copy-btn') && btn.classList.contains('copy-btn-action'), 'the one copy button, as a labelled action');
+  assert.equal(btn.getAttribute('aria-label'), 'Copy');
+  assert.equal(btn.hidden, false);
+  assert.equal(btn.nextElementSibling, p.doc.querySelector('.apv .apv-dl'), 'beside Download');
+  tap(p.win, btn);
+  await tick(p.win);
+  assert.deepEqual(copied, [bodies['a.md']], 'the file\'s source, not the rendered page');
+  assert.ok(btn.classList.contains('copied'));
+
+  press(p.win, p.doc.querySelector('.apv-card'), 'ArrowRight');
+  await tick(p.win);
+  tap(p.win, btn);
+  await tick(p.win);
+  assert.deepEqual(copied, [bodies['a.md'], 'B text'], 'the file shown now');
+
+  press(p.win, p.doc.querySelector('.apv-card'), 'ArrowRight');
+  await tick(p.win);
+  assert.ok(p.doc.querySelector('.apv').classList.contains('is-info'));
+  assert.equal(btn.hidden, true, 'no text, no Copy');
+
+  const raw = page();
+  await raw.open({ artifact: { kind: 'shot', relPath: 'shots/s1.png' } }).ready;
+  assert.equal(raw.doc.querySelector('.apv .apv-copy').hidden, true, 'an image has no text to copy');
+});
+
+test('Copy on a rendered markdown preview carries the page as HTML beside the source; other files carry text alone', async () => {
+  const md = '# Plan\n\nSome **bold** and a [link](https://x.test).\n\n```js\nconst a = 1;\n```';
+  const p = page((url) => {
+    const rel = decodeURIComponent((url.split('rel=')[1] || ''));
+    return url.startsWith('/t?') ? { status: 200, body: { rel, text: rel.endsWith('.md') ? md : 'plain' } } : null;
+  });
+  const writes = [];
+  const blobText = (b) => new Promise((res) => { const r = new p.win.FileReader(); r.onload = () => res(r.result); r.readAsText(b); });
+  p.win.ClipboardItem = class { constructor(items) { this.items = items; } };
+  Object.defineProperty(p.win.navigator, 'clipboard', { configurable: true, value: {
+    write: async ([item]) => { writes.push({ html: await blobText(item.items['text/html']), text: await blobText(item.items['text/plain']) }); },
+    writeText: async (t) => { writes.push({ text: t }); },
+  } });
+  const deps = { loadMarkdown: async () => ({ marked: (await import('marked')).marked, createDOMPurify: (await import('dompurify')).default }) };
+  const list = [{ kind: 'plan', relPath: 'plans/plan.md', bytes: 60 }, { kind: 'notes', relPath: 'notes.txt', bytes: 5 }];
+  await p.open({ artifact: list[0], list, deps }).ready;
+  const btn = p.doc.querySelector('.apv .apv-copy');
+  tap(p.win, btn);
+  await tick(p.win, 20);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].text, md, 'plain targets get the markdown source');
+  const holder = p.doc.createElement('div');
+  holder.innerHTML = writes[0].html;
+  assert.equal(holder.querySelector('h1').textContent, 'Plan');
+  assert.equal(holder.querySelector('strong').textContent, 'bold');
+  assert.equal(holder.querySelector('a').getAttribute('href'), 'https://x.test');
+  assert.equal(holder.querySelector('pre code').textContent, 'const a = 1;\n');
+  assert.equal(holder.querySelector('button'), null, 'the code block\'s own copy button stays behind');
+  assert.equal(holder.querySelector('[class]'), null, 'no page classes travel');
+
+  press(p.win, p.doc.querySelector('.apv-card'), 'ArrowRight');
+  await tick(p.win);
+  tap(p.win, btn);
+  await tick(p.win);
+  assert.deepEqual(writes[1], { text: 'plain' }, 'a text file is copied as text');
 });

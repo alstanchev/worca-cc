@@ -599,6 +599,30 @@ test('show_files copies on the attachment route: an SVG gets the sandbox CSP; ?a
         if (prev === undefined) delete process.env.WORCA_IDENTITY_HEADER; else process.env.WORCA_IDENTITY_HEADER = prev;
       }
     } },
+    { name: '?as=pdf: a text body is never converted, even one named .docx; an image is not Office', run: async () => {
+      const t = store.createThread();
+      const txt = store.addAttachment(t.id, null, { name: 'notes.docx', kind: 'text', mime: 'text/plain', text: 'just text' });
+      const png = store.addAttachment(t.id, null, { name: 'a.png', kind: 'image', mime: 'image/png', data: Buffer.from('89504e470d0a1a0a', 'hex') });
+      for (const a of [txt, png]) {
+        const r = await fetch(url(t.id, a.id, '?as=pdf'));
+        assert.equal(r.status, 415);
+        assert.equal((await r.json()).code, 'NOT_OFFICE');
+      }
+    } },
+    { name: '?as=pdf on an Office copy with no LibreOffice: 501 NO_CONVERTER', run: async () => {
+      const { sofficeBin } = await import('../src/core/office-preview.mjs');
+      const t = store.createThread();
+      const docx = store.addAttachment(t.id, null, { name: 'r.docx', kind: 'binary',
+        mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', data: Buffer.from('504b0304207265706f7274', 'hex') });
+      const saved = process.env.PATH;
+      process.env.PATH = '/nonexistent-worca-bin';
+      try {
+        if (sofficeBin()) return;             // a Mac with LibreOffice in /Applications: no-converter cannot happen here
+        const r = await fetch(url(t.id, docx.id, '?as=pdf'));
+        assert.equal(r.status, 501);
+        assert.equal((await r.json()).code, 'NO_CONVERTER');
+      } finally { process.env.PATH = saved; }
+    } },
   ]);
 });
 
@@ -929,39 +953,43 @@ test('GET /api/ask/threads: a chat a chat integration opened carries its origin 
   }
 });
 
-test('chat labels: PUT /api/ask/threads/:id/labels sets and clears them with run labels\' rules; GET /api/ask/labels lists those in use', async () => {
-  const put = (id, body) => fetch(`${base}/api/ask/threads/${id}/labels`, { method: 'PUT', headers: JSONH, body: JSON.stringify(body) });
-  const { thread: a } = await (await post('/api/ask/threads', { title: 'labels-a' })).json();
-  const { thread: b } = await (await post('/api/ask/threads', { title: 'labels-b' })).json();
-  assert.deepEqual(a.labels, [], 'a new chat has none');
-  const before = (await (await fetch(`${base}/api/ask/threads/${a.id}`)).json()).thread.updatedAt;
-  let r = await put(a.id, { labels: ['  Hotfix ', 'billing', 'hotfix'] });
-  assert.equal(r.status, 200);
-  assert.deepEqual(await r.json(), { labels: ['hotfix', 'billing'], changed: true }, 'normalised and deduped as run labels are');
-  assert.deepEqual(await (await put(a.id, { labels: ['hotfix', 'billing'] })).json(), { labels: ['hotfix', 'billing'], changed: false });
-  await put(b.id, { labels: ['billing'] });
-  // persists: a re-read (the page after a reload) and the list both carry them; labelling never bumps Last activity
-  const got = (await (await fetch(`${base}/api/ask/threads/${a.id}`)).json()).thread;
-  assert.deepEqual(got.labels, ['hotfix', 'billing']);
-  assert.equal(got.updatedAt, before);
-  const list = (await (await fetch(`${base}/api/ask/threads?show=all`)).json()).threads;
-  assert.deepEqual(list.find((t) => t.id === a.id).labels, ['hotfix', 'billing']);
-  const vocab = (await (await fetch(`${base}/api/ask/labels`)).json()).labels;
-  assert.deepEqual(vocab.filter((l) => ['hotfix', 'billing'].includes(l.label)), [{ label: 'billing', count: 2 }, { label: 'hotfix', count: 1 }]);
-  // the same refusals as PUT /api/runs/:id/labels
-  for (const [body, msg] of [[{}, /labels must be a list of strings/], [{ labels: [7] }, /a label must be a string/], [{ labels: ['x'.repeat(33)] }, /at most 32 characters/], [{ labels: [''] }, /a label needs a word/]]) {
-    r = await put(a.id, body);
-    assert.equal(r.status, 400, JSON.stringify(body));
-    assert.match((await r.json()).error, msg);
-  }
-  assert.equal((await put('ask_0000beef', { labels: ['x'] })).status, 404);
-  assert.equal((await put('nope', { labels: ['x'] })).status, 400);
-  // clearing
-  assert.deepEqual(await (await put(a.id, { labels: [] })).json(), { labels: [], changed: true });
-  assert.deepEqual((await (await fetch(`${base}/api/ask/threads/${a.id}`)).json()).thread.labels, []);
-  const after = (await (await fetch(`${base}/api/ask/labels`)).json()).labels;
-  assert.equal(after.find((l) => l.label === 'hotfix'), undefined, 'a label on no chat leaves the list');
-  // an archived chat's labels are not offered
-  await patch(`/api/ask/threads/${b.id}`, { archived: true });
-  assert.equal((await (await fetch(`${base}/api/ask/labels`)).json()).labels.find((l) => l.label === 'billing'), undefined);
+test('designs=1 (the list beside Design): only chats with a design, a chat that started one included; total and counts count those', async () => {
+  const store = await import('../src/core/ask/store.mjs');
+  const designs = await import('../src/core/design/store.mjs');
+  const own = store.createThread({ title: 'designs own chat' });        // the Design button's chat (designs.thread_id)
+  const asked = store.createThread({ title: 'designs asking chat' });   // a chat whose start_design attached the design to it
+  const plain = store.createThread({ title: 'designs plain chat' });
+  designs.updateDesign(designs.createDesign({ kind: 'web' }).id, { threadId: own.id });
+  designs.updateDesign(designs.createDesign({ kind: 'web', originThreadId: asked.id }).id, { threadId: asked.id });
+  designs.createDesign({ kind: 'web', originThreadId: plain.id });       // asked for by a chat but attached to none
+  store.setArchived(asked.id, true);
+  const all = await (await fetch(`${base}/api/ask/threads?show=all&limit=200`)).json();
+  const mine = await (await fetch(`${base}/api/ask/threads?show=all&limit=200&designs=1`)).json();
+  const ids = mine.threads.map((t) => t.id);
+  assert.ok(ids.includes(own.id), 'the design\'s own chat');
+  assert.ok(!ids.includes(plain.id), 'a chat with no design attached is left out');
+  assert.ok(mine.threads.every((t) => typeof t.designId === 'string'), 'every row has its design');
+  assert.ok(all.threads.some((t) => t.id === plain.id), 'without designs=1 every chat is listed');
+  assert.equal(mine.total, mine.threads.length, 'total counts design chats only');
+  assert.equal(mine.counts.all, mine.threads.length);
+  const archived = await (await fetch(`${base}/api/ask/threads?show=archived&limit=200&designs=1`)).json();
+  assert.deepEqual(archived.threads.map((t) => t.id).filter((id) => id === asked.id), [asked.id], 'an archived design chat under Archived');
+  assert.equal(archived.counts.archived, archived.threads.length, 'Archived counts design chats only');
+  assert.ok(all.counts.all > mine.counts.all, 'every chat outnumbers the design chats');
+});
+
+test('DELETE /api/ask/threads/:id broadcasts ask-thread-deleted naming the chat; a 404 sends none', async () => {
+  const store = await import('../src/core/ask/store.mjs');
+  const msgs = [];
+  const ws = new WebSocket(wsBase, { headers: { host: '127.0.0.1', origin: 'http://127.0.0.1' } });
+  ws.on('message', (d) => { try { msgs.push(JSON.parse(String(d))); } catch { /* ignore */ } });
+  await new Promise((res, rej) => { ws.on('open', res); ws.on('error', rej); });
+  const deleted = () => msgs.filter((x) => x.type === 'ask-thread-deleted');
+  const settle = () => new Promise((r) => setTimeout(r, 60));
+  assert.equal((await del('/api/ask/threads/ask_00000000')).status, 404);
+  const { id } = store.createThread();
+  assert.equal((await del(`/api/ask/threads/${id}`)).status, 200);
+  await settle();
+  assert.deepEqual(deleted(), [{ type: 'ask-thread-deleted', threadIds: [id] }], 'one frame, threadId-less; none for the 404');
+  ws.close();
 });

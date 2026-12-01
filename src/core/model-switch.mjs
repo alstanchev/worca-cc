@@ -25,6 +25,8 @@ import { getEngine } from './engines/index.mjs';
 
 /** The four switchable cell fields ('' = inherit the default). */
 export const SWITCH_FIELDS = Object.freeze(['model', 'effort', 'subagentModel', 'subagentEffort']);
+/** The model source (workflows.mjs modelSource) of a model a switch set: the run's own pick, a person's choice. */
+export const SWITCHED_MODEL_SOURCE = 'run';
 
 export class ModelSwitchError extends Error {
   /**
@@ -166,24 +168,28 @@ export function switchableStages({ manifest, steps, active, held, ready } = {}) 
         label: n.label || n.key || n.id,
         ...pick(n),
         fanOut: !!n.fanOut,
+        // The step's own harness, only when its cell pins one off the run's (manifest.mjs cell.engine): its switch is
+        // checked against that harness (validateChanges), as the run spawns it there (run-harness _stepEngine).
+        ...(typeof n.engine === 'string' && n.engine ? { engine: n.engine } : {}),
         state,
         switchable: state !== 'running' && state !== 'completed',
       };
     });
 }
 
-/** '' when `change` may be applied to `cell` on a run on `engine`. Only TOUCHED fields are checked; a
+/** '' when `change` may be applied to `cell` on a run on `engine` (`pinned`: the step's own harness, not the run's:
+ *  only the wording differs). Only TOUCHED fields are checked; a
  *  model/effort touch checks the MERGED pair (setNodeModel's rules, config.mjs). A model the engine
  *  cannot run is refused: the harness would drop it at spawn (run-harness _engineModel) and run its default; likewise an effort on a model the engine
  *  cannot run, which the harness drops (_nodeModelPair). */
-export function stageChangeError(cell, change, models, { engine = 'claude' } = {}) {
+export function stageChangeError(cell, change, models, { engine = 'claude', pinned = false } = {}) {
   const next = { ...pick(cell), ...change };
   const efforts = effortsOfEngine(engine);
   if ('model' in change || 'effort' in change) {
     const entry = next.model ? models.find((m) => m.id === next.model) : null;
     if (next.model && !entry) return `unknown model "${next.model}"`;
     if (entry && !runsOn(entry, engine) && ('model' in change || next.effort)) {
-      return `model "${entry.id}" runs on ${harnessesLabel(entry)}, not on ${engineLabel(engine)} (this run's engine)`;
+      return `model "${entry.id}" runs on ${harnessesLabel(entry)}, not on ${engineLabel(engine)} (${pinned ? "this step's harness" : "this run's engine"})`;
     }
     if (next.effort) {
       if (!efforts.includes(next.effort)) return `unknown effort "${next.effort}" on ${engineLabel(engine)}`;
@@ -222,6 +228,10 @@ export function applyModelSwitch(manifest, changes) {
     const after = { ...before, ...change };
     if (SWITCH_FIELDS.every((f) => before[f] === after[f])) continue;
     Object.assign(cell, after);
+    // #1450: who chose the model travels with it. A switched model is a person's pick for this run ('run',
+    // workflows.mjs modelSource), never the Worca default it replaced: the premium gate (model-guard.mjs) and the
+    // spawn pair (run-harness _nodeModelPair) read the source. An effort or sub-agent change keeps the source.
+    if (before.model !== after.model) cell.modelSource = SWITCHED_MODEL_SOURCE;
     changed.push({ nodeId: cell.id, label: cell.label || cell.key || cell.id, before, after });
   }
   // manifest.mjs copies model/effort into steps[].nodes[] (live v2 readers): keep them in step.
@@ -270,7 +280,7 @@ export function validateChanges(stages, changes, models, { engine = 'claude' } =
     const stage = byId.get(nodeId);
     if (!stage) throw new ModelSwitchError('UNKNOWN_STAGE', `no agent stage "${nodeId}" in this run`, 400);
     const change = normalizeChange(raw, nodeId);
-    const issue = stageChangeError(stage, change, models, { engine });
+    const issue = stageChangeError(stage, change, models, { engine: stage.engine || engine, pinned: !!stage.engine && stage.engine !== engine });
     if (issue) throw new ModelSwitchError('INVALID_SELECTION', `${stage.label}: ${issue}`, 400);
     out[nodeId] = change;
   }

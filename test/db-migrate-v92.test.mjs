@@ -15,7 +15,7 @@ const fresh = () => { const db = new DatabaseSync(':memory:'); migrate(db); retu
 test('a fresh DB has the C-9 tables and indexes', () => {
   const db = fresh();
   assert.ok(SCHEMA_VERSION >= 92);
-  assert.deepEqual(cols(db, 'designs'), ['id', 'title', 'kind', 'fast', 'project_key', 'thread_id', 'engine', 'status', 'current_build', 'version', 'created_by', 'created_at', 'updated_at', 'models_json', 'pictures', 'sound_json']);
+  assert.deepEqual(cols(db, 'designs'), ['id', 'title', 'kind', 'fast', 'project_key', 'thread_id', 'engine', 'status', 'current_build', 'version', 'created_by', 'created_at', 'updated_at', 'models_json', 'pictures', 'sound_json', 'origin_thread_id']);
   assert.deepEqual(cols(db, 'design_builds'), ['id', 'design_id', 'round', 'kind', 'status', 'brief', 'fast', 'reason', 'sections_json', 'agents_total', 'layers', 'cost_usd', 'started_at', 'ended_at', 'created_by']);
   assert.deepEqual(cols(db, 'design_agents'), ['id', 'build_id', 'role', 'section_id', 'job', 'engine', 'model', 'effort', 'session_id', 'status', 'cost_usd', 'cost_known', 'tokens', 'asks', 'started_at', 'ended_at', 'error']);
   assert.deepEqual(cols(db, 'design_cost_ledger'), ['id', 'design_id', 'build_id', 'agent_id', 'amount_usd', 'model', 'ts']);
@@ -69,7 +69,6 @@ test('a DB stamped 89 to 92 by Design\'s previous numbering (the Design tables, 
   for (const stamp of [89, 90, 91, 92]) {
     const db = fresh();
     db.exec(`ALTER TABLE req_features DROP COLUMN model_json; ALTER TABLE req_briefs DROP COLUMN made_cost_kind;
-      ALTER TABLE ask_threads DROP COLUMN labels; ALTER TABLE pipelines DROP COLUMN cost_cap_usd;
       ${stamp < 90 ? 'ALTER TABLE designs DROP COLUMN models_json;' : ''}
       ${stamp < 91 ? 'DROP TABLE design_pictures; ALTER TABLE designs DROP COLUMN pictures;' : ''}
       ${stamp < 92 ? 'ALTER TABLE designs DROP COLUMN sound_json;' : ''} PRAGMA user_version = ${stamp}`);
@@ -78,8 +77,6 @@ test('a DB stamped 89 to 92 by Design\'s previous numbering (the Design tables, 
     assert.equal(version(db), SCHEMA_VERSION);
     assert.ok(cols(db, 'req_features').includes('model_json'), "9c's v89 column");
     assert.ok(cols(db, 'req_briefs').includes('made_cost_kind'), "9c's v89 column");
-    assert.ok(cols(db, 'ask_threads').includes('labels'), "Stillhet's v90 column");
-    assert.ok(cols(db, 'pipelines').includes('cost_cap_usd'), "Stillhet's v91 column");
     for (const c of ['models_json', 'pictures', 'sound_json']) assert.ok(cols(db, 'designs').includes(c), c);
     assert.ok(cols(db, 'design_pictures').length);
     assert.equal(db.prepare('SELECT title FROM designs').get().title, 't');

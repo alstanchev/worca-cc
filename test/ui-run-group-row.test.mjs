@@ -43,7 +43,10 @@ test('a member run in the Chat run panel keeps no breadcrumb, no Group row and n
   await ctx.settle();
   const screen = await openPanel(ctx, 'r1');
   assert.equal(screen.dataset.presentation, 'panel');
-  assert.equal(screen.querySelector('.rd-glance').hidden, true, 'the panel never shows the glance (Details only)');
+  // One level: no glance; the run card is the Overview tab's body, inside Details, as on the page.
+  assert.equal(screen.dataset.mode, 'details');
+  assert.equal(screen.querySelector(':scope > .rd-glance'), null, 'no glance level beside Details');
+  assert.ok(screen.querySelector('.rd-details .rd-glance .rd-sheet'), 'the card sits in the Overview tab');
   assert.equal(screen.querySelector('.rd-page-head .kind-chip'), null, 'no kind chip');
   const g = screen.querySelector('.rd-kv [data-fact="group"]');
   assert.equal(g.hidden, true, 'no Group row in the panel either');
@@ -124,7 +127,7 @@ test('s2: a feature run built on Run 1\'s branch reads "Merged into dev" in its 
   await openDetail(ctx, '');
   await settle(ctx.window, 6);
   const route = ctx.window.document.querySelector('#hist-detail .hd-glance .rd-route');
-  assert.equal(text(route.querySelector('.rd-route-fold')), 'Merged into dev · o/r#915');
+  assert.equal(text(route.querySelector('.rd-route-fold-tx')), 'Merged into dev · o/r#915');
   route.querySelector('.rd-route-toggle').click();
   assert.equal(text(route.querySelector('ol .rd-route-row:last-child .rd-route-place')), 'dev');
   assert.ok(!route.textContent.includes('feat/run-1'), 'Run 1\'s branch appears nowhere in the route');

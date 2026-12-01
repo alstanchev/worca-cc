@@ -16,7 +16,7 @@ import { createAskTurn, humanErrorText } from '../src/core/ask/turn.mjs';
 import { normalizingOnEvent } from '../src/core/engines/claude-events.mjs';
 import {
   createThread, appendMessage, getMessage, getThread,
-  updateThread, setThreadTitle, deleteThread, addAttachment,
+  updateThread, setThreadTitle, deleteThread, addAttachment, addThreadTotals,
 } from '../src/core/ask/store.mjs';
 import { proposalFor } from './helpers/auto-proposal-fixture.mjs';
 import { scopeRefusalText } from '../src/core/ask/scope.mjs';
@@ -111,6 +111,105 @@ test('happy path: frames ordered, session stored immediately, row + totals persi
   const done = frames.at(-1);
   assert.equal(done.status, 'done');
   assert.deepEqual(done.threadTotals, totals);
+});
+
+// #1479: Claude Code's total_cost_usd is the session's running total and --resume restores it into the next turn's
+// result, so each turn books only what it added; the thread keeps the last total per session (totals.sessionCost).
+test('a resumed turn books what it added to the session\'s running total, not the total (#1479)', async () => {
+  const thread = createThread();
+  const booked = [];
+  const turnOn = async (resumeSessionId, results) => {
+    const user = appendMessage(thread.id, { role: 'user', text: 'q' });
+    const asst = appendMessage(thread.id, { role: 'assistant', text: '', status: 'streaming' });
+    const { turn, frames } = makeTurn({ thread, user, asst }, { resumeSessionId }, {
+      recordAskCost: (row) => booked.push(row.amountUsd),
+      runClaudeImpl: async (opts) => {
+        opts.onEvent({ type: 'session', sessionId: results[0].session_id });
+        say(opts.onEvent, 'msg_1', 'answer');
+        for (const r of results) push(opts.onEvent, RESULT(r));
+        return { text: 'answer', exitCode: 0 };
+      },
+    });
+    await turn.run();
+    return { row: getMessage(asst.id), done: frames.find((f) => f.type === 'ask-done') };
+  };
+  const t1 = await turnOn(null, [{ total_cost_usd: 0.05 }]);
+  assert.equal(t1.row.costUsd, 0.05, 'a fresh session: the whole total is the first turn');
+  assert.deepEqual(getThread(thread.id).totals.sessionCost, { sessionId: 'sess-1', usd: 0.05 });
+  const t2 = await turnOn('sess-1', [{ total_cost_usd: 0.08 }]);
+  assert.equal(t2.row.costUsd, 0.03, 'the resumed turn: 0.08 − 0.05');
+  assert.equal(t2.done.costUsd, 0.03);
+  assert.equal(t2.done.threadTotals.costUsd, 0.08, 'the chat total equals the session total, never 0.13');
+  const t3 = await turnOn('sess-1', [{ total_cost_usd: 0.1 }, { total_cost_usd: 0.12 }]);
+  assert.equal(t3.row.costUsd, 0.04, 'a re-woken process adds its share, never the running total twice');
+  const t4 = await turnOn(null, [{ session_id: 'sess-2', total_cost_usd: 0.02 }]);
+  assert.equal(t4.row.costUsd, 0.02, 'a replaced session (resume fallback) starts from nothing');
+  assert.deepEqual(booked, [0.05, 0.03, 0.04, 0.02], 'the budget ledger books the same figures');
+  const totals = getThread(thread.id).totals;
+  assert.equal(totals.costUsd, 0.14);
+  assert.deepEqual(totals.sessionCost, { sessionId: 'sess-2', usd: 0.02 });
+});
+
+// #1479: --max-budget-usd counts the whole session, earlier turns included (session-host HOST_BUDGET_IS_CUMULATIVE), so
+// a turn that resumes the baseline's session gets the cap plus that total; the resume-fallback retry is a fresh session.
+test('--max-budget-usd on a resumed session is the per-turn cap plus the session\'s booked total (#1479)', async () => {
+  const flagFor = async (resumeSessionId, { dead = false } = {}) => {
+    const thread = createThread();
+    addThreadTotals(thread.id, { costUsd: 0.55, usage: null, sessionCost: { sessionId: 'sess-1', usd: 0.55 } });
+    const user = appendMessage(thread.id, { role: 'user', text: 'q' });
+    const asst = appendMessage(thread.id, { role: 'assistant', text: '', status: 'streaming' });
+    const flags = [];
+    const { turn } = makeTurn({ thread, user, asst }, { resumeSessionId }, {
+      askLimits: () => ({ maxTurns: 7, maxBudgetUsd: 0.5 }),
+      runClaudeImpl: async (opts) => {
+        flags.push(opts.maxBudgetUsd);
+        if (dead && flags.length === 1) {
+          push(opts.onEvent, RESULT({ subtype: 'error_during_execution', is_error: true, total_cost_usd: 0, errors: [`No conversation found with session ID: ${resumeSessionId}`] }));
+          throw new Error(`claude exited with code 1: No conversation found with session ID: ${resumeSessionId}`);
+        }
+        opts.onEvent({ type: 'session', sessionId: 'fresh-sid' });
+        say(opts.onEvent, 'msg_1', 'answer');
+        push(opts.onEvent, RESULT({ session_id: 'fresh-sid', total_cost_usd: 0.01 }));
+        return { text: 'answer', exitCode: 0 };
+      },
+    });
+    await turn.run();
+    return flags;
+  };
+  assert.deepEqual(await flagFor('sess-1'), [1.05], 'the resumed session restores 0.55: the turn still gets its 0.5');
+  assert.deepEqual(await flagFor('sess-1', { dead: true }), [1.05, 0.5], 'the resume-fallback retry runs a fresh session: the raw cap');
+  assert.deepEqual(await flagFor('sess-other'), [0.5], 'a session the baseline does not belong to: the raw cap');
+  assert.deepEqual(await flagFor(null), [0.5], 'a new session: the raw cap');
+});
+
+test('hands-free <spoken> block: the stored row and ask-done carry the clean text; ask-spoken streams before the first ask-delta', async () => {
+  const s = seed();
+  const raw = '<spoken>Two runs failed.</spoken>\n\nTwo runs **failed** today.';
+  const delta = (text) => push(opts0.onEvent, { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } }, parent_tool_use_id: null });
+  let opts0 = null;
+  const { turn, frames } = makeTurn(s, {}, {
+    runClaudeImpl: async (opts) => {
+      opts0 = opts;
+      opts.onEvent({ type: 'session', sessionId: 'sess-1' });
+      push(opts.onEvent, { type: 'stream_event', event: { type: 'message_start', message: { id: 'msg_1', role: 'assistant', content: [], usage: { input_tokens: 1, output_tokens: 1 } } }, parent_tool_use_id: null });
+      delta('<spoken>Two runs ');
+      delta('failed.</spoken>\n\nTwo runs **failed** today.');
+      say(opts.onEvent, 'msg_1', raw);
+      push(opts.onEvent, RESULT());
+      return { text: raw, exitCode: 0 };
+    },
+  });
+  const out = await turn.run();
+  assert.equal(out.status, 'done');
+  const row = getMessage(s.asst.id);
+  assert.equal(row.text, 'Two runs **failed** today.');
+  assert.equal(frames.at(-1).type, 'ask-done');
+  assert.equal(frames.at(-1).text, row.text);
+  const types = frames.map((f) => f.type);
+  assert.ok(types.includes('ask-spoken'), types.join(','));
+  assert.ok(types.indexOf('ask-spoken') < types.indexOf('ask-delta'), types.join(','));
+  assert.equal(frames.filter((f) => f.type === 'ask-spoken').map((f) => f.text).join(''), 'Two runs failed.');
+  assert.equal(frames.filter((f) => f.type === 'ask-delta').map((f) => f.text).join(''), row.text);
 });
 
 test('session: the init frame\'s session event does not store the id a second time', async () => {
@@ -462,6 +561,54 @@ test('card proposals (metrics, workspace, away, web): the parent re-validates th
       assert.deepEqual(mid.filter((b) => b.kind === 'card').map((b) => [b.state, b.card.type, b.card.kind]), [['proposed', 'proxy', 'settings'], ['proposed', 'proxy', 'flag']]);
       assert.ok(mid.some((b) => b.kind === 'notice' && b.text === 'Proxy change rejected: nothing to change'));
     } },
+    { name: 'MCP cards: the re-validation gets the chat pin (an import reads the pinned project\'s files)', run: async () => {
+      const s = seed();
+      const opts = [];
+      const { turn } = makeTurn(s, { pinnedScope: { projectKey: 'demo-00000001' } }, {
+        validateMcpChange: async (inp, o) => { opts.push(o); return { ok: true, card: { type: 'mcp', kind: 'import', summary: 'p' } }; },
+        runClaudeImpl: async (o) => {
+          awayCall(o.onEvent, 1, 'mcp__worca__propose_mcp_change', { kind: 'import', servers: ['cursor:user:x'] }, '{"ok":true,"card":{"type":"mcp"}}');
+          for (let i = 0; i < 2; i++) await new Promise((r) => setImmediate(r));
+          push(o.onEvent, RESULT());
+          return { text: '', exitCode: 0 };
+        },
+      });
+      await turn.run();
+      assert.deepEqual(opts, [{ pin: { projectKey: 'demo-00000001' } }]);
+    } },
+    { name: 'MCP cards: the parent mints from its own re-validation; a refusal or a thrown reader error is a scrubbed notice', run: async () => {
+      const s = seed();
+      const TOKEN = 'ghp_' + 'a'.repeat(36);
+      const seen = [];
+      let mid = null;
+      const { turn } = makeTurn(s, {}, {
+        validateMcpChange: async (inp) => {
+          seen.push(inp);
+          if (inp.name === 'boom') throw new Error('read failed ' + TOKEN);
+          return inp.name === 'github' ? { ok: true, card: { type: 'mcp', summary: 'parent' } } : { ok: false, errors: ['the name "x" is taken'] };
+        },
+        runClaudeImpl: async (opts) => {
+          const child = '{"ok":true,"card":{"type":"mcp","summary":"child"}}';
+          awayCall(opts.onEvent, 1, 'mcp__worca__propose_mcp_change', { kind: 'add', name: 'github' }, child);
+          awayCall(opts.onEvent, 2, 'mcp__worca__propose_mcp_change', { kind: 'add', name: 'x' }, child);
+          awayCall(opts.onEvent, 3, 'mcp__worca__propose_mcp_change', { kind: 'add', name: 'boom' }, child);
+          awayCall(opts.onEvent, 4, 'mcp__worca__propose_mcp_change', { kind: 'add', name: 'github' }, '{"ok":false,"errors":["x"]}');
+          for (let i = 0; i < 4; i++) await new Promise((r) => setImmediate(r));
+          mid = getMessage(s.asst.id).blocks;
+          push(opts.onEvent, RESULT());
+          return { text: '', exitCode: 0 };
+        },
+      });
+      await turn.run();
+      assert.equal(seen.length, 3, 'a child {ok:false} is never re-validated');
+      const cards = mid.filter((b) => b.kind === 'card');
+      assert.deepEqual(cards.map((b) => [b.state, b.card.type, b.card.summary]), [['proposed', 'mcp', 'parent']]);
+      assert.ok(mid.some((b) => b.kind === 'notice' && b.text === 'MCP server change rejected: the name "x" is taken'));
+      const thrown = mid.find((b) => b.kind === 'notice' && b.text.startsWith('MCP server change rejected: read failed'));
+      assert.ok(thrown, JSON.stringify(mid));
+      assert.ok(thrown.text.includes('••••'));
+      assert.equal(JSON.stringify(mid).includes(TOKEN), false);
+    } },
   ]);
 });
 
@@ -663,6 +810,20 @@ test('a classified error persists a human notice (errorClass + detail, on the as
       assert.ok(Array.isArray(last.blocks), 'ask-error carries the terminal blocks');
       assert.ok(last.blocks.some((b) => b && b.kind === 'notice' && b.errorClass === 'model'),
         'the classified notice is among the frame blocks');
+    } },
+    { name: 'a Claude Code that is not installed: the notice says so, not "endpoint unreachable"', run: async () => {
+      const s = seed();
+      const why = 'Claude Code is not installed: /nowhere/claude was not found. Install it, or set WORCA_CLAUDE_BIN to its path.';
+      const raw = '/nowhere/claude error: spawn /nowhere/claude ENOENT';
+      const { turn, frames } = makeTurn(s, {}, {
+        runClaudeImpl: async () => { throw Object.assign(new Error(raw), { errorClass: 'network', notInstalled: why }); },
+      });
+      await turn.run();
+      assert.equal(frames.at(-1).errorClass, 'network', 'the class is unchanged');
+      const notice = getMessage(s.asst.id).blocks.find((b) => b && b.kind === 'notice' && b.errorClass === 'network');
+      assert.equal(notice.text, why);
+      assert.equal(notice.claudeSetup, true, 'the notice links Connect Claude Code');
+      assert.equal(notice.detail, raw);
     } },
     { name: 'an unclassified error persists NO notice block (raw message stays the only evidence)', run: async () => {
       const s = seed();
@@ -1935,6 +2096,45 @@ test('agent mode off, or relay mode: the bridge is never asked and the mcp json 
     await turn.run();
     assert.equal(called, 0);
     assert.ok(!('WORCA_ASK_COMMANDS' in cfg.mcpServers.worca.env));
+  }
+});
+
+// ── Tool panel tabs (issue 1064 slice 3) ──────────────────────────────────────────────────────────────
+test('tab tools: the bridge URL rides the mcp json, the token only spawnEnv; disposed when the turn ends', async () => {
+  const s = seed();
+  let raw = null; let spawnEnv = null; const asked = []; let disposed = 0;
+  const { turn } = makeTurn(s, {}, {
+    tabsBridge: (o) => { asked.push(o); return { url: 'http://127.0.0.1:4317/api/ask/tabs', token: 'TOKEN-1064-tabs', dispose: () => { disposed += 1; } }; },
+    runClaudeImpl: async (opts) => {
+      raw = readFileSync(opts.mcpConfigPath, 'utf8');
+      spawnEnv = opts.spawnEnv;
+      throw Object.assign(new Error('claude exited with code 1: boom'), { errorClass: 'api' });
+    },
+  });
+  await turn.run();
+  assert.deepEqual(asked, [{ threadId: s.thread.id }]);
+  assert.equal(JSON.parse(JSON.parse(raw).mcpServers.worca.env.WORCA_ASK_TABS).url, 'http://127.0.0.1:4317/api/ask/tabs');
+  assert.ok(!raw.includes('TOKEN-1064-tabs'), 'the token never lands on disk');
+  assert.equal(spawnEnv.ASK_TABS_TOKEN, 'TOKEN-1064-tabs');
+  assert.equal(disposed, 1, 'the token ends with the turn');
+  assert.equal(turn.tabsBridge, null);
+});
+
+test('tab tools: no bridge dep, or relay mode: the bridge is never asked and the mcp json has no tabs key', async () => {
+  for (const deps of [{}, { agentRelay: () => ({ url: 'http://127.0.0.1:1/api/ask/relay', token: 'r', dispose() {} }) }]) {
+    const s = seed();
+    let cfg = null; let called = 0;
+    const { turn } = makeTurn(s, {}, {
+      ...deps,
+      ...('agentRelay' in deps ? { tabsBridge: () => { called += 1; return { url: 'u', token: 't', dispose() {} }; } } : {}),
+      runClaudeImpl: async (opts) => {
+        cfg = JSON.parse(readFileSync(opts.mcpConfigPath, 'utf8'));
+        throw Object.assign(new Error('claude exited with code 1: boom'), { errorClass: 'api' });
+      },
+    });
+    await turn.run();
+    assert.equal(called, 0);
+    assert.ok(!('WORCA_ASK_TABS' in cfg.mcpServers.worca.env));
   }
 });
 

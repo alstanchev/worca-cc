@@ -2,173 +2,76 @@
 // the body of register() was moved verbatim from ui/server.mjs. Edit it here from now on.
 import { DIRECTION_MAX_CHARS } from '../../../src/core/directions.mjs';
 import { engineLocks } from '../../../src/core/engines/readiness.mjs';
-import { actorOf, byActor } from '../../../src/core/identity.mjs';
-import { appendAuditById, findPipelineRowById, listArtifacts, resolveIndexedArtifactForRow, runEngineOfRow } from '../../../src/core/artifacts.mjs';
-import { readRunCostCap } from '../../../src/core/cost-budget.mjs';
-import { getDb } from '../../../src/core/db.mjs';
-import { branchExists, commitsAhead } from '../../../src/core/git-info.mjs';
-import { FIX_WORKFLOW_ID } from '../../../src/core/pr-watch.mjs';
-import { readRunLabels } from '../../../src/core/run-labels-store.mjs';
-import { readRunTags } from '../../../src/core/run-tags-store.mjs';
-import { nextRound, roundOrigin } from '../../../src/core/shape/rounds.mjs';
+import { actorOf } from '../../../src/core/identity.mjs';
+import { readPipelineForResume } from '../../../src/core/artifacts.mjs';
+import { checkConfirmModel } from '../../../src/core/model-guard.mjs';
 import { readNightDecisions } from '../../../src/core/night/store.mjs';
 import { PLAN_ASK_KIND, planFileOf } from '../../../src/core/shape/run.mjs';
 import { savePlanToCheckout } from '../../../src/core/shape/save.mjs';
 import { StopPausedError } from '../../../src/core/stop-paused.mjs';
 import { engineRefusalFor } from '../../../src/shared/engine-switch.mjs';
-import { parseDecisionLine } from '../../../src/shared/shape/feature-log.mjs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { PLAN_TEXT_MAX, ResumeError, SETTLED_RUN, answerRun, badRequest, emitChanged, invokeStartRun, liveRunEntry, pauseRun, postDirection, prWatcherDeps, projectDirForKey, resumeRun, runs, startRunHandler, stopPausedPipeline, stopRun } from '../../server.mjs';
-
-/** Restart Build (Stillhet): the brief of a run that builds a stopped or failed task's saved plan on its kept branch. */
-const restartBrief = (plan, feature) => [
-  `Restart the Build of this task from its approved plan below, on its kept branch \`${feature}\`.`,
-  'The branch already holds the earlier attempt\'s commits: keep what is right, finish the rest, and run the tests.',
-  '', plan].join('\n');
-const restartRefusal = (res, status, code, error) => res.status(status).json({ error, code });
-const APPROVED = { plan: 'approve', concern: 'overridden' };
-const timeOf = (ts) => { const t = Date.parse(ts || ''); return Number.isFinite(t) ? t : null; };
-/** Restart Build's plan gate. decisions: [{ ts, kind, decision }] from parseDecisionLine; planAt: the newest plan
- *  artifact's time (null: a legacy row, every decision counts). The newest plan or concern decision after the plan wins:
- *  an approval (or an overridden concern) passes, anything else refuses. With none, a branch already ahead of its base
- *  built past the plan gate (a plan-review workflow) and passes; null ahead (a read failure) counts as 0. */
-export function planApproved({ decisions = [], planAt = null, aheadCount = null } = {}) {
-  const after = timeOf(planAt);
-  let newest = null;
-  for (const d of decisions) {
-    if (!d || !(d.kind in APPROVED)) continue;
-    const t = timeOf(d.ts);
-    if (t == null || (after != null && t <= after)) continue;
-    if (!newest || t >= newest.t) newest = { t, d };
-  }
-  if (newest) return APPROVED[newest.d.kind] === newest.d.decision ? { ok: true, via: 'approval' } : { ok: false };
-  return (aheadCount || 0) >= 1 ? { ok: true, via: 'built' } : { ok: false };
-}
-/** The plan and concern decision lines of a pipeline's audit, oldest first. */
-const decisionsOf = (pipelineId) => getDb().prepare('SELECT ts, text FROM pipeline_events WHERE pipeline_id = ? ORDER BY id').all(pipelineId)
-  .map((e) => { const d = parseDecisionLine(e.text); return d ? { ts: e.ts, kind: d.kind, decision: d.decision } : null; }).filter(Boolean);
-const planTimeOf = (pipelineId) => getDb().prepare("SELECT MAX(created_at) AS at FROM artifacts WHERE pipeline_id = ? AND kind = 'plan'").get(pipelineId)?.at || null;
-/** Pause after this step (Stillhet): the run keeps going until no step is in flight, then pauses as pauseRun does. */
-function pauseAfterStepRun(runId, by = 'local') {
-  const entry = runs.get(runId);
-  const ok = typeof entry?.orch?.pauseAfterStep === 'function' ? entry.orch.pauseAfterStep(by || 'local') : false;
-  if (ok === 'already') throw Object.assign(new Error('a pause after this step is already on its way'), { code: 'ALREADY_PAUSING' });
-  if (!ok) throw Object.assign(new Error('cannot pause in the current state'), { code: 'CANNOT_PAUSE' });
-  entry.lastAction = { kind: 'pause', by: by || 'local', at: new Date().toISOString() };
-}
-/** Restart Build presses in flight, by round origin: a second press answers RESTART_BUSY until the first has started. */
-const restarting = new Set();
-const mockOfRow = (row) => { try { return JSON.parse(row.resume_point || 'null')?.mock === true; } catch { return false; } };
+import { rerunOfGuard } from './rerun.mjs';
+import { PLAN_TEXT_MAX, ResumeError, SETTLED_RUN, answerRun, badRequest, liveRunEntry, pauseRun, postDirection, resumeRun, runs, startRunHandler, stopPausedPipeline, stopRun } from '../../server.mjs';
 
 export function register(app) {
-app.post('/api/run', startRunHandler);
-
-// POST /api/runs/:id/restart-build (id = the pipeline id) -> { runId, pipelineId }: a stopped or failed task's Build again,
-// as a new round on its kept branch (plans/rail/task-engine-additions.md). A paused task resumes instead (POST /api/resume).
-app.post('/api/runs/:id/restart-build', async (req, res) => {
-  let lock = null;
-  try {
-    const row = findPipelineRowById(req.params.id);
-    if (!row || row.archived_at) return res.status(404).json({ error: 'pipeline not found' });
-    if (row.status !== 'stopped' && row.status !== 'error') {
-      return restartRefusal(res, 409, 'NOT_STOPPED', 'Only a stopped or failed task can restart Build; a paused one resumes.');
-    }
-    if (row.target === 'workspace' || row.workspace_key) {
-      return restartRefusal(res, 409, 'WORKSPACE', 'Restart Build is not offered for a workspace task yet.');
-    }
-    // One restart per task at a time: reserved before the first await, released once the run has started (or refused).
-    const origin = roundOrigin(row.id);
-    if (restarting.has(origin)) return restartRefusal(res, 409, 'RESTART_BUSY', 'Build is already restarting for this task.');
-    restarting.add(origin); lock = origin;
-    const planArt = (await listArtifacts(row.id)).filter((a) => a.kind === 'plan').at(-1);
-    const plan = planArt ? await resolveIndexedArtifactForRow(row, planArt.relPath) : null;
-    if (!plan?.text?.trim()) return restartRefusal(res, 409, 'NO_PLAN', 'This task has no saved plan to build from.');
-    let branch = null; try { branch = JSON.parse(row.branch || 'null'); } catch { /* none */ }
-    const projectDir = await projectDirForKey(row.project_key);
-    if (!projectDir || !branch?.feature || !(await branchExists(projectDir, branch.feature))) {
-      return restartRefusal(res, 409, 'NO_BRANCH', 'This task\'s branch is gone, so Build cannot restart on it.');
-    }
-    // An unapproved plan never builds (D5): an approval newer than the newest plan, or a branch already past the gate.
-    const aheadCount = branch.source ? await commitsAhead(projectDir, branch.source, branch.feature) : null;
-    const decisions = decisionsOf(origin); const planAt = planTimeOf(row.id);   // read after the awaits: a decision written meanwhile counts
-    if (!planApproved({ decisions, planAt, aheadCount }).ok) {
-      return restartRefusal(res, 409, 'PLAN_NOT_APPROVED', 'This task\'s plan was never approved, so Build cannot restart from it; approve the plan first.');
-    }
-    // A run already on the branch (an earlier restart round, a PR fix run) holds it: a second start would fight over it.
-    if (prWatcherDeps.liveOnBranch({ projectDir, branch: branch.feature })) {   // dev's rule: live, paused, finishing, or a terminal resolve
-      return restartRefusal(res, 409, 'BUSY', 'Another run is working on this task\'s branch; wait for it to finish.');
-    }
-    const tags = readRunTags(row.id); const labels = readRunLabels(row.id);
-    const body = {
-      projectDir,
-      title: `Restart Build: ${row.title || branch.feature}`.slice(0, 200),
-      prompt: restartBrief(plan.text, branch.feature),
-      workflowId: FIX_WORKFLOW_ID,
-      humanInLoop: false,
-      ...(branch.source ? { sourceBranch: branch.source } : {}),
-      featureBranch: branch.feature,
-      syncBeforeStart: false,
-      ...(row.guardrails_id ? { guardrailsId: row.guardrails_id } : {}),
-      engine: runEngineOfRow(row),
-      ...(mockOfRow(row) ? { mock: true } : {}),
-      ...(tags.length ? { tags } : {}),
-      ...(labels.length ? { labels } : {}),
-    };
-    const by = actorOf(req);
-    const out = await invokeStartRun(body, null, { startedBy: by, runCostCapUsd: readRunCostCap(row.id),
-      roundOf: { pipelineId: origin, round: nextRound(origin), request: 'restart Build', by: 'restart' } });
-    if (out.status !== 200 || !out.body?.runId) return res.status(out.status === 200 ? 500 : out.status).json(out.body || { error: 'the run did not start' });
-    appendAuditById(row.id, `Restarted Build on \`${branch.feature}\` as a new round${byActor(by)}.`, { actor: by });
-    emitChanged('pipelines-changed', 'updated');
-    res.json({ runId: out.body.runId, pipelineId: runs.get(out.body.runId)?.pipelineId || null });
-  } catch (err) { if (!res.headersSent) res.status(500).json({ error: err?.message || String(err) }); }
-  finally { if (lock) restarting.delete(lock); }
-});
+app.post('/api/run', rerunOfGuard, startRunHandler);
 
 // ---------------------------------------------------------------------------
 // POST /api/answer  -> resolve a pending question for a run
 // body: { runId, id, payload }
 // ---------------------------------------------------------------------------
-app.post('/api/answer', (req, res) => {
+app.post('/api/answer', async (req, res) => {
   const { runId, id, payload } = req.body || {};
   if (!runId || !runs.has(runId)) return badRequest(res, 'unknown runId');
   if (!id) return badRequest(res, 'question id is required');
   try {
-    answerRun(runId, id, payload, actorOf(req));
-    res.json({ ok: true });
+    const out = await answerRun(runId, id, payload, actorOf(req));
+    res.json({ ok: true, ...(out && out.held ? { held: true } : {}) });   // small runs C3: a stop's answer waits its turn
   } catch (err) {
     // Gate 3 (ask forms, spec §5): the answer was validated and refused, so the
     // question stays OPEN and the client gets the field errors to mark up. Every
     // other failure keeps its 500.
+    if (err && err.code === 'STOP_HELD') return res.status(409).json({ error: err.message, code: 'STOP_HELD' });
+    if (err && err.code === 'STOP_ANSWERED') return res.status(409).json({ error: err.message, code: 'STOP_ANSWERED' });   // one stop, one answer
+    if (err && err.code === 'STALE') return res.status(409).json({ error: err.message, code: 'STALE' });   // a stop that changed under the answer
+    if (err && err.code === 'TAKE_IN_REFUSED') return res.status(409).json({ error: err.message, code: 'TAKE_IN_REFUSED' });   // slice 3: the finished work could not be taken in
     if (err && err.code === 'INVALID_ANSWER') {
-      return res.status(422).json({ error: 'invalid answer', errors: Array.isArray(err.errors) ? err.errors : [] });
+      // A Verifier gap stop's refusal (status 422) names its gap: say it; other forms keep the generic word.
+      return res.status(422).json({ error: err.status === 422 && err.message ? err.message : 'invalid answer', errors: Array.isArray(err.errors) ? err.errors : [] });
     }
     res.status(500).json({ error: err && err.message ? err.message : String(err) });
   }
 });
 
 // POST /api/runs/:id/answer  -> answer the run's plan approval stop (shape-it-first D2/D10)
-// body: { id, decision: 'approve'|'revise'|'stop', feedback?, source?, conflicts?, decisions? } (the picks validatePlanAnswer checks).
-app.post('/api/runs/:id/answer', (req, res) => {
+// body: { id, decision: 'approve'|'revise'|'stop', feedback?, source?, edits?, approveEach?, openObjections? }.
+app.post('/api/runs/:id/answer', async (req, res) => {
   const runId = req.params.id;
   const entry = runs.get(runId);
   if (!entry) return res.status(404).json({ error: 'unknown run' });
-  const { id, decision, feedback, perspectives, edits, approveEach, source, conflicts, decisions } = req.body || {};
+  const { id, decision, feedback, perspectives, edits, approveEach, agreedSeqs, decisions, conflicts, source, openObjections } = req.body || {};
   const pq = entry.pendingQuestion;
   if (!pq || pq.kind !== PLAN_ASK_KIND || !id || pq.id !== id) {
     return res.status(409).json({ error: 'no plan approval with that id is waiting on this run' });
   }
   try {
-    answerRun(runId, id, { decision, ...(feedback !== undefined ? { feedback } : {}),
+    const out = await answerRun(runId, id, { decision, ...(feedback !== undefined ? { feedback } : {}),
       ...(perspectives !== undefined ? { perspectives } : {}),
       ...(edits !== undefined ? { edits } : {}),
       ...(approveEach !== undefined ? { approveEach } : {}),
-      ...(source !== undefined ? { source } : {}),
+      ...(openObjections !== undefined ? { openObjections } : {}),     // small runs B4: the Split kept its open objections
+      ...(agreedSeqs !== undefined ? { agreedSeqs } : {}),
+      ...(decisions !== undefined ? { decisions } : {}),
       ...(conflicts !== undefined ? { conflicts } : {}),
-      ...(decisions !== undefined ? { decisions } : {}) }, actorOf(req));
-    res.json({ ok: true });
+      ...(source !== undefined ? { source } : {}) }, actorOf(req));
+    res.json({ ok: true, ...(out && out.held ? { held: true } : {}) });
   } catch (err) {
+    if (err && err.code === 'STOP_HELD') return res.status(409).json({ error: err.message, code: 'STOP_HELD' });
+    if (err && err.code === 'STOP_ANSWERED') return res.status(409).json({ error: err.message, code: 'STOP_ANSWERED' });   // one stop, one answer
+    if (err && err.code === 'STALE') return res.status(409).json({ error: err.message, code: 'STALE' });   // a stop that changed under the answer
+    if (err && err.code === 'TAKE_IN_REFUSED') return res.status(409).json({ error: err.message, code: 'TAKE_IN_REFUSED' });   // slice 3: the finished work could not be taken in
     if (err && err.code === 'INVALID_ANSWER') {
       return res.status(422).json({ error: 'invalid answer', errors: Array.isArray(err.errors) ? err.errors : [] });
     }
@@ -277,16 +180,15 @@ app.get('/api/night-decisions', (req, res) => {
 app.get('/api/engine-locks', (req, res) => res.json({ engines: engineLocks() }));
 
 app.post('/api/pause', (req, res) => {
-  const { runId, afterStep } = req.body || {};
+  const { runId } = req.body || {};
   if (!runId || !runs.has(runId)) return badRequest(res, 'unknown runId');
   try {
-    if (afterStep === true) pauseAfterStepRun(runId, actorOf(req));   // Pause after this step (Stillhet)
-    else pauseRun(runId, actorOf(req));
+    pauseRun(runId, actorOf(req));
     res.json({ ok: true });
   } catch (err) {
-    if (err?.code === 'ALREADY_PAUSING') return res.status(409).json({ error: 'A pause after this step is already on its way.', code: 'ALREADY_PAUSING' });
     // `status`: what the run is instead, so a tab whose click lost to another pause keeps its Pausing… quietly.
     if (err?.code === 'CANNOT_PAUSE') return res.status(400).json({ error: err.message, code: 'CANNOT_PAUSE', status: runs.get(runId)?.status || null });
+    if (err?.code === 'TEST_TRY') return res.status(409).json({ error: err.message });
     res.status(500).json({ error: err && err.message ? err.message : String(err) });
   }
 });
@@ -298,6 +200,11 @@ app.post('/api/pause', (req, res) => {
 // ---------------------------------------------------------------------------
 app.post('/api/resume', async (req, res) => {
   try {
+    // #1450 "Continue on <model>": refused before anything is written when the run is not waiting on that model.
+    if (req.body?.confirmModel != null) {
+      const refusal = checkConfirmModel(readPipelineForResume(String(req.body?.pipelineId || ''))?.resumePoint ?? null, req.body);
+      if (refusal) return res.status(refusal.status).json(refusal.body);
+    }
     const out = await resumeRun(req.body?.pipelineId, {
       ignoreCostCap: req.body?.ignoreCostCap === true,
       mock: !!(req.body && req.body.mock),
@@ -310,7 +217,7 @@ app.post('/api/resume', async (req, res) => {
       allowUnguardedEngine: req.body?.allowUnguardedEngine,
       model: req.body?.model,
       effort: req.body?.effort,
-      costCapUsd: req.body?.costCapUsd,
+      confirmModel: typeof req.body?.confirmModel === 'string' ? req.body.confirmModel : null,   // #1450 "Continue on <model>"
     });
     res.json(out);
   } catch (err) {

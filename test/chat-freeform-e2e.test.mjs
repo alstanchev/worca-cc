@@ -8,13 +8,14 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { useTempHome } from './helpers/temp-home.mjs';
+import { setCurrentSourceBranch } from './helpers/source-branch-current.mjs';
 import { writePluginsLock, pluginCurrentDir } from '../src/core/plugins-lock.mjs';
 import { writePluginConfig } from '../src/core/plugin-config.mjs';
 import { setMockChannelBehavior, mockInteractionReplies, clearMockInteractionReplies } from '../src/core/chat/channel-host.mjs';
 import { findConversation, conversationForThread } from '../src/core/chat/conversations.mjs';
 import { getDb, _resetForTests as closeDbForTests } from '../src/core/db.mjs';
 import { MARK } from '../src/core/chat/receipts.mjs';
-import { SAY, _testing as bridgeTesting } from '../src/core/chat/conversation-bridge.mjs';
+import { SAY } from '../src/core/chat/conversation-bridge.mjs';
 import { readServerSource } from '../src/core/read-server-source.mjs';
 
 process.env.WORCA_MOCK = '1';
@@ -114,11 +115,11 @@ before(async () => {
   writePluginsLock({ [NAME]: lockRow, [NAME2]: { ...lockRow, repoUrl: 'https://example.test/g.git' }, [NAME3]: { ...lockRow, repoUrl: 'https://example.test/l.git' },
     [NAME4]: { ...lockRow, repoUrl: 'https://example.test/sl.git' }, [NAME5]: { ...lockRow, repoUrl: 'https://example.test/tm.git' },
     'mock-source': { ...lockRow, repoUrl: 'https://example.test/s.git' } });
-  writePluginConfig(NAME, SCHEMA, CFG);
-  writePluginConfig(NAME3, SCHEMA, { ...CFG, allowedChatIds: 'L1' });
-  writePluginConfig(NAME2, SCHEMA, { ...CFG, allowedChatIds: 'P1' });
-  writePluginConfig(NAME4, SCHEMA, { ...CFG, allowedChatIds: 'S1' });
-  writePluginConfig(NAME5, SCHEMA, { ...CFG, allowedChatIds: 'T1' });
+  await writePluginConfig(NAME, SCHEMA, CFG);
+  await writePluginConfig(NAME3, SCHEMA, { ...CFG, allowedChatIds: 'L1' });
+  await writePluginConfig(NAME2, SCHEMA, { ...CFG, allowedChatIds: 'P1' });
+  await writePluginConfig(NAME4, SCHEMA, { ...CFG, allowedChatIds: 'S1' });
+  await writePluginConfig(NAME5, SCHEMA, { ...CFG, allowedChatIds: 'T1' });
   setMockChannelBehavior({ '*': behavior });
   mod = await import('../ui/server.mjs');
   ({ _testing } = mod);
@@ -131,6 +132,7 @@ before(async () => {
   gitInit(projectDir);
   const { addProject, listProjects } = await import('../src/core/projects.mjs');
   await addProject({ name: 'demo', path: projectDir });
+  await setCurrentSourceBranch(projectDir);   // branchless chat cards on git repos keep today's path (Current (checked out))
   projectKey = (await listProjects()).find((p) => p.path === projectDir).key;
 });
 
@@ -448,7 +450,7 @@ test('5. unauthorized', async () => {
 // 5b: a sender outside allowedUserIds is ignored silently, both at the mention and in the thread.
 test('5b. allowedUserIds applies, silently', async () => {
   _testing.chatBridge.resetRateLimits();
-  writeCfg({ allowedUserIds: 'U7' });
+  await writeCfg({ allowedUserIds: 'U7' });
   try {
     const threads0 = countOf('ask_threads');
     const b = binding();
@@ -467,13 +469,13 @@ test('5b. allowedUserIds applies, silently', async () => {
     click(refOf('Stop'));
     await waitFor(() => replies().length);
     assert.match(replies()[0].text, /not set up for worca chat/);
-  } finally { writeCfg({ allowedUserIds: null }); }   // writePluginConfig MERGES: only null clears a key
+  } finally { await writeCfg({ allowedUserIds: null }); }   // writePluginConfig MERGES: only null clears a key
 });
 
 // 5c: freeform off: only the owner is told; strangers and non-allowed senders get nothing; no turn.
 test('5c. freeform off: only the owner is told', async () => {
   _testing.chatBridge.resetRateLimits();
-  writeCfg({ freeformChat: 'off' });
+  await writeCfg({ freeformChat: 'off' });
   try {
     const b = binding();
     await idle(b.askThreadId);
@@ -484,19 +486,19 @@ test('5c. freeform off: only the owner is told', async () => {
     assert.equal(posts.length, before);
     // A sender outside Allowed user IDs first (the off notice is throttled per chat/user/reason, so asking the
     // owner second would hide a refusal() that answers 'off' before 'not-sender').
-    writeCfg({ freeformChat: 'off', allowedUserIds: 'U7' });
+    await writeCfg({ freeformChat: 'off', allowedUserIds: 'U7' });
     await seen(say('hi again'));
     await settle(50);
     assert.equal(posts.length, before);
     assert.equal(userRowCount(b.askThreadId), u0);
-    writeCfg({ freeformChat: 'off', allowedUserIds: null });
+    await writeCfg({ freeformChat: 'off', allowedUserIds: null });
     await seen(say('hi'));
     await waitFor(() => posts.length > before);
     await settle(50);
     assert.equal(posts.length, before + 1);
     assert.match(textOf(posts.at(-1)), /turned off/);
     assert.equal(userRowCount(b.askThreadId), u0);
-  } finally { writeCfg({ allowedUserIds: null }); }   // writePluginConfig MERGES: only null clears a key
+  } finally { await writeCfg({ allowedUserIds: null }); }   // writePluginConfig MERGES: only null clears a key
 });
 
 // 6: the header Scope select pins a project; a proposal card's Start run starts the run as the bound identity; status notices follow.
@@ -1608,7 +1610,7 @@ test('34. chat context: reply-to-start with a file, history on start, off-host f
   const historyCalls = [];
   setMockChannelBehavior({ '*': { ...behavior, history: async (frame) => { historyCalls.push(frame);
     return [{ author: 'Bob', text: 'earlier word', at: '2026-11-03T09:50:00.000Z', link: 'https://discord.com/channels/G1/C1/h1' }]; } } });
-  writeCfg({ historyOnStart: '5' });
+  await writeCfg({ historyOnStart: '5' });
   try {
     const id = `ctx${++nextId}`;
     const fileUrl = 'https://cdn.discordapp.com/attachments/C1/a1/notes.md?ex=1';
@@ -1651,7 +1653,7 @@ test('34. chat context: reply-to-start with a file, history on start, off-host f
     await waitFor(() => posts.some((p) => p.chatId === 'TH34' && textOf(p).includes('[mock] and one more')));
     assert.equal(historyCalls.length, n, 'a message in the bound thread reads no history');
   } finally {
-    writeCfg({ historyOnStart: null });
+    await writeCfg({ historyOnStart: null });
     setMockChannelBehavior({ '*': behavior });
     _testing.setChatFileFetch(null);
     H.setThreadId(() => 'TH1');
@@ -1667,29 +1669,14 @@ test('35. live status: a slow turn shows a working message that becomes the answ
   const { listStatuses } = await import('../src/core/chat/conversations.mjs');
   const askStore = await ask();
   H.setThreadId(() => 'LTH1');
-  // The status message's clock is a fake: one status tick (5 s) is a counter step, not a real wait, so the edit reads
-  // "· 5 s" exactly (a real 5 s interval can fire at 4999 ms of wall clock and read "0 s").
-  let now = Date.now();
-  const ticks = new Map();
-  let nextTick = 0;
-  bridgeTesting.statusClock = {
-    now: () => now,
-    setInterval: (fn) => { const id = ++nextTick; ticks.set(id, fn); return id; },
-    clearInterval: (id) => { ticks.delete(id); },
-  };
-  // Hold the turn after its first text delta until the test releases it: the server forwards the turn's ask-delta to
-  // the bridge, so the tick's edit names the activity. The test's listener is added after the server's own (an
-  // emitter calls its listeners in the order they were added), so once it saw the delta, the bridge has it.
+  // Hold the turn after its first text delta past one status tick (5 s): the server forwards the turn's ask-delta to
+  // the bridge, so that tick's edit names the activity.
   const mock = await import('../src/core/engines/mock.mjs');
-  let held = false, release, deltaSeen = false, offDelta = () => {};
+  let held = false;
   mock._testing.holdFrame = (f) => {
     if (held || f?.event?.delta?.type !== 'text_delta') return null;
     held = true;
-    const threadId = findConversation({ plugin: NAME3, channelId: 'main', chatId: 'LTH1' }).askThreadId;
-    const l = (fr) => { if (fr.type === 'ask-delta') deltaSeen = true; };
-    _testing.askBus.on(threadId, l);
-    offDelta = () => _testing.askBus.off(threadId, l);
-    return new Promise((r) => { release = r; });
+    return new Promise((r) => setTimeout(r, 6500));
   };
   const before = posts.length;
   try {
@@ -1697,19 +1684,14 @@ test('35. live status: a slow turn shows a working message that becomes the answ
     channelHost.injectInboundMessage(NAME3, 'main', { chatId: 'L1', userId: 'U1', text: '<@BOT1> MOCK_SLOW explain the plan',
       meta: { platform: 'discord', messageId: mid, guildId: 'G1', isGroup: true, mentionsBot: true, botId: 'BOT1' } });
     const b = await waitFor(() => findConversation({ plugin: NAME3, channelId: 'main', chatId: 'LTH1' }));
-    const st = await waitFor(() => listStatuses(b.id)[0]?.askMessageId && listStatuses(b.id)[0]);
+    const st = await waitFor(() => listStatuses(b.id)[0]);
     const statusPost = posts.slice(before).find((p) => p.chatId === 'LTH1' && !p.options && textOf(p) === '⏳ Working on it… this message will update.');
     assert.ok(statusPost, 'the status message is posted in the thread');
     await waitFor(() => typingLog.some((t) => t.chatId === 'LTH1' && t.on === true));
     const job = await waitFor(() => _testing.askJobs.get(b.askThreadId)?.turn && _testing.askJobs.get(b.askThreadId));
     assert.equal(job.status, 'running', 'the status is up while the turn still runs');
-    await waitFor(() => deltaSeen);
-    assert.equal(ticks.size, 1, 'the status ticker runs on the status clock');
-    now += 5000;
-    for (const fn of [...ticks.values()]) fn();
-    const progress = await waitFor(() => posts.slice(before).find((p) => p.options?.edit?.messageId === st.platformMessageId));
-    assert.equal(textOf(progress), '⏳ Working on it… · 5 s\nWriting the answer…', 'elapsed time and the activity, nothing of the text');
-    release();
+    const progress = await waitFor(() => posts.slice(before).find((p) => p.options?.edit?.messageId === st.platformMessageId), 9000);
+    assert.match(textOf(progress), /^⏳ Working on it… · 5 s\nWriting the answer…$/, 'elapsed time and the activity, nothing of the text');
     await idle(b.askThreadId);
     const reply = askStore.listMessages(b.askThreadId).filter((m) => m.role === 'assistant').at(-1);
     assert.equal(reply.status, 'done');
@@ -1721,10 +1703,7 @@ test('35. live status: a slow turn shows a working message that becomes the answ
     assert.deepEqual(listStatuses(b.id), []);
     assert.equal(getDb().prepare("SELECT platform_message_id FROM chat_deliveries WHERE conversation_id = ? AND ask_message_id = ? AND part = 'text:0'").get(b.id, reply.id).platform_message_id, st.platformMessageId);
   } finally {
-    release?.();
-    offDelta();
     mock._testing.holdFrame = null;
-    bridgeTesting.statusClock = null;
     H.setThreadId(() => 'TH1');
   }
 });
@@ -1740,7 +1719,7 @@ test('36. Slack (worker file fetch): reply-to-start with files fetched by ref, u
       link: 'https://acme.slack.com/archives/S1/p1700000000000150?thread_ts=1700000000.000050&cid=S1' }]; },
     file: async (f) => { fileCalls.push(f); if (f.ref === R) return { data: Buffer.from('# Plan\nship friday\n') }; if (f.ref === P) return { data: PNG_BYTES }; return { data: Buffer.alloc(f.maxBytes + 1) }; },
   } });
-  writePluginConfig(NAME4, SCHEMA, { historyOnStart: '5' });
+  await writePluginConfig(NAME4, SCHEMA, { historyOnStart: '5' });
   try {
     const mid = '1700000000.000200';
     channelHost.injectInboundMessage(NAME4, 'main', { chatId: 'S1', userId: 'U1', text: '<@UBOT> summarise the thread',
@@ -1768,7 +1747,7 @@ test('36. Slack (worker file fetch): reply-to-start with files fetched by ref, u
     const stored = JSON.stringify(askStore.listMessages(b.askThreadId)) + JSON.stringify(askStore.listAttachments(b.askThreadId));
     for (const r of [R, P, BIG]) assert.ok(!stored.includes(r), 'a ref is never stored');
   } finally {
-    writePluginConfig(NAME4, SCHEMA, { historyOnStart: null });
+    await writePluginConfig(NAME4, SCHEMA, { historyOnStart: null });
     setMockChannelBehavior({ '*': behavior });
     H.setThreadId(() => 'TH1');
   }

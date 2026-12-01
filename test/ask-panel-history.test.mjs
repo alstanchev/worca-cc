@@ -1,11 +1,12 @@
 // test/ask-panel-history.test.mjs — worca Chat P1: the History aside, which hosts the Chats column (#948, #952): the
-// toggle (aria-pressed, data-history, a stored choice, open by default from 1600px), the overlay below 1100px (scrim,
+// toggle (aria-pressed, data-history, a stored choice, open by default from 1100px), the overlay below 1100px (scrim,
 // Escape, a pick closes it), setHistoryOpen for P4, a pick that loads and routes once, delete through confirm, the
 // keyboard focus around deletes and refreshes, and refreshes that wait while Chat is hidden. The column's own rows,
 // views and keys: test/ui-chats-column.test.mjs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makePanel, key, deleteFromList } from './helpers/ask-panel-harness.mjs';
+import { notify, chatSubject } from '../ui/public/feedback.mjs';
 
 const NOW = Date.parse('2026-10-11T12:00:00');   // local noon: the groups follow the browser's own day
 const iso = (ms) => new Date(ms).toISOString();
@@ -40,31 +41,33 @@ function rowOf(ctx, id) {
 const moreOf = (ctx, id) => rowOf(ctx, id).closest('.runs-item').querySelector('.runs-more');
 const inColumn = (ctx) => ctx.doc.querySelector('[data-chat-history]').contains(ctx.doc.activeElement);
 
-test('the toggle opens and closes the column (aria-pressed, data-history), remembers the choice and refreshes the rows on open; from 1600px it starts open unless told otherwise', async () => {
+test('the toggle opens and closes the column (aria-pressed, data-history), remembers the choice and refreshes the rows on open; from 1100px it starts open unless told otherwise', async () => {
   const rec = {};
   const ctx = makePanel({ fetchHandler: api(rec), innerWidth: 1280 });
   ctx.panel.open();
   await ticks(ctx);
   const page = ctx.panel.root;
   const btn = ctx.doc.querySelector('[data-ask-threads-btn]');
-  assert.equal(page.dataset.history, 'closed', '1280px and nothing stored: closed');
-  assert.equal(btn.getAttribute('aria-pressed'), 'false');
+  assert.equal(page.dataset.history, 'open', '1280px and nothing stored: Chat shows its chats list');
+  assert.equal(btn.getAttribute('aria-pressed'), 'true');
   assert.equal(btn.getAttribute('aria-controls'), 'chat-history');
   assert.ok(btn.classList.contains('chat-history-toggle'), 'the menu toggle\'s look (style.css)');
   assert.equal(btn.querySelectorAll('svg > path').length, 5, 'the page-of-text glyph: page, fold, three lines');
   assert.equal(btn.querySelector('svg > rect'), null, 'no panel glyph');
-  btn.click();
-  assert.equal(page.dataset.history, 'open');
-  assert.equal(btn.getAttribute('aria-pressed'), 'true');
-  assert.equal(ctx.storage.getItem('worca-cc.chat.history'), 'open');
-  await ticks(ctx);
-  assert.equal(listFetches(rec), 2, 'opening refreshed the rows');
   assert.equal(ctx.doc.querySelector('[data-chat-scrim]').hidden, true, 'a push column has no scrim');
   btn.click();
   assert.equal(page.dataset.history, 'closed');
+  assert.equal(btn.getAttribute('aria-pressed'), 'false');
   assert.equal(ctx.storage.getItem('worca-cc.chat.history'), 'closed');
-  const wide = makePanel({ fetchHandler: api({}), innerWidth: 1600 });
-  assert.equal(wide.panel.root.dataset.history, 'open', 'from 1600px it starts open');
+  const before = listFetches(rec);
+  btn.click();
+  assert.equal(page.dataset.history, 'open');
+  assert.equal(ctx.storage.getItem('worca-cc.chat.history'), 'open');
+  await ticks(ctx);
+  assert.equal(listFetches(rec), before + 1, 'opening refreshed the rows');
+  btn.click();
+  const narrowest = makePanel({ fetchHandler: api({}), innerWidth: 1100 });
+  assert.equal(narrowest.panel.root.dataset.history, 'open', 'from 1100px it starts open');
   const told = makePanel({ fetchHandler: api({}), innerWidth: 1600, storage: ctx.storage });
   assert.equal(told.panel.root.dataset.history, 'closed', 'a stored choice wins');
 });
@@ -155,12 +158,15 @@ test('⋯ › Delete… asks first; a confirmed delete refetches the column; del
   const rec = {};
   const routes = [];
   const confirms = [];
-  const ctx = makePanel({ fetchHandler: api(rec), confirm: async (o) => { confirms.push(o); return true; }, deps: { onRoute: (id, o) => routes.push([id, o]) } });
+  const closed = [];
+  const ctx = makePanel({ fetchHandler: api(rec), confirm: async (o) => { confirms.push(o); return true; },
+    deps: { onRoute: (id, o) => routes.push([id, o]), onChatsClosed: (ids) => closed.push(ids) } });
   ctx.panel.open({ threadId: 'ask_00000001' });
   await ticks(ctx);
   const before = listFetches(rec);
   await deleteFromList(ctx, 'ask_00000001');
   await ticks(ctx, 5);
+  assert.deepEqual(closed, [['ask_00000001']], 'the tool panel closes the chat\'s tabs (issue 1064)');
   assert.equal(confirms[0].title, 'Delete this chat?');
   assert.equal(confirms[0].confirmLabel, 'Delete');
   assert.equal(confirms[0].danger, true);
@@ -240,7 +246,7 @@ test('leaving Chat closes the overlay (never a stored choice); a push column sta
   const wide = makePanel({ fetchHandler: api({}), innerWidth: 1280 });
   wide.panel.open();
   await ticks(wide);
-  wide.doc.querySelector('[data-ask-threads-btn]').click();
+  assert.equal(wide.panel.root.dataset.history, 'open', 'a push column starts open');
   wide.panel.close();
   assert.equal(wide.panel.root.dataset.history, 'open', 'a push column is the user\'s choice');
 });
@@ -365,7 +371,7 @@ test('below 1100px focus leaving the overlay (Tab past the last row) closes it; 
   const wide = makePanel({ fetchHandler: api({}), innerWidth: 1280 });
   wide.panel.open();
   await ticks(wide);
-  wide.doc.querySelector('[data-ask-threads-btn]').click();
+  assert.equal(wide.panel.root.dataset.history, 'open', 'a push column starts open');
   rowOf(wide, 'ask_00000001').focus();
   wide.doc.querySelector('textarea.ask-input').focus();
   assert.equal(wide.panel.root.dataset.history, 'open', 'a push column is not an overlay');
@@ -376,8 +382,7 @@ test('narrowing the window below 1100px closes a push column (as an overlay it w
   ctx.panel.open();
   await ticks(ctx);
   const page = ctx.panel.root;
-  ctx.doc.querySelector('[data-ask-threads-btn]').click();
-  assert.equal(page.dataset.history, 'open');
+  assert.equal(page.dataset.history, 'open', 'a push column starts open');
   const resize = (w) => {
     Object.defineProperty(ctx.window, 'innerWidth', { value: w, configurable: true });
     ctx.window.dispatchEvent(new ctx.window.Event('resize'));
@@ -385,7 +390,7 @@ test('narrowing the window below 1100px closes a push column (as an overlay it w
   resize(1024);
   assert.equal(page.dataset.history, 'closed');
   assert.equal(ctx.doc.querySelector('[data-chat-scrim]').hidden, true);
-  assert.equal(ctx.storage.getItem('worca-cc.chat.history'), 'open', 'the user\'s choice is kept for a wide window');
+  assert.equal(ctx.storage.getItem('worca-cc.chat.history'), null, 'closing for the width stores no choice');
   ctx.doc.querySelector('[data-ask-threads-btn]').click();
   assert.equal(page.dataset.history, 'open');
   resize(900);
@@ -555,4 +560,156 @@ test('below 1100px the head\'s New chat + closes the overlay, as a pick does (ne
   assert.equal(ctx.doc.querySelector('.ask-title').textContent, 'New chat');
   assert.deepEqual(routes.at(-1), [null, { replace: false }]);
   assert.equal(ctx.doc.activeElement, ctx.doc.querySelector('textarea.ask-input'), 'focus goes to the composer');
+});
+
+// ---- a chat's composer draft goes with the chat -----------------------------------------------------------------
+const DRAFTS_KEY = 'worca-cc.ask.drafts';
+const GONE = LIST.threads.map((t) => t.id);
+const savedKeys = (ctx) => Object.keys(JSON.parse(ctx.storage.getItem(DRAFTS_KEY) || '{}')).sort();
+const box = (ctx) => ctx.doc.querySelector('textarea.ask-input');
+function typeIn(ctx, text) {
+  box(ctx).value = text;
+  box(ctx).dispatchEvent(new ctx.window.Event('input', { bubbles: true }));
+}
+/** Every chat of LIST and New chat hold a draft "draft <key>"; the panel ends on `open`. */
+async function withDrafts({ open = GONE[0], fetchHandler = api({}), ...overrides } = {}) {
+  const ctx = makePanel({ fetchHandler, innerWidth: 1700, ...overrides });
+  ctx.panel.open({ threadId: null });
+  await ticks(ctx);
+  typeIn(ctx, 'draft new');
+  for (const id of GONE) {
+    ctx.panel.open({ threadId: id });
+    await ticks(ctx);
+    typeIn(ctx, `draft ${id}`);
+  }
+  ctx.panel.open({ threadId: open });
+  await ticks(ctx);
+  ctx.flush();
+  assert.equal(savedKeys(ctx).length, 4, 'precondition');
+  return ctx;
+}
+
+test('deleting a chat removes its draft: the open chat and a chat not open', async () => {
+  const ctx = await withDrafts();
+  await deleteFromList(ctx, GONE[1]);
+  await ticks(ctx, 5);
+  assert.deepEqual(savedKeys(ctx), [GONE[0], GONE[2], 'new']);
+  assert.equal(box(ctx).value, `draft ${GONE[0]}`, 'the open chat keeps its draft');
+  await deleteFromList(ctx, GONE[0]);
+  await ticks(ctx, 5);
+  assert.deepEqual(savedKeys(ctx), [GONE[2], 'new'], 'going home never writes the deleted chat\'s draft back');
+  assert.equal(box(ctx).value, 'draft new');
+});
+
+test('a refused delete keeps the draft', async () => {
+  const live = api({});
+  const ctx = await withDrafts({ fetchHandler: (url, opts) => (opts.method === 'DELETE' ? { ok: false, status: 500, json: async () => ({}) } : live(url, opts)) });
+  await deleteFromList(ctx, GONE[0]);
+  await ticks(ctx, 5);
+  assert.deepEqual(savedKeys(ctx), [...GONE, 'new']);
+  assert.equal(box(ctx).value, `draft ${GONE[0]}`);
+});
+
+test('Delete group removes the drafts of its chats', async () => {
+  const GID = 'askg_00000001';
+  const grouped = { threads: LIST.threads.map((t, i) => (i < 2 ? { ...t, groupId: GID } : t)), total: 3 };
+  const live = api({}, grouped);
+  const ctx = await withDrafts({ fetchHandler: (url, opts) => {
+    if (url === '/api/ask/groups') return { ok: true, status: 200, json: async () => ({ groups: [{ id: GID, name: 'Release prep', count: 2, total: 2 }] }) };
+    if (url === `/api/ask/groups/${GID}?deleteChats=true` && opts.method === 'DELETE') return { ok: true, status: 200, json: async () => ({ threadIds: GONE.slice(0, 2) }) };
+    return live(url, opts);
+  } });
+  await ticks(ctx, 4);
+  ctx.doc.querySelector(`[data-chat-history] .runs-item[data-row-key="cgroup:${GID}"] .runs-more`).click();
+  [...ctx.doc.querySelectorAll('.wfv-menu [role="menuitem"]')].find((b) => b.querySelector('.wfv-menu-l').textContent === 'Delete group…').click();
+  await ticks(ctx, 10);
+  assert.deepEqual(savedKeys(ctx), [GONE[2], 'new']);
+  assert.equal(box(ctx).value, 'draft new', 'the open chat was in the group');
+});
+
+test('clearing all chats removes every chat draft and keeps New chat\'s', async () => {
+  const ctx = await withDrafts();
+  ctx.panel.pushServerFrame({ type: 'ask-history-cleared' });
+  await ticks(ctx);
+  assert.deepEqual(savedKeys(ctx), ['new']);
+  assert.equal(box(ctx).value, 'draft new');
+});
+
+test('clearing all chats from New chat keeps its draft on screen', async () => {
+  const ctx = await withDrafts({ open: null });
+  ctx.panel.pushServerFrame({ type: 'ask-history-cleared' });
+  assert.deepEqual([savedKeys(ctx), box(ctx).value], [['new'], 'draft new']);
+});
+
+test('a clear that names only chats not open removes their drafts and leaves the open chat alone', async () => {
+  const ctx = await withDrafts();
+  ctx.panel.pushServerFrame({ type: 'ask-history-cleared', threadIds: [GONE[1], GONE[2]] });
+  assert.deepEqual(savedKeys(ctx), [GONE[0], 'new']);
+  assert.equal(box(ctx).value, `draft ${GONE[0]}`);
+});
+
+test('a chat gone elsewhere (404 on open) loses its draft', async () => {
+  const live = api({});
+  let gone = false;
+  const ctx = await withDrafts({ fetchHandler: (url, opts) => (gone && url === `/api/ask/threads/${GONE[1]}` ? { ok: false, status: 404, json: async () => ({}) } : live(url, opts)) });
+  gone = true;
+  ctx.panel.open({ threadId: GONE[1] });
+  await ticks(ctx, 5);
+  assert.deepEqual(savedKeys(ctx), [GONE[0], GONE[2], 'new']);
+  assert.equal(box(ctx).value, 'draft new');
+});
+
+// ---- toasts about a chat leave with it ------------------------------------------------------------------------------
+const toastNames = (doc) => [...doc.querySelectorAll('#toasts > .toast .tt')].map((n) => n.textContent);
+const raiseChatToasts = (doc) => {
+  const raise = (title, subject) => notify({ tone: 'err', title, subject, timeout: 0 }, { doc });
+  raise('about A', chatSubject(LA_A));
+  raise('about X', chatSubject(LA_X));
+  raise('untagged');
+};
+
+test('ask-thread-deleted drops that chat\'s toasts, keeps others, and touches nothing else in the panel', async () => {
+  const ctx = makePanel({ fetchHandler: api({}), innerWidth: 1700 });
+  ctx.panel.open({ threadId: 'ask_00000001' });
+  await ticks(ctx);
+  ctx.flush();
+  raiseChatToasts(ctx.doc);
+  const state = () => [ctx.panel.threadId(), ctx.panel.root.dataset.view, ctx.panel.root.dataset.history, ctx.fetchCalls.length];
+  const before = state();
+  ctx.panel.pushServerFrame({ type: 'ask-thread-deleted', threadIds: [LA_A] });
+  assert.deepEqual(toastNames(ctx.doc), ['about X', 'untagged']);
+  // Even for the open chat the frame only takes its toasts along.
+  ctx.panel.pushServerFrame({ type: 'ask-thread-deleted', threadIds: ['ask_00000001'] });
+  await new Promise((r) => setTimeout(r, 320));                        // past THREADS_REFRESH_MS
+  await ticks(ctx);
+  assert.deepEqual(state(), before);
+});
+
+test('ask-history-cleared without ids drops every chat toast; with ids, only theirs', async () => {
+  const ctx = makePanel({ fetchHandler: api({}), innerWidth: 1700 });
+  ctx.panel.open();
+  await ticks(ctx);
+  raiseChatToasts(ctx.doc);
+  ctx.panel.pushServerFrame({ type: 'ask-history-cleared', threadIds: [LA_X] });
+  assert.deepEqual(toastNames(ctx.doc), ['about A', 'untagged']);
+  ctx.panel.pushServerFrame({ type: 'ask-history-cleared' });
+  assert.deepEqual(toastNames(ctx.doc), ['untagged']);
+});
+
+test('a failed rename raises an err toast tagged with the chat', async () => {
+  const base = api({});
+  const ctx = makePanel({
+    innerWidth: 1700,
+    fetchHandler: (url, opts) => ((opts.method || 'GET') === 'PATCH' ? { ok: false, status: 500, json: async () => ({ error: 'boom' }) } : base(url, opts)),
+    deps: { chatDeps: { prompt: async () => ({ title: 'Renamed chat' }) } },
+  });
+  ctx.panel.open();
+  await ticks(ctx);
+  ctx.flush();
+  moreOf(ctx, 'ask_00000002').click();
+  [...ctx.doc.querySelectorAll('.wfv-menu [role="menuitem"]')].find((b) => b.querySelector('.wfv-menu-l').textContent === 'Rename…').click();
+  await ticks(ctx, 6);
+  const toast = ctx.doc.querySelector('#toasts > .toast.err');
+  assert.equal(toast.querySelector('.tt').textContent, 'Could not rename the chat');
+  assert.equal(toast.dataset.subject, 'chat:ask_00000002');
 });

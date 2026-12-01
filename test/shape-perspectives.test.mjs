@@ -169,22 +169,29 @@ test('agreedIds: listed, numbering starts after the highest agreed number per pr
   assert.equal(block.replace(/These requirement ids are already agreed[\s\S]*?Only `Covers:` lines count as coverage\.\n\n/, ''), plain);
 });
 
-// Compliance (proposedPerspectives): a separate perspective that only the gate admits.
-test('Compliance: PERSPECTIVES keeps its 9, the default normalizer refuses compliance, the option admits it last', async () => {
-  const { COMPLIANCE, COMPLIANCE_KEY, perspectivesWith } = await import('../src/shared/shape/perspectives.mjs');
-  assert.equal(PERSPECTIVES.length, 9);
+// Small runs B3: Compliance is a perspective only under the flag; a stored list keeps it.
+test('perspectivesFor: off deep-equals PERSPECTIVES; on lists Compliance once, after DevOps, and keeps Release', async () => {
+  const { perspectivesFor } = await import('../src/shared/shape/perspectives.mjs');
+  assert.deepEqual(perspectivesFor({ smallRuns: false }), PERSPECTIVES);
+  assert.deepEqual(perspectivesFor(), PERSPECTIVES);
+  assert.equal(PERSPECTIVES.some((p) => p.key === 'compliance'), false);
   assert.equal(PERSPECTIVE_KEYS.includes('compliance'), false);
-  assert.equal(COMPLIANCE_KEY, 'compliance');
-  assert.ok(Object.isFrozen(COMPLIANCE));
-  assert.deepEqual(COMPLIANCE.sections, []);
-  assert.equal(perspectiveByKey('compliance'), COMPLIANCE);
-  assert.equal(perspectivesWith(), PERSPECTIVES);
-  assert.deepEqual(perspectivesWith({ compliance: true }).map((p) => p.key), [...PERSPECTIVE_KEYS, 'compliance']);
+  const on = perspectivesFor({ smallRuns: true }).map((p) => p.key);
+  assert.equal(on.filter((k) => k === 'compliance').length, 1);
+  assert.equal(on.indexOf('compliance'), on.indexOf('devops') + 1);
+  assert.ok(on.includes('release'));
+  assert.equal(perspectiveByKey('compliance').label, 'Compliance');
+});
+
+test('normalizePerspectives refuses compliance off and keeps it on', () => {
   const off = normalizePerspectives(['compliance']);
-  assert.deepEqual(off, { ok: false, error: `unknown perspective(s): compliance — known: ${PERSPECTIVE_KEYS.join(', ')}` });
-  assert.deepEqual(normalizePerspectives(['nope'], { compliance: true }), { ok: false, error: `unknown perspective(s): nope — known: ${[...PERSPECTIVE_KEYS, 'compliance'].join(', ')}` });
-  assert.deepEqual(normalizePerspectives(['compliance', 'qa'], { compliance: true }), { ok: true, perspectives: ['product', 'qa', 'compliance'] });
-  assert.deepEqual(sectionsFor(['qa', 'compliance']), sectionsFor(['qa']));
-  assert.ok(perspectivesBlock(['qa', 'compliance']).includes('Compliance'));
-  assert.ok(roleBriefBlock('compliance', '').includes(COMPLIANCE.roleRule));
+  assert.equal(off.ok, false);
+  assert.match(off.error, /unknown perspective\(s\): compliance/);
+  assert.deepEqual(normalizePerspectives(['compliance'], { smallRuns: true }), { ok: true, perspectives: ['product', 'compliance'] });
+});
+
+test('perspectivesBlock of a stored list with compliance names Compliance', () => {
+  const block = perspectivesBlock(['product', 'compliance']);
+  assert.ok(block.length > 0);
+  assert.match(block, /Compliance/);
 });

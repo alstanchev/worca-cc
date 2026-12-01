@@ -70,6 +70,30 @@ an optional dependency. Each is installed from npm under its own license (the te
 
 - MIT: `@xterm/xterm`, `@xterm/addon-fit`, `node-pty`, `node-addon-api`
 
+## Office preview fallback
+
+When the server has no LibreOffice, the file viewer shows a simplified Office preview in the browser
+(`ui/public/artifacts/office-lite.mjs`). It loads `docx-preview 0.4.1` (Apache-2.0, Copyright Volodymyr Baydalka) for
+`.docx` page layout, and `jszip 3.10.2` (Copyright (c) 2009-2016 Stuart Knightley; dual licensed "MIT OR
+GPL-3.0-or-later", used here under MIT) to read every Office package. Both are served from `node_modules`. The
+minified `jszip.min.js` bundles `pako` (MIT AND Zlib, Copyright (C) 2014-2017 by Vitaly Puzrin and Andrei Tuputcyn),
+`lie` and `immediate` (MIT), and `setimmediate` (MIT). Each is installed from npm under its own license (the text
+ships in the package):
+
+- Apache-2.0: `docx-preview`
+- MIT (of MIT OR GPL-3.0-or-later): `jszip`
+- MIT AND Zlib: `pako`
+- MIT: `lie`, `immediate`, `setimmediate`
+## @napi-rs/keyring
+
+With the `secretVault` flag on, the vault's master key lives in the OS key store (macOS Keychain, Windows
+Credential Manager or the Linux Secret Service), reached through `@napi-rs/keyring 2.1.2` (MIT, Copyright (c) 2020
+N-API for Rust), an optional dependency loaded only by `src/core/secrets/keyring-backend.mjs`. npm installs the one
+prebuilt platform package that matches the machine; none runs an install script. Each is installed from npm under
+its own license (the text ships in the package):
+
+- MIT: `@napi-rs/keyring`, `@napi-rs/keyring-darwin-arm64`, `@napi-rs/keyring-darwin-x64`, `@napi-rs/keyring-freebsd-x64`, `@napi-rs/keyring-linux-arm-gnueabihf`, `@napi-rs/keyring-linux-arm64-gnu`, `@napi-rs/keyring-linux-arm64-musl`, `@napi-rs/keyring-linux-riscv64-gnu`, `@napi-rs/keyring-linux-x64-gnu`, `@napi-rs/keyring-linux-x64-musl`, `@napi-rs/keyring-win32-arm64-msvc`, `@napi-rs/keyring-win32-ia32-msvc`, `@napi-rs/keyring-win32-x64-msvc`
+
 ## C4 viewer layout
 
 The C4 viewer (`ui/public/c4/c4-view.mjs`) lays out element views and dependency-ordered frames with
@@ -78,3 +102,12 @@ The minified browser build is vendored as `ui/public/c4/dagre.min.js` and loaded
 through `scripts/c4-dagre.mjs`, by the C4 render card.
 
 - MIT: `@dagrejs/dagre`, `@dagrejs/graphlib`
+
+## Brand marks
+
+The Models page (`ui/public/models/brand-marks.mjs`) draws the marks of AI vendors, tools and providers from
+`@lobehub/icons-static-svg 1.103.0` (MIT, Copyright (c) 2023 LobeHub; its README states the license, and the
+package ships no LICENSE file), served one file at a time from `node_modules` at `/vendor/brand-icons`. Each mark
+is a trademark of its owner, shown only to name that owner's models, tools and services.
+
+- MIT: `@lobehub/icons-static-svg`

@@ -1,19 +1,17 @@
 // test/pr-status-cache.test.mjs
-// The PR-status store every Worca process on the machine shares (src/core/pr-status-cache.mjs) and
-// lookupPrForBranch on top of it (F-X-02, C-2). gh is never spawned for real: git-info's test runner
-// answers, and the store lives in a temp dir (useDir, after setRunner, which suspends it).
+// The PR-status store every Worca process on the machine shares (src/core/pr-status-cache.mjs). The store lives in a
+// temp dir (useDir) and the clock is faked (setNow); nothing here talks to a host.
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  prStatusKey, prStatusPath, readPrStatus, writePrStatus, entryFresh, derivePr, singleFlight, _testing as cache,
+  prStatusPath, prStatusKey, readPrStatus, writePrStatus, markUnread, forgetPrStatus, entryFresh, singleFlight, derivePr,
+  stamp, _testing as store,
 } from '../src/core/pr-status-cache.mjs';
-import { _testing as quota } from '../src/core/github-quota.mjs';
-import { lookupPrForBranch, findPrForBranch, _testing as gitInfo } from '../src/core/git-info.mjs';
 import { checkRows } from './helpers/rows.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
@@ -21,291 +19,256 @@ const NOW = Date.parse('2026-11-15T12:00:00Z');
 const dirs = [];
 const tmp = () => { const d = mkdtempSync(join(tmpdir(), 'worca-prstatus-')); dirs.push(d); return d; };
 afterEach(() => {
-  gitInfo.reset(); cache.reset(); quota.reset();
+  store.reset();
   while (dirs.length) rmSync(dirs.pop(), { recursive: true, force: true });
 });
+/** A store in a fresh dir with the clock at NOW. */
+const use = () => { const d = tmp(); store.useDir(d); store.setNow(() => NOW); return d; };
 
 const OPEN = { state: 'OPEN', url: 'https://github.com/o/r/pull/3', number: 3, isDraft: false, mergeable: 'MERGEABLE' };
 const MERGED = { state: 'MERGED', url: 'https://github.com/o/r/pull/2', number: 2, isDraft: false, mergeable: 'UNKNOWN' };
 const CLOSED = { state: 'CLOSED', url: 'https://github.com/o/r/pull/1', number: 1, isDraft: true, mergeable: 'UNKNOWN' };
 const VERDICT = { draft: false, reviewDecision: null, mergeable: 'MERGEABLE', checks: { state: 'passing', total: 1, failed: 0, pending: 0 } };
-const entry = (over) => ({ checkedAt: Date.now(), live: null, closed: null, verdict: null, ...over });
+const entry = (over = {}) => ({ checkedAt: NOW, live: null, closed: null, ...over });
+const KEY = prStatusKey({ projectDir: '/r', head: 'feat/a' });
+const file = () => JSON.parse(readFileSync(prStatusPath(), 'utf8'));
 
-test('the store: freshness, derivation, merge-on-write', async () => {
+test('the store path and key', async () => {
   await checkRows([
-    { name: 'entryFresh: MERGED final, OPEN/none 10 min, CLOSED or old none 24 h (F-X-02)', run: () => {
-      const at = (e, age, runEndedAt = null) => entryFresh({ ...e, checkedAt: NOW - age }, { now: NOW, runEndedAt });
-      assert.equal(at(entry({ live: MERGED }), 400 * DAY), true, 'merged is final');
-      assert.equal(at(entry({ live: OPEN }), 9 * MIN), true);
-      assert.equal(at(entry({ live: OPEN }), 10 * MIN), false);
-      assert.equal(at(entry({}), 9 * MIN), true, 'no PR');
-      assert.equal(at(entry({}), 11 * MIN), false);
-      assert.equal(at(entry({ closed: CLOSED }), 23 * HOUR), true, 'closed only: a day');
-      assert.equal(at(entry({ closed: CLOSED }), 25 * HOUR), false);
-      assert.equal(at(entry({}), 23 * HOUR, NOW - 31 * DAY), true, 'no PR on a month-old run: a day');
-      assert.equal(at(entry({}), 23 * HOUR, NOW - 29 * DAY), false, 'a recent run keeps 10 min');
-      assert.equal(at(entry({ live: OPEN }), 11 * MIN, NOW - 60 * DAY), false, 'an open PR is 10 min whatever the age');
+    { name: 'the file is <dir>/status.json', run: () => { const d = use(); assert.equal(prStatusPath(), join(d, 'status.json')); } },
+    { name: 'without a test dir it is <worcaHome>/pr/status.json', run: () => {
+      store.reset();
+      const prev = process.env.WORCA_HOME;
+      process.env.WORCA_HOME = tmp();
+      try { assert.equal(prStatusPath(), join(resolve(process.env.WORCA_HOME), '.worca-cc', 'pr', 'status.json')); }
+      finally { if (prev === undefined) delete process.env.WORCA_HOME; else process.env.WORCA_HOME = prev; }
     } },
-    { name: 'derivePr keeps today\'s keys (includeClosed, withVerdict)', run: () => {
-      assert.deepEqual(derivePr(entry({ live: MERGED }), { includeClosed: false, withVerdict: true }), MERGED, 'no verdict on a merged PR');
+    { name: 'without a Worca home there is no path', run: () => {
+      store.reset();
+      const prev = process.env.WORCA_HOME;
+      delete process.env.WORCA_HOME;
+      try { assert.equal(prStatusPath(), null); }
+      finally { if (prev !== undefined) process.env.WORCA_HOME = prev; }
+    } },
+    { name: 'the key is the resolved project dir, the head and the PR URL', run: () => {
+      assert.equal(prStatusKey({ projectDir: '/r/x/..', head: 'feat/X' }), `${resolve('/r')}#feat/X#`);
+      assert.equal(prStatusKey({ projectDir: '/r', head: 'b', prUrl: OPEN.url }), `${resolve('/r')}#b#${OPEN.url}`);
+    } },
+    { name: 'no key without a project dir or a head', run: () => {
+      assert.equal(prStatusKey({ projectDir: null, head: 'b' }), null);
+      assert.equal(prStatusKey({ projectDir: '/r', head: '' }), null);
+    } },
+  ]);
+});
+
+test('holding times follow item 2', async () => {
+  const at = (e, age, opts = {}) => entryFresh(e, { now: NOW + age, ...opts });
+  const ended = (ago) => ({ runEndedAt: NOW - ago });
+  await checkRows([
+    { name: 'MERGED is final', run: () => assert.equal(at(entry({ live: MERGED }), 400 * DAY), true) },
+    { name: 'OPEN holds 10 min whatever the age', run: () => {
+      assert.equal(at(entry({ live: OPEN }), 9 * MIN, ended(60 * DAY)), true);
+      assert.equal(at(entry({ live: OPEN }), 10 * MIN, ended(60 * DAY)), false);
+    } },
+    { name: 'no PR, run ended under a day ago: 10 min', run: () => {
+      assert.equal(at(entry(), 9 * MIN, ended(HOUR)), true);
+      assert.equal(at(entry(), 10 * MIN, ended(HOUR)), false);
+    } },
+    { name: 'no PR, run ended 1 to 7 days ago: 1 h', run: () => {
+      assert.equal(at(entry(), 59 * MIN, ended(3 * DAY)), true);
+      assert.equal(at(entry(), HOUR, ended(3 * DAY)), false);
+    } },
+    { name: 'no PR, older run: a day', run: () => {
+      assert.equal(at(entry(), 23 * HOUR, ended(8 * DAY)), true);
+      assert.equal(at(entry(), DAY, ended(8 * DAY)), false);
+    } },
+    { name: 'no PR on a live run (no end): 10 min', run: () => {
+      assert.equal(at(entry(), 9 * MIN), true);
+      assert.equal(at(entry(), 10 * MIN, { runEndedAt: null }), false);
+    } },
+    { name: 'closed only: a day', run: () => {
+      assert.equal(at(entry({ closed: CLOSED }), 23 * HOUR, ended(HOUR)), true);
+      assert.equal(at(entry({ closed: CLOSED }), DAY, ended(HOUR)), false);
+    } },
+    { name: 'a never-pushed branch: a day, on a recent run too', run: () => {
+      assert.equal(at(entry({ noRemote: true }), 23 * HOUR, ended(HOUR)), true);
+      assert.equal(at(entry({ noRemote: true }), DAY, ended(HOUR)), false);
+      assert.equal(at(entry(), 23 * HOUR, { noRemote: true }), true);
+    } },
+    { name: 'an unanswered entry is never fresh', run: () => {
+      assert.equal(entryFresh({ unreadSince: NOW }, { now: NOW }), false);
+      assert.equal(entryFresh(null, { now: NOW }), false);
+    } },
+  ]);
+});
+
+test('derivePr and singleFlight', async () => {
+  await checkRows([
+    { name: 'derivePr keeps the lookup shape (includeClosed, withVerdict)', run: () => {
+      assert.deepEqual(derivePr(entry({ live: MERGED }), { withVerdict: true }), MERGED, 'no verdict on a merged PR');
       assert.deepEqual(derivePr(entry({ live: OPEN, verdict: VERDICT }), { withVerdict: true }), { ...OPEN, verdict: VERDICT });
-      assert.deepEqual(derivePr(entry({ live: OPEN }), { withVerdict: true }), { ...OPEN, verdict: null }, 'a failed verdict read is null');
-      assert.deepEqual(derivePr(entry({ live: OPEN, verdict: VERDICT }), { withVerdict: false }), OPEN);
-      assert.equal(derivePr(entry({ closed: CLOSED }), { includeClosed: false }), null);
+      assert.deepEqual(derivePr(entry({ live: OPEN }), { withVerdict: true }), { ...OPEN, verdict: null });
+      assert.deepEqual(derivePr(entry({ live: OPEN, verdict: VERDICT })), OPEN);
+      assert.equal(derivePr(entry({ closed: CLOSED })), null);
       assert.deepEqual(derivePr(entry({ closed: CLOSED }), { includeClosed: true }), CLOSED);
-      assert.equal(derivePr(entry({}), { includeClosed: true }), null);
-    } },
-    { name: 'prStatusKey: lower-cased slug, prUrl kept, null without repo or head', run: () => {
-      assert.equal(prStatusKey({ repo: 'Acme/App', head: 'feat/X' }), 'acme/app#feat/X#');
-      assert.equal(prStatusKey({ repo: 'acme/app', head: 'b', prUrl: 'https://github.com/acme/app/pull/4' }), 'acme/app#b#https://github.com/acme/app/pull/4');
-      assert.equal(prStatusKey({ repo: null, head: 'b' }), null);
-      assert.equal(prStatusKey({ repo: 'a/b', head: '' }), null);
-    } },
-    { name: 'write merges with what another process wrote (newer checkedAt wins), prunes, caps', run: async () => {
-      const dir = tmp();
-      cache.useDir(dir);
-      await writePrStatus('a#1#', entry({ live: OPEN }));
-      // Another process writes b, and an older answer for a, straight to the file.
-      const file = JSON.parse(readFileSync(prStatusPath(), 'utf8'));
-      file.entries['b#1#'] = entry({ live: MERGED });
-      file.entries['old#1#'] = entry({ checkedAt: Date.now() - 36 * DAY });
-      writeFileSync(prStatusPath(), JSON.stringify(file));
-      await writePrStatus('a#1#', entry({ checkedAt: Date.now() - MIN, live: CLOSED }));
-      assert.deepEqual(readPrStatus('a#1#').live, OPEN, 'an older answer never overwrites a newer one');
-      assert.deepEqual(readPrStatus('b#1#').live, MERGED, 'the other process\'s entry survives');
-      await writePrStatus('c#1#', entry({ checkedAt: Date.now() }));
-      assert.equal(readPrStatus('old#1#'), null, 'entries older than 35 days are pruned');
-      // Cap: 5 000 entries, the oldest go first.
-      const big = { v: 1, entries: {} };
-      for (let i = 0; i < 5_000; i++) big.entries[`k${i}#b#`] = entry({ checkedAt: Date.now() - 1000 + i % 500 });
-      big.entries['k0#b#'].checkedAt = Date.now() - DAY;
-      writeFileSync(prStatusPath(), JSON.stringify(big));
-      await writePrStatus('new#b#', entry({ checkedAt: Date.now() }));
-      const after = JSON.parse(readFileSync(prStatusPath(), 'utf8'));
-      assert.equal(Object.keys(after.entries).length, 5_000);
-      assert.equal(after.entries['k0#b#'], undefined, 'the oldest went first');
-      assert.ok(after.entries['new#b#']);
-    } },
-    { name: 'a lock timeout skips the write, never throws', run: async () => {
-      const dir = tmp();
-      cache.useDir(dir);
-      // A live holder (this process's pid, fresh heartbeat) keeps the lock for longer than the 2 s wait.
-      writeFileSync(`${prStatusPath()}.lock`, JSON.stringify({ pid: process.pid, token: 'x', at: new Date().toISOString() }));
-      await writePrStatus('a#1#', entry({ live: OPEN }));
-      assert.equal(existsSync(prStatusPath()), false, 'nothing written');
-      writeFileSync(prStatusPath(), '{not json');
-      assert.equal(readPrStatus('a#1#'), null, 'bad JSON reads as empty');
-    } },
-    { name: 'suspended: no read, no write', run: async () => {
-      const dir = tmp();
-      cache.useDir(dir);
-      cache.suspend();
-      await writePrStatus('a#1#', entry({ live: OPEN }));
-      assert.equal(existsSync(join(dir, 'pr-status.json')), false);
-      assert.equal(readPrStatus('a#1#'), null);
+      assert.equal(derivePr(entry(), { includeClosed: true }), null);
+      assert.equal(derivePr(null), null);
     } },
     { name: 'singleFlight: one call per key at a time; a null key runs alone', run: async () => {
       let n = 0;
       const fn = () => new Promise((r) => setTimeout(() => r(++n), 10));
       const [a, b] = await Promise.all([singleFlight('k', fn), singleFlight('k', fn)]);
-      assert.equal(a, 1); assert.equal(b, 1);
+      assert.deepEqual([a, b], [1, 1]);
       assert.equal(await singleFlight('k', fn), 2, 'settled flights are forgotten');
       const [c, d] = await Promise.all([singleFlight(null, fn), singleFlight(null, fn)]);
       assert.notEqual(c, d);
     } },
-  ]);
-});
-
-// ── lookupPrForBranch on the store ─────────────────────────────────────────
-
-const ok = (v) => Promise.resolve({ ok: true, stdout: typeof v === 'string' ? v : JSON.stringify(v), stderr: '', code: 0 });
-// A GHE base remote: the key is shared (ghe.corp/o/r) and the lookup is today's gh pr list.
-const REMOTE = 'origin\tgit@ghe.corp:o/r.git (fetch)\norigin\tgit@ghe.corp:o/r.git (push)\n';
-function runner({ list, gh = [] }) {
-  return (cmd, args) => {
-    if (cmd === 'git' && args[0] === 'remote') return ok(REMOTE);
-    if (cmd !== 'gh') return ok('');
-    gh.push(args.join(' '));
-    if (args[1] === 'list') return typeof list === 'function' ? list(args) : list;
-    return ok('');
-  };
-}
-
-test('lookupPrForBranch shares one answer per repo and branch (F-X-02)', async () => {
-  await checkRows([
-    { name: 'F-X-02: two concurrent callers for one branch share ONE gh lookup', run: async () => {
-      const gh = [];
-      gitInfo.setRunner(runner({ gh, list: () => new Promise((r) => setTimeout(() => r({ ok: true, stdout: JSON.stringify([MERGED]), stderr: '', code: 0 }), 20)) }));
-      cache.useDir(tmp());
-      const [a, b] = await Promise.all([lookupPrForBranch({ projectDir: '/r', head: 'b' }), lookupPrForBranch({ projectDir: '/r', head: 'b' })]);
-      assert.deepEqual(a, { ok: true, pr: MERGED });
-      assert.deepEqual(b, a);
-      assert.equal(gh.length, 1);
-    } },
-    { name: 'F-X-02: a second process reads the first\'s answer without asking GitHub', run: async () => {
-      const dir = tmp();
-      gitInfo.setRunner(runner({ list: ok([MERGED]) }));
-      cache.useDir(dir);
-      assert.equal((await lookupPrForBranch({ projectDir: '/r', head: 'feat/x' })).pr.state, 'MERGED');
-      const gitInfoUrl = pathToFileURL(fileURLToPath(new URL('../src/core/git-info.mjs', import.meta.url))).href;
-      const cacheUrl = pathToFileURL(fileURLToPath(new URL('../src/core/pr-status-cache.mjs', import.meta.url))).href;
-      const script = `
-        const gi = await import(${JSON.stringify(gitInfoUrl)});
-        const c = await import(${JSON.stringify(cacheUrl)});
-        let gh = 0;
-        gi._testing.setRunner((cmd, args) => {
-          if (cmd === 'git' && args[0] === 'remote') return Promise.resolve({ ok: true, stdout: ${JSON.stringify(REMOTE)}, stderr: '', code: 0 });
-          if (cmd === 'gh') { gh++; return Promise.resolve({ ok: false, stdout: '', stderr: 'gh must not run', code: 1 }); }
-          return Promise.resolve({ ok: true, stdout: '', stderr: '', code: 0 });
-        });
-        c._testing.useDir(${JSON.stringify(dir)});
-        const r = await gi.lookupPrForBranch({ projectDir: '/r', head: 'feat/x' });
-        process.stdout.write(JSON.stringify({ r, gh }));`;
-      const out = await new Promise((resolve, reject) => {
-        const child = spawn(process.execPath, ['--input-type=module', '-e', script], { env: { ...process.env }, stdio: ['ignore', 'pipe', 'pipe'] });
-        let s = '', e = '';
-        child.stdout.on('data', (b) => (s += b)); child.stderr.on('data', (b) => (e += b));
-        child.on('error', reject);
-        child.on('close', (code) => (code === 0 ? resolve(s) : reject(new Error(`child exited ${code}: ${e}`))));
-      });
-      const { r, gh } = JSON.parse(out);
-      assert.deepEqual(r, { ok: true, pr: MERGED });
-      assert.equal(gh, 0, 'the second process made no gh call');
-    } },
-    { name: 'MERGED is never re-asked; OPEN is re-asked after 10 min', run: async () => {
-      let now = NOW;
-      const gh = [];
-      let rows = [MERGED];
-      gitInfo.setRunner(runner({ gh, list: () => ok(rows) }));
-      gitInfo.setNow(() => now);
-      cache.useDir(tmp());
-      await lookupPrForBranch({ projectDir: '/r', head: 'm' });
-      now += 400 * DAY;
-      assert.equal((await lookupPrForBranch({ projectDir: '/r', head: 'm' })).pr.state, 'MERGED');
-      assert.equal(gh.length, 1, 'merged: asked once, ever');
-      now = NOW; rows = [OPEN]; gh.length = 0;
-      await lookupPrForBranch({ projectDir: '/r', head: 'o' });
-      now = NOW + 9 * MIN;
-      await lookupPrForBranch({ projectDir: '/r', head: 'o' });
-      assert.equal(gh.length, 1, 'fresh for 10 min');
-      now = NOW + 10 * MIN;
-      await lookupPrForBranch({ projectDir: '/r', head: 'o' });
-      assert.equal(gh.length, 2, 'asked again after 10 min');
-    } },
-    { name: 'a failed lookup never writes the store, and returns last (C-2)', run: async () => {
-      let now = NOW;
-      let fail = false;
-      gitInfo.setRunner(runner({ list: () => (fail ? Promise.resolve({ ok: false, stdout: '', stderr: 'HTTP 502', code: 1 }) : ok([OPEN])) }));
-      gitInfo.setNow(() => now);
-      cache.useDir(tmp());
-      await lookupPrForBranch({ projectDir: '/r', head: 'b' });
-      const before = readFileSync(prStatusPath(), 'utf8');
-      now += 11 * MIN; fail = true;
-      const r = await lookupPrForBranch({ projectDir: '/r', head: 'b' });
-      assert.deepEqual(r, { ok: false, reason: 'gh-failed', last: OPEN });
-      assert.deepEqual(await findPrForBranch({ projectDir: '/r', head: 'b' }), OPEN);
-      assert.equal(readFileSync(prStatusPath(), 'utf8'), before, 'the store is unchanged');
-      const none = await lookupPrForBranch({ projectDir: '/r', head: 'never-seen' });
-      assert.deepEqual(none, { ok: false, reason: 'gh-failed' }, 'no last without an entry');
+    { name: 'singleFlight forgets a flight that threw', run: async () => {
+      await assert.rejects(singleFlight('boom', async () => { throw new Error('x'); }), /x/);
+      assert.equal(await singleFlight('boom', async () => 7), 7);
     } },
   ]);
 });
 
-test('C1: Worca\'s own merge, close, ready and create replace the shared answer at once', async () => {
-  const { prMerge, closePr, markPrReady, createPr } = await import('../src/core/git-info.mjs');
-  const primed = async (rowsAfter) => {
-    const gh = [];
-    let rows = [OPEN];
-    gitInfo.setRunner(runner({ gh, list: () => ok(rows) }));
-    cache.useDir(tmp());
-    assert.equal((await lookupPrForBranch({ projectDir: '/r', head: 'w' })).pr.state, 'OPEN');
-    rows = rowsAfter;
-    return gh;
-  };
-  const listed = (gh) => gh.filter((c) => c.startsWith('pr list')).length;
+test('writing: merge, prune, cap and skips', async () => {
   await checkRows([
-    { name: 'a merge by Worca: the next lookup asks GitHub again and reads MERGED, not the cached OPEN', run: async () => {
-      const gh = await primed([{ ...OPEN, state: 'MERGED' }]);
-      assert.equal((await prMerge({ projectDir: '/r', prUrl: OPEN.url })).ok, true);
-      assert.equal((await lookupPrForBranch({ projectDir: '/r', head: 'w' })).pr.state, 'MERGED');
-      assert.equal(listed(gh), 2);
+    { name: 'the newer checkedAt wins and another process\'s entries survive', run: async () => {
+      use();
+      await writePrStatus(KEY, entry({ live: OPEN }));
+      const f = file();
+      f.entries['/other#b#'] = entry({ live: MERGED });
+      writeFileSync(prStatusPath(), JSON.stringify(f));
+      await writePrStatus(KEY, entry({ checkedAt: NOW - MIN, closed: CLOSED }));
+      assert.deepEqual(readPrStatus(KEY).live, OPEN, 'an older answer never overwrites a newer one');
+      assert.deepEqual(readPrStatus('/other#b#').live, MERGED);
     } },
-    { name: 'a close by Worca drops the cached OPEN', run: async () => {
-      const gh = await primed([{ ...OPEN, state: 'CLOSED' }]);
-      assert.equal((await closePr({ projectDir: '/r', prUrl: OPEN.url })).ok, true);
-      assert.equal((await lookupPrForBranch({ projectDir: '/r', head: 'w' })).pr, null);
-      assert.equal(listed(gh), 2);
+    { name: 'entries older than 35 days are pruned, unread marks too', run: async () => {
+      use();
+      await writePrStatus(KEY, entry());
+      const f = file();
+      f.entries['/old#a#'] = entry({ checkedAt: NOW - 36 * DAY });
+      f.entries['/old#b#'] = { unreadSince: NOW - 36 * DAY };
+      f.entries['/new#c#'] = { unreadSince: NOW - DAY };
+      writeFileSync(prStatusPath(), JSON.stringify(f));
+      await writePrStatus(KEY, entry());
+      assert.deepEqual(Object.keys(file().entries).sort(), ['/new#c#', KEY].sort());
     } },
-    { name: 'mark ready by Worca drops the cached draft', run: async () => {
-      const gh = await primed([{ ...OPEN, isDraft: false }]);
-      assert.equal((await markPrReady({ projectDir: '/r', prUrl: OPEN.url })).ok, true);
-      await lookupPrForBranch({ projectDir: '/r', head: 'w' });
-      assert.equal(listed(gh), 2);
+    { name: 'at most 5000 entries: the oldest go first', run: async () => {
+      use();
+      await writePrStatus(KEY, entry());
+      const big = { v: 1, entries: {} };
+      for (let i = 0; i < 5_000; i++) big.entries[`/k${i}#b#`] = entry({ checkedAt: NOW - 1000 + (i % 500) });
+      big.entries['/k0#b#'].checkedAt = NOW - DAY;
+      writeFileSync(prStatusPath(), JSON.stringify(big));
+      await writePrStatus(KEY, entry());
+      assert.equal(Object.keys(file().entries).length, 5_000);
+      assert.equal(file().entries['/k0#b#'], undefined);
+      assert.ok(file().entries[KEY]);
     } },
-    { name: 'a failed write keeps the cached answer', run: async () => {
-      const gh = [];
-      gitInfo.setRunner((cmd, args) => (cmd === 'gh' && args[1] === 'close' ? Promise.resolve({ ok: false, stdout: '', stderr: 'boom', code: 1 }) : runner({ gh, list: () => ok([OPEN]) })(cmd, args)));
-      cache.useDir(tmp());
-      await lookupPrForBranch({ projectDir: '/r', head: 'w' });
-      assert.equal((await closePr({ projectDir: '/r', prUrl: OPEN.url })).ok, false);
-      await lookupPrForBranch({ projectDir: '/r', head: 'w' });
-      assert.equal(listed(gh), 1);
+    { name: 'a busy lock skips the write, never throws', run: async () => {
+      use();
+      writeFileSync(`${prStatusPath()}.lock`, JSON.stringify({ pid: process.pid, token: 'x', at: new Date().toISOString() }));
+      await writePrStatus(KEY, entry({ live: OPEN }));
+      assert.equal(existsSync(prStatusPath()), false);
     } },
-    { name: 'a PR created by Worca replaces a cached "no PR" for its branch', run: async () => {
-      const gh = [];
-      let rows = [];
-      gitInfo.setRunner((cmd, args) => (cmd === 'gh' && args[1] === 'create' ? ok(`${OPEN.url}\n`) : runner({ gh, list: () => ok(rows) })(cmd, args)));
-      cache.useDir(tmp());
-      assert.equal((await lookupPrForBranch({ projectDir: '/r', head: 'w' })).pr, null);
-      rows = [OPEN];
-      assert.equal((await createPr({ projectDir: '/r', base: 'main', head: 'w', title: 't' })).ok, true);
-      assert.equal((await lookupPrForBranch({ projectDir: '/r', head: 'w' })).pr.state, 'OPEN');
+    { name: 'writes queued behind a busy lock give up together: one wait, not one each', run: async () => {
+      use();
+      writeFileSync(`${prStatusPath()}.lock`, JSON.stringify({ pid: process.pid, token: 'x', at: new Date().toISOString() }));
+      const began = Date.now();
+      await Promise.all(Array.from({ length: 8 }, (_, i) => writePrStatus(`/r#b${i}#`, entry())));
+      assert.ok(Date.now() - began < 6_000, `${Date.now() - began} ms`);
     } },
-    { name: 'a lookup in flight across Worca\'s close does not store its pre-close OPEN', run: async () => {
-      const gh = [];
-      let release;
-      const blocked = new Promise((r) => { release = r; });
-      let rows = () => blocked.then(() => ({ ok: true, stdout: JSON.stringify([OPEN]), stderr: '', code: 0 }));
-      gitInfo.setRunner(runner({ gh, list: () => rows() }));
-      cache.useDir(tmp());
-      const inFlight = lookupPrForBranch({ projectDir: '/r', head: 'w' });
-      await new Promise((r) => setTimeout(r, 5));
-      assert.equal(listed(gh), 1, 'the lookup is waiting on GitHub');
-      assert.equal((await closePr({ projectDir: '/r', prUrl: OPEN.url })).ok, true);
-      release();
-      assert.equal((await inFlight).pr.state, 'OPEN', 'the late caller still gets its own answer');
-      rows = () => ok([{ ...OPEN, state: 'CLOSED' }]);
-      assert.equal((await lookupPrForBranch({ projectDir: '/r', head: 'w' })).pr, null, 'the stale OPEN was not stored');
-      assert.equal(listed(gh), 2, 'GitHub was asked again');
+    { name: 'bad JSON reads as empty', run: () => {
+      use();
+      writeFileSync(prStatusPath(), '{not json');
+      assert.equal(readPrStatus(KEY), null);
     } },
-    { name: 'a "no PR" lookup in flight across Worca\'s create does not store "no PR"', run: async () => {
-      const gh = [];
-      let release;
-      const blocked = new Promise((r) => { release = r; });
-      let rows = () => blocked.then(() => ({ ok: true, stdout: '[]', stderr: '', code: 0 }));
-      gitInfo.setRunner((cmd, args) => (cmd === 'gh' && args[1] === 'create' ? ok(`${OPEN.url}\n`) : runner({ gh, list: () => rows() })(cmd, args)));
-      cache.useDir(tmp());
-      const inFlight = lookupPrForBranch({ projectDir: '/r', head: 'w' });
-      await new Promise((r) => setTimeout(r, 5));
-      assert.equal((await createPr({ projectDir: '/r', base: 'main', head: 'w', title: 't' })).ok, true);
-      release();
-      await inFlight;
-      rows = () => ok([OPEN]);
-      assert.equal((await lookupPrForBranch({ projectDir: '/r', head: 'w' })).pr.state, 'OPEN');
+    { name: 'many writes at once all land (one process queues them)', run: async () => {
+      use();
+      await Promise.all(Array.from({ length: 64 }, (_, i) => writePrStatus(`/r#b${i}#`, entry())));
+      assert.equal(Object.keys(file().entries).length, 64);
     } },
-    { name: 'forgetPrStatus keeps other branches\' and other PRs\' entries', run: async () => {
-      const { forgetPrStatus } = await import('../src/core/pr-status-cache.mjs');
-      cache.useDir(tmp());
-      const kOpen = prStatusKey({ repo: 'o/r', head: 'a' }), kNone = prStatusKey({ repo: 'o/r', head: 'b' }), kOther = prStatusKey({ repo: 'o/r', head: 'c' });
-      await writePrStatus(kOpen, entry({ live: OPEN }));
-      await writePrStatus(kNone, entry());
-      await writePrStatus(kOther, entry({ live: MERGED }));
+    { name: 'suspended: no read, no write', run: async () => {
+      const d = use();
+      store.suspend();
+      await writePrStatus(KEY, entry());
+      await markUnread(KEY);
+      assert.equal(existsSync(join(d, 'status.json')), false);
+      assert.equal(readPrStatus(KEY), null);
+    } },
+  ]);
+});
+
+test('markUnread marks only an unanswered key, and the next answer clears it', async () => {
+  use();
+  await markUnread(KEY, { at: NOW - MIN });
+  assert.deepEqual(readPrStatus(KEY), { unreadSince: NOW - MIN });
+  await markUnread(KEY, { at: NOW });
+  assert.deepEqual(readPrStatus(KEY), { unreadSince: NOW - MIN }, 'the first mark stays');
+  await writePrStatus(KEY, entry({ live: OPEN }));
+  assert.equal(readPrStatus(KEY).unreadSince, undefined);
+  await markUnread(KEY, { at: NOW });
+  assert.deepEqual(readPrStatus(KEY), entry({ live: OPEN }), 'an answer is never overwritten');
+});
+
+test('forgetPrStatus drops by URL or by project and head', async () => {
+  const other = prStatusKey({ projectDir: '/r', head: 'feat/b' });
+  const byUrl = prStatusKey({ projectDir: '/r', head: 'feat/c', prUrl: OPEN.url });
+  const elsewhere = prStatusKey({ projectDir: '/s', head: 'feat/a' });
+  const seed = async () => {
+    use();
+    await writePrStatus(KEY, entry());
+    await writePrStatus(other, entry({ live: OPEN }));
+    await writePrStatus(byUrl, entry());
+    await writePrStatus(elsewhere, entry());
+  };
+  const keys = () => Object.keys(file().entries).sort();
+  await checkRows([
+    { name: 'by URL: entries holding it and keys naming it', run: async () => {
+      await seed();
       await forgetPrStatus({ url: OPEN.url });
-      assert.equal(readPrStatus(kOpen), null);
-      assert.ok(readPrStatus(kNone) && readPrStatus(kOther));
-      await forgetPrStatus({ head: 'b' });
-      assert.equal(readPrStatus(kNone), null);
-      assert.ok(readPrStatus(kOther), 'a live entry on another branch stays');
+      assert.deepEqual(keys(), [KEY, elsewhere].sort());
+    } },
+    { name: 'by project and head: only that branch of that project', run: async () => {
+      await seed();
+      await forgetPrStatus({ projectDir: '/r', head: 'feat/a' });
+      assert.deepEqual(keys(), [other, byUrl, elsewhere].sort());
+    } },
+    { name: 'C1: a lookup that started before the forget does not store its answer', run: async () => {
+      await seed();
+      const startedAt = stamp();
+      await forgetPrStatus({ projectDir: '/r', head: 'feat/a' });
+      await writePrStatus(KEY, entry(), { startedAt });
+      assert.equal(readPrStatus(KEY), null);
+      await writePrStatus(KEY, entry(), { startedAt: stamp() });
+      assert.ok(readPrStatus(KEY), 'a lookup started after it stores');
+    } },
+    { name: 'C1: by URL too, for the recorded PR and for the answer\'s PR', run: async () => {
+      await seed();
+      const startedAt = stamp();
+      await forgetPrStatus({ url: OPEN.url });
+      await writePrStatus(byUrl, entry(), { startedAt });
+      await writePrStatus(other, entry({ live: OPEN }), { startedAt });
+      assert.equal(readPrStatus(byUrl), null);
+      assert.equal(readPrStatus(other), null);
     } },
   ]);
+});
+
+test('two processes share answers', async () => {
+  const dir = use();
+  await writePrStatus(KEY, entry({ live: MERGED }));
+  const url = pathToFileURL(fileURLToPath(new URL('../src/core/pr-status-cache.mjs', import.meta.url))).href;
+  const script = `
+    const c = await import(${JSON.stringify(url)});
+    c._testing.useDir(${JSON.stringify(dir)});
+    process.stdout.write(JSON.stringify(c.readPrStatus(${JSON.stringify(KEY)})));`;
+  const out = await new Promise((done, reject) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], { env: { ...process.env }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let s = '', e = '';
+    child.stdout.on('data', (b) => (s += b)); child.stderr.on('data', (b) => (e += b));
+    child.on('error', reject);
+    child.on('close', (code) => (code === 0 ? done(s) : reject(new Error(`child exited ${code}: ${e}`))));
+  });
+  assert.deepEqual(JSON.parse(out), entry({ live: MERGED }));
 });

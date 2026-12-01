@@ -7,8 +7,8 @@ import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { BUDGET_WARN_AT } from '../ui/public/stats-view.mjs';
 import {
-  spendRing, ringDash, spendPeriod, renderSpendCard, RING_R, MINI_R,
-  personInitials, describeAccount, accountLabel, paintAccountCorner, paintIdentityCard, paintAwayRow, renderLevelCard,
+  spendRing, ringDash, spendPeriod, renderSpendCard, RING_R, MINI_R, INNER_R, ringSvg,
+  personInitials, describeAccount, accountLabel, paintAccountCorner, paintIdentityCard, paintAwayRow, paintAppearanceIcon, renderLevelCard, renderNoLevelCard,
 } from '../ui/public/account-menu.mjs';
 import { describeAwayRow } from '../src/shared/away-mode/describe.mjs';
 import { createLevelController, levelMenuHtml, LEVEL_SHORT, LEVEL_INFO, UI_LEVELS } from '../ui/public/ui-level.mjs';
@@ -137,12 +137,12 @@ test('free-request row: "Free requests today  37 / 50", amber when low, red when
       assert.equal(freeDailyRow(FREE({ remaining: 0 }), { now }).tone, 'over', 'used up');
       assert.match(freeDailyRow(FREE({ remaining: 0 }), { now }).title, /one request\. Used up: free models pause until the reset\.$/);
     } },
-    { name: 'the card carries the row last; it routes to the Providers page', run: () => {
+    { name: 'the card carries the row last; it routes to the Models page\'s Providers tab, at the OpenRouter row', run: () => {
       const card = renderSpendCard(LIMIT, { doc, free: FREE({ remaining: 4 }), now });
       const row = card.lastElementChild;
       assert.ok(row.classList.contains('mc-free'));
-      assert.deepEqual([row.tagName, row.type, row.getAttribute('role'), row.dataset.nav, row.dataset.tone],
-        ['BUTTON', 'button', 'menuitem', 'providers', 'warn']);
+      assert.deepEqual([row.tagName, row.type, row.getAttribute('role'), row.dataset.nav, row.dataset.hash, row.dataset.tone],
+        ['BUTTON', 'button', 'menuitem', 'models', 'models/providers/openrouter', 'warn']);
       assert.equal(row.querySelector('.mi-lbl').textContent, 'Free requests today');
       assert.equal(row.querySelector('.mi-val').textContent, '4 / 50');
     } },
@@ -201,15 +201,15 @@ test('describeAccount: shared = initials + the name up to "@" + the card; operat
   ]);
 });
 
-test('accountLabel: who, then away and the limit, then what the menu holds', () => {
+test('accountLabel: who, then away, a block and the usage rings, then what the menu holds', () => {
   const acct = describeAccount(SHARED);
   assert.deepEqual(accountLabel(acct), { label: `${ME}: spend, away mode, interface mode and settings`, title: ME });
   assert.deepEqual(accountLabel(acct, { away: true, budget: LIMIT }), {
-    label: `${ME} · away · $20.00 of $50.00 spent in October: spend, away mode, interface mode and settings`,
-    title: `${ME} · away · $20.00 of $50.00 spent in October`,
-  });
+    label: `${ME} · away: spend, away mode, interface mode and settings`,
+    title: `${ME} · away`,
+  }, 'a budget with a limit adds no spend amount to the label');
   assert.equal(accountLabel(acct, { budget: { ...LIMIT, windowSpendUsd: 52.13, blocked: true } }).title,
-    `${ME} · $52.13 of $50.00 spent in October, new runs blocked`);
+    `${ME} · new runs blocked`, 'a blocked budget keeps "new runs blocked"');
   assert.equal(accountLabel(acct, { budget: NO_LIMIT }).title, ME, 'no limit: nothing to say about spend');
   const local = describeAccount(null);
   assert.deepEqual(accountLabel(local, { away: true }), {
@@ -218,6 +218,10 @@ test('accountLabel: who, then away and the limit, then what the menu holds', () 
   });
   assert.equal(accountLabel(local, { budget: { ...NO_LIMIT, blocked: true } }).title,
     'Profile: spend, away mode, interface mode and settings · new runs blocked', 'a block is named even without a limit');
+  const usageParts = ['Session · Codex: 86%, resets 14:50', 'Week · Claude Code: 73%, resets Mon 09:00'];
+  assert.equal(accountLabel(local, { away: true, budget: { ...LIMIT, blocked: true }, usageParts, level: 'Curious' }).label,
+    'Profile · away · new runs blocked · Session · Codex: 86%, resets 14:50; Week · Claude Code: 73%, resets Mon 09:00 · Curious: spend, usage, away mode, interface mode and settings',
+    'order: away, blocked, usage, level; the menu names usage while it shows');
 });
 
 test('paintAccountCorner: initials, the short name, the ring and the away dot; names stay text', async () => {
@@ -230,20 +234,43 @@ test('paintAccountCorner: initials, the short name, the ring and the away dot; n
       assert.equal(btn.querySelector('.acct-name').textContent, 'ada.lovelace');
       assert.equal(btn.title, ME);
       assert.equal(btn.getAttribute('aria-label'), `${ME}: spend, away mode, interface mode and settings`);
-      assert.deepEqual([btn.dataset.account, btn.dataset.spend, btn.dataset.presence], ['shared', 'none', 'here']);
+      assert.deepEqual([btn.dataset.account, btn.dataset.spend, btn.dataset.presence], ['shared', undefined, 'here']);
     } },
-    { name: 'a limit fills the ring; amber from the warn band; red and full when blocked', run: () => {
+    { name: 'no spend ring for any sign-in: no data-spend, the arcs are usage-view.mjs\'s; a block still reads in the label and title', run: () => {
       const doc = shell();
       const btn = doc.getElementById('side-acct');
       const arc = btn.querySelector('.acct-ring .arc');
-      paintAccountCorner(btn, describeAccount(null), { budget: LIMIT });
-      assert.deepEqual([btn.dataset.spend, arc.getAttribute('stroke-dasharray')], ['ok', ringDash(0.4, RING_R)]);
-      paintAccountCorner(btn, describeAccount(null), { budget: { ...LIMIT, windowSpendUsd: 41.23 } });
-      assert.equal(btn.dataset.spend, 'warn');
-      paintAccountCorner(btn, describeAccount(null), { budget: { ...LIMIT, blocked: true } });
-      assert.deepEqual([btn.dataset.spend, arc.getAttribute('stroke-dasharray')], ['over', ringDash(1, RING_R)]);
-      paintAccountCorner(btn, describeAccount(null), { budget: null });
-      assert.deepEqual([btn.dataset.spend, arc.getAttribute('stroke-dasharray')], ['none', ringDash(0, RING_R)], 'no snapshot yet: no ring');
+      const before = arc.getAttribute('stroke-dasharray');
+      for (const budget of [LIMIT, { ...LIMIT, windowSpendUsd: 41.23 }, { ...LIMIT, blocked: true }, { ...NO_LIMIT, blocked: true }, null]) {
+        btn.dataset.spend = 'ok';
+        paintAccountCorner(btn, describeAccount(null), { budget });
+        assert.equal(btn.dataset.spend, undefined);
+        assert.equal(arc.getAttribute('stroke-dasharray'), before, 'the corner painter leaves the rings alone');
+        assert.equal(btn.dataset.usageS, undefined);
+        assert.equal(/new runs blocked/.test(btn.getAttribute('aria-label')), !!budget?.blocked);
+        assert.equal(/new runs blocked/.test(btn.title), !!budget?.blocked);
+        assert.equal(/\$/.test(btn.getAttribute('aria-label')), false, 'no spend amount');
+      }
+    } },
+    { name: 'with a level avatar image: blocked and usage parts in the title, no title when there are none', run: () => {
+      const doc = shell();
+      const btn = doc.getElementById('side-acct');
+      const avatar = { src: '/levels/curious.svg', alt: 'Curious' };
+      paintAccountCorner(btn, describeAccount(null), { budget: { ...NO_LIMIT, blocked: true }, avatar });
+      assert.match(btn.getAttribute('aria-label'), /new runs blocked · Curious/);
+      assert.equal(btn.title, 'new runs blocked');
+      paintAccountCorner(btn, describeAccount(null), { avatar, usageParts: ['Session · Codex: 86%, resets 14:50'] });
+      assert.equal(btn.title, 'Session · Codex: 86%, resets 14:50');
+      assert.match(btn.getAttribute('aria-label'), /Session · Codex: 86%, resets 14:50 · Curious: spend, usage,/);
+      paintAccountCorner(btn, describeAccount(null), { budget: { ...LIMIT, blocked: true }, avatar, usageParts: ['Session · Codex: 86%, resets 14:50'] });
+      assert.equal(btn.title, 'new runs blocked · Session · Codex: 86%, resets 14:50');
+      paintAccountCorner(btn, describeAccount(null), { avatar });
+      assert.equal(btn.hasAttribute('title'), false);
+    } },
+    { name: 'ringSvg and INNER_R are exported for usage-view.mjs', run: () => {
+      assert.equal(INNER_R, 14);
+      const svg = ringSvg(doc, 'mini-ring', 20, MINI_R, 0.5);
+      assert.equal(svg.querySelector('.arc').getAttribute('stroke-dasharray'), ringDash(0.5, MINI_R));
     } },
     { name: 'away: the dot shows and the label says so', run: () => {
       const doc = shell();
@@ -442,56 +469,87 @@ const RUNNER_VIEW = {
 };
 const TOP_VIEW = { level: { index: 5, name: 'Worcaholic', avatar: '/assets/worca-levels/worcaholic.svg' }, top: true, progress: null };
 
-test('renderLevelCard: a menuitem button routed to #profile/level, ungated (R-po-1, R-po 16)', () => {
-  const card = renderLevelCard(RUNNER_VIEW, { doc });
-  assert.equal(card.tagName, 'BUTTON');
-  assert.equal(card.getAttribute('type'), 'button');
-  assert.equal(card.id, 'acct-level-card');
-  assert.ok(card.classList.contains('wl-card'));
-  assert.equal(card.getAttribute('role'), 'menuitem');
-  assert.equal(card.dataset.nav, 'profile');
-  assert.equal(card.dataset.hash, 'profile/level');
-  assert.equal(card.hasAttribute('data-min-level'), false, 'no role gate: Simple mode reaches it');
-});
+const RICH_VIEW = {
+  ...RUNNER_VIEW,
+  level: { ...RUNNER_VIEW.level, tagline: 'Runs things' },
+  next: [
+    { label: 'Open Runs', hint: 'See your runs', href: '#runs', done: false },
+    { label: 'Done already', hint: 'x', href: '#chat', done: true },
+    { label: 'Elsewhere', hint: 'off-site', href: 'https://example.com', done: false },
+    { label: 'Try chat', hint: 'Ask once', href: '#chat', done: false },
+    { label: 'Third', hint: 'z', href: '#stats', done: false },
+  ],
+};
+const textOf = (el) => el.textContent.replace(/\s+/g, ' ').trim();
 
-test('renderLevelCard: avatar, name and "View level", then "To <Next>" with "d of t", then small segments', () => {
-  const card = renderLevelCard(RUNNER_VIEW, { doc });
-  const img = card.querySelector('img');
-  assert.deepEqual([img.getAttribute('src'), img.getAttribute('width'), img.getAttribute('height'), img.getAttribute('alt')], ['/assets/worca-levels/runner.svg', '22', '22', '']);
+test('level card is the compact button: avatar, name, "View level", then "To <Next>" with the count and a small bar', () => {
+  const card = renderLevelCard(doc, RICH_VIEW);
+  assert.equal(card.tagName, 'BUTTON');
+  assert.equal(card.id, 'acct-level-card');
+  assert.equal(card.getAttribute('role'), 'menuitem');
+  assert.ok(card.classList.contains('wl-card'));
+  assert.deepEqual([card.dataset.nav, card.dataset.hash], ['profile', 'profile/level'], 'one click goes to the Profile level page');
+  const img = card.querySelector('.wl-card-head img.wl-card-ava');
+  assert.deepEqual([img.getAttribute('src'), img.getAttribute('alt'), img.getAttribute('width')], ['/assets/worca-levels/runner.svg', '', '22']);
   assert.equal(card.querySelector('.wl-card-name').textContent, 'Runner');
   assert.equal(card.querySelector('.wl-card-go').textContent, 'View level');
   assert.equal(card.querySelector('.wl-card-next').textContent, 'To Hooked');
-  assert.equal(card.querySelector('.wl-card-prog').textContent, '1 of 4');
+  assert.equal(card.querySelector('b.wl-card-prog').textContent, '1 of 4');
   const seg = card.querySelector('.wl-seg');
-  assert.equal(seg.getAttribute('data-size'), 'sm');
-  assert.equal(seg.querySelectorAll('.wl-seg-i[data-done]').length, 1);
-  assert.equal(seg.getAttribute('aria-hidden'), 'true', 'the progress is in the button name, not announced twice');
-  assert.equal(card.lastElementChild, seg);
+  assert.equal(seg.dataset.size, 'sm');
+  assert.equal(seg.getAttribute('aria-hidden'), 'true');
+  assert.equal(card.querySelectorAll('.wl-seg-i[data-done]').length, 1);
+  assert.equal(card.getAttribute('aria-label'), 'Runner, to Hooked, 1 of 4 done. View level');
+  assert.equal(card.querySelector('a, [role="menuitem"]'), null, 'no links or inner items: the card is the one item');
+  assert.doesNotMatch(textOf(card), /Next:|Level 2 of 5|Runs things|Open Runs|See your level in Profile|Try next|first steps/);
 });
 
-test('renderLevelCard: the accessible name carries the level, the next level and the progress', () => {
-  const card = renderLevelCard(RUNNER_VIEW, { doc });
-  assert.match(card.getAttribute('aria-label'), /^Runner, to Hooked, 1 of 4 done\. View level$/);
-  const days = renderLevelCard({ ...RUNNER_VIEW, progress: { done: 12, total: 30, unit: 'days' } }, { doc });
-  assert.equal(days.querySelector('.wl-card-prog').textContent, '12 of 30 days');
-  assert.equal(days.getAttribute('aria-label'), 'Runner, to Hooked, 12 of 30 days. View level');
+test('level card: a days unit shows "12 of 30 days"; the top level shows the top note with no row or bar', () => {
+  const days = renderLevelCard(doc, { ...RUNNER_VIEW, progress: { done: 12, total: 30, unit: 'days' } });
+  assert.match(days.querySelector('.wl-card-prog').textContent, /^12 of 30 days$/);
+  const top = renderLevelCard(doc, TOP_VIEW);
+  assert.equal(top.querySelector('.wl-card-top').textContent, "You've reached the top level.");
+  assert.equal(top.querySelector('.wl-card-row'), null);
+  assert.equal(top.querySelector('.wl-seg'), null);
+  assert.equal(top.getAttribute('aria-label'), "Worcaholic, you've reached the top level. View level");
+  assert.equal(top.dataset.hash, 'profile/level');
 });
 
-test('renderLevelCard: the top level says so and has no row 2 and no segments', () => {
-  const card = renderLevelCard(TOP_VIEW, { doc });
-  assert.equal(card.querySelector('.wl-card-name').textContent, 'Worcaholic');
-  assert.match(card.textContent, /You've reached the top level\./);
-  assert.equal(card.querySelector('.wl-seg'), null);
-  assert.equal(card.querySelector('.wl-card-next'), null);
-  assert.equal(card.getAttribute('aria-label'), "Worcaholic, you've reached the top level. View level");
+test('level card: nothing to show without a level view', () => {
+  assert.equal(renderLevelCard(doc, null), null);
+  assert.equal(renderLevelCard(doc, {}), null);
+  assert.equal(renderLevelCard(doc, { level: null }), null);
 });
 
-test('renderLevelCard: nothing to show without a level view', () => {
-  assert.equal(renderLevelCard(null, { doc }), null);
-  assert.equal(renderLevelCard({}, { doc }), null);
+test('no-level card shows initials and the finish-setup prompt (R-po-27)', () => {
+  let finished = 0;
+  const card = renderNoLevelCard(doc, { initials: 'AL', missing: ['setup'], onFinishSetup: () => { finished += 1; } });
+  assert.equal(card.id, 'acct-level-card');
+  assert.equal(card.getAttribute('role'), 'none');
+  assert.ok(card.classList.contains('wl-card'));
+  assert.equal(card.querySelector('.wl-card-head .wl-menu-ava').textContent, 'AL');
+  assert.equal(card.querySelector('.wl-hc-head, .wl-hc-ava'), null, 'the compact look, not the big header');
+  assert.match(textOf(card), /Finish setup to earn your first level\./);
+  const items = [...card.querySelectorAll('[role="menuitem"]')];
+  assert.deepEqual(items.map((b) => b.textContent), ['Finish setup']);
+  items[0].click();
+  assert.equal(finished, 1);
 });
 
-test('the level card sits directly above Interface mode (R-po-15) and never joins the mode pickers (R-po-1)', async () => {
+test('provider-missing variant names the missing sign-in (R-po-25)', () => {
+  const calls = [];
+  const card = renderNoLevelCard(doc, { initials: 'AL', missing: ['provider'], onFinishSetup: () => calls.push('finish'), onSignIn: () => calls.push('sign-in') });
+  assert.match(textOf(card), /Sign in to a model provider to earn your first level\./);
+  assert.doesNotMatch(textOf(card), /Finish setup/);
+  const items = [...card.querySelectorAll('[role="menuitem"]')];
+  assert.deepEqual(items.map((b) => b.textContent), ['Sign in to a model']);
+  items[0].click();
+  assert.deepEqual(calls, ['sign-in']);
+  const both = renderNoLevelCard(doc, { initials: 'AL', missing: ['setup', 'provider'], onFinishSetup() {}, onSignIn() {} });
+  assert.match(textOf(both), /Finish setup to earn your first level\./, 'more than the provider missing: the setup prompt');
+});
+
+test('the level card is the account menu\'s first item and never joins the mode pickers (R-po-1)', async () => {
   const { createWorcaLevelWiring } = await import('../ui/public/worca-level/app-wiring.mjs');
   const dom = new JSDOM(`<!doctype html><html data-level="advanced"><body><div id="acct-menu" role="menu"><div class="msect" role="group">${LEVEL_SHELL}</div></div>` +
     '<div id="mode-modal" class="viewer-modal hidden"><div id="mode-cards"></div><small id="mode-msg" class="hint"></small><button type="button" id="mode-done">Done</button></div></body></html>');
@@ -505,7 +563,7 @@ test('the level card sits directly above Interface mode (R-po-15) and never join
   } finally { globalThis.fetch = realFetch; }
   const card = d.getElementById('acct-level-card');
   assert.equal(d.querySelectorAll('#acct-level-card').length, 1, 'a re-render replaces it, never duplicates');
-  assert.equal(card.nextElementSibling, d.getElementById('acct-lvl'));
+  assert.equal(d.getElementById('acct-menu').firstElementChild, card, 'the first item of the menu, not inside a section');
   const ctl = createLevelController({ doc: d, save: async (l) => ({ ok: true, level: l }) });
   ctl.paint();
   ctl.open(null);
@@ -513,6 +571,22 @@ test('the level card sits directly above Interface mode (R-po-15) and never join
   assert.deepEqual(names('#lvl-menu [data-level-choice]'), ['Simple', 'Advanced', 'Expert']);
   assert.equal(d.querySelectorAll('#mode-cards [data-level-choice]').length, 3);
   for (const host of ['#lvl-menu', '#mode-cards']) assert.doesNotMatch(d.querySelector(host).textContent, /Runner|Hooked|Curious|Council|Worcaholic/, `${host} lists modes only`);
+});
+
+test('paintAppearanceIcon: fills the placeholder from ICONS.appearance, once', () => {
+  const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('class', 'mi-ic');
+  paintAppearanceIcon(svg);
+  const circles = svg.querySelectorAll('circle');
+  const paths = svg.querySelectorAll('path');
+  assert.equal(circles.length, 1);
+  assert.equal(circles[0].getAttribute('r'), '8.5');
+  assert.equal(paths.length, 1);
+  assert.deepEqual([paths[0].getAttribute('fill'), paths[0].getAttribute('stroke')], ['currentColor', 'none'], 'the filled half');
+  for (const el of [circles[0], paths[0]]) assert.equal(el.namespaceURI, 'http://www.w3.org/2000/svg', 'SVG nodes, so they render');
+  paintAppearanceIcon(svg);
+  assert.equal(svg.children.length, 2, 'a second call adds nothing');
+  assert.doesNotThrow(() => paintAppearanceIcon(null));
 });
 
 test('the profile route: VIEW_NAMES lists it', () => {
@@ -534,7 +608,7 @@ test('showView("profile") hands the level host to the wiring, which fetches once
   assert.ok(arm, 'showView has a profile arm');
   assert.match(arm[0], /worca\.showProfile\(/);
   assert.match(arm[0], /profile-level-host/);
-  assert.equal(APP_JS.split('fetchWorcaLevel(').length - 1, 0, 'app.js never fetches the level itself');
+  assert.doesNotMatch(arm[0], /fetchWorcaLevel\(/, 'the profile route never fetches the level itself');
   const wiring = readFileSync(new URL('../ui/public/worca-level/app-wiring.mjs', import.meta.url), 'utf8');
-  assert.match(wiring, /renderProfileLevel\(host, view\)/);
+  assert.match(wiring, /renderProfileLevel\(host, view, \{ initials: initials\(\) \}\)/);
 });
