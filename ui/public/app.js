@@ -111,7 +111,7 @@ import { nowRows, glanceCopy, nodeLabel, preflightOpen, dotState } from './run-g
 import { foldTabs } from './tab-fold.mjs';
 import { workModeOf, isGitRun, isFolderRun, isNoProjectRun, NO_PROJECT_KEY, projectKind, kindChip, RUN_KIND_CHIP, folderMembersOf } from './run-kind.mjs';
 import { changesCounts, filesWord, renderCountsNode, applyBarModel, paintApplyBar, runChangesUrl, openApplyDialog, discardChanges, CHANGE_SIGN, CHANGE_WORD } from './folder-changes.mjs';
-import { runProgress, progressWidth } from '../../src/shared/run-progress.mjs';
+import { runProgress } from '../../src/shared/run-progress.mjs';
 import { runElapsedMs, runHeadlineMs } from '../../src/shared/run-elapsed.mjs';
 import { glanceTiles as glanceTilesOf } from './stat-tiles.mjs';
 import { claudeCheckedWhere } from '../../src/shared/claude-sign-in.mjs';
@@ -122,9 +122,9 @@ import { outcomeNote } from './run-outcome.mjs';
 import { CREATE_PR_LABEL, CREATE_PR_FAILED, CREATING_PR, VIEW_PR_LABEL, VIEW_PRS_LABEL, viewPrLabel, createPrLabel, doneStatusWord } from './ship-words.mjs';
 import { worktreeNoticeModel, worktreeRowState, retainedCommands, recoveryPatchKind, uncommittedPatchName, applyConfirmMessage, applyOutcome, checkoutRowValue, memberLabel } from './worktree-notice.mjs';
 import { limitNotice, resumeTicketOf, countdownText } from './limit-notice.mjs';
-import { buildRunsModel, countNeedsYou, isRowSelected, isMemberOpen, renderRunsList, paintStageBlocks, RECENT_PAGE, groupRow, memberPrsOf, rowMenuPrs, prChip, memberCostUsd, whenLabel, isFolded, setFolded, runItemRow } from './runs-list.mjs';
+import { buildRunsModel, countNeedsYou, isRowSelected, isMemberOpen, renderRunsList, paintStageBlocks, paintRowLine, RECENT_PAGE, groupRow, memberPrsOf, rowMenuPrs, prChip, memberCostUsd, whenLabel, isFolded, setFolded, runItemRow } from './runs-list.mjs';
 import { paintRunStatus, paintStateLine, stageBarOf, syncActions, pauseResumeOwn, sliceHeadModel } from './run-status-card.mjs';
-import { buildGroupPage, paintGroupPage, runReceipts, groupPrList, showCard } from './group-page.mjs';
+import { buildGroupPage, paintGroupPage, runReceipts, groupPrList, showCard, runLogItems } from './group-page.mjs';
 import { overviewLeadOf } from './shape/overview-card.mjs';
 import { createStopLead } from './shape/stop-lead.mjs';
 import { planningStepNext } from './shape/planning-step.mjs';
@@ -396,11 +396,12 @@ import { createActivityMenu } from './activity-menu.mjs';
 import { createAwayScreensaver } from './away-screensaver.mjs';
 import { registerAskRenderer, askRendererFor, askKindOf } from './ask/registry.mjs';
 import { activeAgents, snapshotFromState } from './ask-run-card.mjs';
-import { mountRunAgents } from './shape/run-agents.mjs';
+import { mountRunAgents, mountAgentsNow, mountAgentsTab, markAgentsTab, subAgentsSig } from './shape/run-agents.mjs';
 import { mountRunFacts } from './shape/run-facts.mjs';
 import { mountRunStopHome, runStopHomeModel } from './shape/run-stop-home.mjs';
-import { runAgentRows, memberShortWord } from '../../src/shared/shape/run-agents.mjs';
+import { runAgentRows, memberShortWord, runWorking, runAgentsNow } from '../../src/shared/shape/run-agents.mjs';
 import { memberStatusOf, resumeAfterOf, resumeLabel, resumeNote } from '../../src/shared/shape/run-status.mjs';
+import { plainRunNames } from '../../src/shared/shape/stop-description.mjs';
 import { fixCauseText } from '../../src/shared/shape/verifier.mjs';
 import { registerChatRunCard } from './chat/run-card.mjs';
 import { registerDirectionAddon } from './chat/direction.mjs';
@@ -414,8 +415,8 @@ import { attachHashSearch } from './requirements-attach/hash-search.mjs';
 import { revalidate as revalidateAttached } from './requirements-attach/revalidate.mjs';
 import { renderPlanBody } from './shape/plan-body.mjs';
 import { renderOutlineBody } from './shape/outline-body.mjs';
-import { renderFeature, featureModelOf, renderFeatureRequirements, paintFeatureDecisions } from './shape/feature-view.mjs';
-import { shipWaitText, featureStateLine, paintFeatureLog, featureControls } from './shape/feature-card.mjs';
+import { renderFeature, featureModelOf, renderFeatureRequirements, paintFeatureDecisions, paintFeatureLogTab } from './shape/feature-view.mjs';
+import { shipWaitText, featureStateLine, featureControls } from './shape/feature-card.mjs';
 import { featureCostModel } from './shape/feature-cost.mjs';
 import { stopLinesOf, openStopLine } from './shape/stop-list.mjs';
 import { renderReleaseRow } from './shape/release-row.mjs';
@@ -6645,6 +6646,7 @@ function renderQpanel(r, root) {
   disposeQpanel(panel);                       // a workflow body owns a graph mount + ResizeObserver
   const pq = r.pendingQuestion;
   panel.innerHTML = '';
+  delete panel.dataset.held;                  // slice 8 (D5): a held receipt's mark goes with it (step-card.mjs sets it)
   panel.classList.toggle('qpanel-workflow', !!(pq && pq.kind === 'workflow'));
   if (!pq) {
     panel.classList.add('hidden');
@@ -7365,6 +7367,7 @@ function repaintOpenStops() {
   }
   repaintStopHosts();   // slice 8: the feature controls' held and stopped stops, and a failed line's stop
   scheduleRunsPaint();  // slice 11: the Runs list's next step lines read the same wording
+  if (flagOn('shaperSmallRuns')) rdRepaintOpen();   // slice 8 (D8): the open run page's head words a held answer in the same wording
 }
 
 /** A stop's held state as read from its slice info (and, slice 3, a refused held answer's reason): '' when neither. */
@@ -7420,6 +7423,8 @@ function repaintStopPanel(r, panel) {
     ? (a.matches?.('.qopt') ? { tile: a.dataset.value } : a.matches?.('[data-qpanel-submit]') ? { go: true } : null) : null;
   panel.__stopPick = sel && !sel.dataset.preset ? sel.dataset.value : null;
   try { renderQpanel(r, panel.parentElement); } finally { delete panel.__stopPick; }
+  const screen = panel.closest('[data-presentation="panel"], #run-detail');
+  if (screen) paintShaperWait(screen, r);   // slice 8: a held answer lifts the Shaper wait fold, a refused one brings it back
   const cur = document.activeElement;
   if (!had || (cur && cur !== document.body && cur.isConnected)) return;
   const target = had.tile ? [...panel.querySelectorAll('.qopt')].find((t) => t.dataset.value === had.tile) : panel.querySelector('[data-qpanel-submit]');
@@ -30069,6 +30074,10 @@ function detailTabsOf(screen) {
 //               The screen's state `relayout()` recomputes this after a level, git,
 //               visibility or size change (a ResizeObserver on the bar and its buttons,
 //               released by `dispose()`); without `overflow` it does nothing.
+/** A tab's count as its More row's hint: none when the count is tagged above the interface level (slice 10, I6). */
+function menuHintOf(badge) {
+  return badge && levelAtLeast(badge.dataset.minLevel || 'simple') ? badge.textContent : undefined;
+}
 function initDetailTabs(screen, tabs, ctx, opts) {
   const {
     tabsSel, secsSel, tabClass, secClass, badgeClass, idPrefix,
@@ -30164,7 +30173,7 @@ function initDetailTabs(screen, tabs, ctx, opts) {
       // Read at open time: the shown candidates, their live badge counts and the open one.
       state.menu = toggleMenu({ doc: document, anchor: more, align: 'end', label: 'More tabs',
         items: [...cells].filter(([k, c]) => inBar(k) && c.btn.hasAttribute('data-overflow')).map(([, { tab, btn }]) => ({
-          label: tab.label, icon: tab.menuIcon, hint: btn.querySelector(`.${badgeClass}`)?.textContent,
+          label: tab.label, icon: tab.menuIcon, hint: menuHintOf(btn.querySelector(`.${badgeClass}`)),
           checked: btn.classList.contains('active'),
           onSelect: () => { btn.click(); btn.focus({ preventScroll: true }); },
         })) });
@@ -30174,7 +30183,7 @@ function initDetailTabs(screen, tabs, ctx, opts) {
   detailTabState.set(screen, state);
   let observer = null;
   let cancelFrame = null;
-  // A tab the interface mode and git show; `inBar` also drops one its page hid while open (the merged Agents place).
+  // A tab the interface mode and git show; `inBar` also drops one its page hid while open.
   function showsTab(k) { return cells.has(k) && levelAtLeast(cells.get(k).tab.level || 'simple') && (gitOn() || !cells.get(k).tab.needsGit); }
   function inBar(k) { return showsTab(k) && !cells.get(k).btn.hidden; }
   // Which tabs go under More at the bar's width now. A folded tab is display:none and has no width, so a measured bar
@@ -30344,9 +30353,22 @@ const HD_TABS = [
   { key: 'sessions', label: 'Sessions', menuIcon: 'terminal', level: 'advanced', badge: (d) => sessionsBadge(d.state), visible: (d) => sessionsTabVisible(d.state), build: (...a) => buildHdSessions(...a) },
   { key: 'agents', label: 'Agents', menuIcon: 'agent', level: 'expert',
     badge: (d) => ((Array.isArray(d.state.subAgents) && d.state.subAgents.length) ? String(d.state.subAgents.length) : null),
-    // Shaper small runs D2 (D11): with the flag on, a Care run's Agents live in the Overview's one Agents place.
-    visible: (d) => !hdAgentsMerged(d.state), build: (...a) => buildHdAgents(...a) },
+    visible: () => true, build: (...a) => buildHdAgentsTab(...a) },
 ];
+
+/** Slice 10 (D5): a flag-started saved run's Agents tab holds its role rows, then dev's sub-agent body at Expert; the
+ *  rows' stored detail paints once the run's /slice answer is in. Every other run: dev's body. */
+function buildHdAgentsTab(sec, record, data) {
+  if (!hdAgentsMerged(data.state)) { buildHdAgents(sec, record, data); return; }
+  const st = data.state;
+  const paint = (info) => {
+    if (!sec.isConnected) return;
+    mountAgentsTab(sec, snapshotFromState(st), { stored: info && info.stored, working: !!groupHomeOf(record && record.id)?.row?.smallRuns,
+      sessions: (el) => buildHdAgents(el, record, data), sessionsSig: 'saved' });
+  };
+  const pid = (record && record.id) || st.id || '';
+  paint(pid ? sliceInfoFor(pid, paint) : null);
+}
 
 function initHdTabs(screen, record, data) {
   // HD_TABS carries no `icon` key (the old initHdTabs injected HD_TAB_ICONS[key]
@@ -30355,7 +30377,8 @@ function initHdTabs(screen, record, data) {
   const ch = hdChangesOf(record, data); const fm = hdFolderMembers(record, data);
   const ctx = (ch && data && data.changes !== ch) || fm.length ? { ...data, ...(ch ? { changes: ch } : {}), folderMembers: fm } : data;
   const noProject = isNoProjectRun({ ...hdCurrentRecord(record), state: data && data.state });
-  initDetailTabs(screen, HD_TABS.map((t) => ({ ...t, icon: t.key === 'workflow' ? RD_WORKFLOW_ICON : HD_TAB_ICONS[t.key], ...(t.key === 'artifacts' && noProject ? { level: 'simple' } : {}) })), ctx, {
+  const merged = hdAgentsMerged(data && data.state);   // slice 10 (D2): a flag-started run's Agents tab shows at every level
+  initDetailTabs(screen, HD_TABS.map((t) => ({ ...t, icon: t.key === 'workflow' ? RD_WORKFLOW_ICON : HD_TAB_ICONS[t.key], ...((t.key === 'artifacts' && noProject) || (t.key === 'agents' && merged) ? { level: 'simple' } : {}) })), ctx, {
     initial: () => (noProject ? 'artifacts' : null),
     tabsSel: '.hd-tabs', secsSel: '.hd-sections',
     tabClass: 'hd-tab', secClass: 'hd-sec', badgeClass: 'hd-tab-badge',
@@ -30371,6 +30394,7 @@ function initHdTabs(screen, record, data) {
     // the Running page.
     buildArgs: () => [hdCurrentRecord(record), data],
   });
+  markAgentsTab(screen, { merged, tabSel: '.hd-tab[data-sec="agents"]', badgeSel: '.hd-tab-badge' });   // slice 10 (I6)
 }
 
 // Legacy (v1) manifests name their nodes by uiPhase, but the lines those runs
@@ -32000,9 +32024,10 @@ function buildHdOverview(sec, record, data) {
   }
 }
 
-/** Shaper small runs D2 (D12, D16): the saved Overview's run facts and its one Agents place. With the flag on, a Care run
- *  gets C2's `.rd-run-agents` box (dev's saved page has none) holding dev's sub-agent body at Expert, in place of the
- *  Agents tab (HD_TABS); the facts host is made only once a /slice answer carries `owns`. Flag off: nothing. */
+/** Shaper small runs D2 (D12, D16): the saved Overview's run facts and its Agents place. With the flag on, a Care run
+ *  gets C2's `.rd-run-agents` box (dev's saved page has none), empty and hidden (slice 10, D14): its agents are on the
+ *  Agents tab and a saved run has no working agent. The facts host is made only once a /slice answer carries `owns`.
+ *  Flag off: nothing. */
 function hdRunPlaces(wrap, record, data) {
   if (!flagOn('shaperSmallRuns')) return;
   const st = data.state || {};
@@ -32010,19 +32035,9 @@ function hdRunPlaces(wrap, record, data) {
   if (hdAgentsMerged(st)) {
     agents = document.createElement('div');
     agents.className = 'rd-run-agents';
+    agents.hidden = true;
     wrap.appendChild(agents);
   }
-  const paintAgents = (info) => {
-    if (!agents) return;
-    agents.hidden = !mountRunAgents(agents, snapshotFromState(st), { stored: info && info.stored });
-    let sub = agents.querySelector(':scope > .rd-run-subagents');
-    if (!sub) {
-      sub = tagLevel(document.createElement('div'), 'expert');
-      sub.className = 'rd-run-subagents';
-      buildHdAgents(sub, record, data);
-    }
-    agents.append(sub);   // under the rows
-  };
   let facts = null;
   const stopHome = document.createElement('div');
   const paintFacts = (info) => {
@@ -32036,13 +32051,12 @@ function hdRunPlaces(wrap, record, data) {
       mountRunStopHome(stopHome, runStopHomeModel(info, { plain: stopLead.plain() }));   // run 10 (D6)
       mountRunFacts(facts, info);
     }
-    paintAgents(info);
   };
   const pid = (record && record.id) || st.id || '';
   paintFacts(pid ? sliceInfoFor(pid, paintFacts) : null);
 }
 
-/** D11: with the flag on, a saved Care run's one Agents place is the Overview's `.rd-run-agents`. */
+/** Slice 10 (D1): a flag-started saved run (the flag on, a Care plan): its Agents tab shows at every level. */
 function hdAgentsMerged(st) {
   return flagOn('shaperSmallRuns') && !!(st && st.stepper && typeof st.stepper === 'object' && st.stepper.careRun);
 }
@@ -32364,7 +32378,7 @@ function buildHdClarify(sec, record, data) {
     h3.append(Object.assign(document.createElement('span'), { className: 'rd-night-count' }));
     away.append(h3, Object.assign(document.createElement('div'), { className: 'rd-night-asks' }));
     wrap.appendChild(away);
-    paintAwayAnswers(away, others, []);
+    paintAwayAnswers(away, others, [], { criteria: flagOn('shaperSmallRuns') && !!groupHomeOf(record && record.id)?.row?.smallRuns });
   }
 }
 
@@ -32485,7 +32499,10 @@ const RD_TABS = [
 // No `initial`: the engine opens the first tab the interface level shows (Overview).
 function initRdTabs(screen, r) {
   const noProject = isNoProjectRun(r);
-  initDetailTabs(screen, noProject ? RD_TABS.map((t) => (t.key === 'artifacts' ? { ...t, level: 'simple' } : t)) : RD_TABS, rdCtx(r), {
+  const merged = rdAgentsMerged(r);   // slice 10 (D2): a flag-started run's Agents tab shows at every level
+  const tabs = noProject || merged
+    ? RD_TABS.map((t) => ((t.key === 'artifacts' && noProject) || (t.key === 'agents' && merged) ? { ...t, level: 'simple' } : t)) : RD_TABS;
+  initDetailTabs(screen, tabs, rdCtx(r), {
     initial: () => (noProject ? 'artifacts' : null),
     tabsSel: '.rd-tabs',
     secsSel: '.rd-sections',
@@ -32981,9 +32998,11 @@ function buildRdQa(sec, ctx) {
 function ensureRdTabs(screen, r) {
   if (!screen || !r) return;
   const mode = workModeOf(r);
-  const sig = `${mode}|${rdFolderMembers(r).map((m) => m.memberKey).join(',')}${sessionsTabVisible(r) ? '|sessions' : ''}`;   // P5: Folder members learned later rebuild the tabs; so does a session (its manifest can come after the first paint)
+  const merged = rdAgentsMerged(r);
+  const sig = `${mode}|${rdFolderMembers(r).map((m) => m.memberKey).join(',')}${sessionsTabVisible(r) ? '|sessions' : ''}${merged ? '|agents-every-level' : ''}`;   // P5: Folder members learned later rebuild the tabs; so does a session (its manifest can come after the first paint); slice 10 (D3): so does a late careRun
   const built = !!screen.querySelector('.rd-tab');
   if (built && screen.dataset.tabsMode === sig) return;
+  const focusedTab = merged && built ? document.activeElement?.closest?.('.rd-tab')?.dataset.sec || '' : '';
   if (built) {
     const open = screen.querySelector('.rd-tab.active');
     if (open && !screen.dataset.wantTab && mode !== 'none') screen.dataset.wantTab = open.dataset.sec;   // P3: a run found to have no project opens on its Artifacts   // the existing hand-off below reopens it when the new set has it
@@ -32997,7 +33016,10 @@ function ensureRdTabs(screen, r) {
     const tabs = detailTabsOf(screen);
     if (tabs && tabs.cells.has(want) && levelAtLeast(tabs.cells.get(want).tab.level || 'simple') && (gitOn() || !tabs.cells.get(want).tab.needsGit)) tabs.activate(want);
   }
-  rdSyncAgentsPlace(screen, rdCtx(r));   // D2 (D11): a rebuilt bar keeps the one Agents place
+  // Slice 10 (D3): the rebuilt bar keeps the focus on the tab that had it.
+  const refocus = focusedTab && screen.querySelector(`.rd-tab[data-sec="${focusedTab}"]`);
+  if (refocus && levelAtLeast(refocus.dataset.minLevel || 'simple')) refocus.focus({ preventScroll: true });
+  markAgentsTab(screen, { merged, tabSel: '.rd-tab[data-sec="agents"]', badgeSel: '.rd-tab-badge' });   // slice 10 (I6)
 }
 
 // ── Live log tab ────────────────────────────────────────────────────────────
@@ -33367,7 +33389,11 @@ function paintRdLimitItem(screen, r) {
 // already carries — nothing here is inferred or invented.
 function rdStateCopy(r, stepName) {
   const step = stepName || 'this step';
-  if (r.pendingQuestion != null) return `Parked on ${step} until the questions above are answered.`;
+  if (r.pendingQuestion != null) {
+    // Slice 8 (G12): an answer held for another run's turn is no open question; its receipt line above says it.
+    if (flagOn('shaperSmallRuns') && sliceInfoFor(r.pipelineId)?.stop?.held) return '';
+    return `Parked on ${step} until the questions above are answered.`;
+  }
   // The cost arms reuse the banner's own wording (stats-view.mjs) so the Overview
   // line and the banner above the graph never disagree.
   if (r.pauseReason === 'cost_pipeline') return 'Paused: pipeline cost limit reached.';
@@ -33560,12 +33586,21 @@ function buildRdOverview(sec, ctx) {
   };
   let last = ctx;
   let doneSig = null;
-  let subSig = null;
   const repaint = () => { if (sec.isConnected) paint(last); };
   const paintAgents = (run, info) => {
     const snap = run && run.stepper && run.stepper.careRun ? snapshotFromState(run) : null;
     const full = snap ? { ...snap, pendingQuestion: run.pendingQuestion || null } : null;
-    agents.hidden = !mountRunAgents(agents, full, { stored: info && info.stored });
+    if (rdAgentsMerged(run)) {
+      // Slice 10 (D11): a flag-started run's agents are on its Agents tab; the Overview names who works now and links there.
+      agents.querySelector(':scope > .run-agents')?.remove();
+      agents.querySelector(':scope > .rd-run-subagents')?.remove();
+      const inPanel = runDetailState.host === 'panel';
+      mountAgentsNow(agents, rdWorkingWords(run) && runAgentsNow(full, { form: stopLead.plain() ? 'plain' : 'technical', index: info?.index ?? null, title: info?.sliceTitle || '', criteria: true }), {
+        href: '#' + rdHash(run.runId, 'details', 'agents'), onOpen: inPanel ? null : () => openDetailsTab(rdCtx(run), 'agents') });
+    } else {
+      agents.querySelector(':scope > .run-agents-now')?.remove();
+      agents.hidden = !mountRunAgents(agents, full, { stored: info && info.stored, working: hdAgentsMerged(run) && !!groupHomeOf(run && run.pipelineId)?.row?.smallRuns });
+    }
     // D16: a finished agent changes what the stored facts say: drop the cached answer and ask again, once per change.
     // The emptied entry is momentary, as the shape-feature frame's SLICE_INFO.clear() already makes it.
     const sig = full ? runAgentRows(full).filter((r) => r.word === 'done').map((r) => r.key).join(',') : null;
@@ -33574,13 +33609,6 @@ function buildRdOverview(sec, ctx) {
       sliceInfoFor(run.pipelineId, repaint);
     }
     doneSig = sig;
-    // D11: the one Agents place holds dev's sub-agent groups at Expert, repainted only when they change.
-    let sub = agents.querySelector(':scope > .rd-run-subagents');
-    if (!rdAgentsMerged(run) || agents.hidden) { if (sub) sub.remove(); subSig = null; return; }
-    if (!sub) { sub = tagLevel(document.createElement('div'), 'expert'); sub.className = 'rd-run-subagents'; subSig = null; }
-    agents.append(sub);   // after the rows
-    const sig2 = (Array.isArray(run.subAgents) ? run.subAgents : []).map((a) => `${a && a.id}:${a && a.status}`).join(',');
-    if (sig2 !== subSig) { subSig = sig2; rdAgentsBody(sub, run); }
   };
   const paint = (c) => {
     last = c;
@@ -33596,25 +33624,16 @@ function buildRdOverview(sec, ctx) {
   sec.__update = paint;
 }
 
-/** Shaper small runs D2 (D11): with the flag on, a Care run's one Agents place is the Overview's `.rd-run-agents`. */
+/** Shaper small runs D2 (D11), slice 10 (D1): a flag-started run (the flag on, a Care plan): its Agents tab shows at
+ *  every level and its Overview has the one "who is working now" line. */
 function rdAgentsMerged(run) {
   return flagOn('shaperSmallRuns') && !!(run && run.stepper && typeof run.stepper === 'object' && run.stepper.careRun);
 }
-
-/** D11: initDetailTabs filters `visible` once, at build, and `careRun` can arrive later: each frame hides the Agents tab
- *  and its section once the condition holds. An open Agents tab gives way to Overview, and its focus with it. */
-function rdSyncAgentsPlace(screen, ctx) {
-  if (!screen || !rdAgentsMerged(ctx && ctx.run)) return;
-  const btn = screen.querySelector('.rd-tab[data-sec="agents"]');
-  if (!btn) return;
-  const ov = screen.querySelector('.rd-tab[data-sec="overview"]');
-  const hadFocus = document.activeElement === btn;
-  if (btn.classList.contains('active') && ov) ov.click();
-  btn.hidden = true;
-  detailTabsOf(screen)?.relayout();                    // one candidate fewer for More
-  const sec = screen.querySelector('.rd-sec[data-sec="agents"]');
-  if (sec) sec.hidden = true;
-  if (hadFocus && ov) ov.focus();
+/** Slice 10 (D7): a flag-started run's working words ("fixing"), the words of its line; a run the Runs list knows in a
+ *  feature without small runs keeps today's (slice 7, G5). */
+function rdWorkingWords(run) {
+  const home = groupHomeOf(run && run.pipelineId);
+  return !home || !!(home.row && home.row.smallRuns);
 }
 
 // ── Agents tab ──────────────────────────────────────────────────────────────
@@ -33788,7 +33807,20 @@ function buildRdAgents(sec, ctx) {
   // A handful of cards with a handful of rows — a full rebuild is cheaper than
   // reconciling, and the section itself does not scroll (the screen does), so
   // nothing is lost by replacing it wholesale on every live frame.
-  const paint = (c) => rdAgentsBody(sec, c.run);
+  // Slice 10 (D5): a flag-started run's tab holds its role rows first, then its sub-agents at Expert.
+  let last = ctx;
+  let merged = null;
+  const paint = (c) => {
+    last = c;
+    const run = c.run;
+    const on = rdAgentsMerged(run);
+    if (on !== merged) { merged = on; sec.replaceChildren(); }
+    if (!on) { rdAgentsBody(sec, run); return; }
+    const info = run.pipelineId ? sliceInfoFor(run.pipelineId, () => { if (sec.isConnected && !sec.hidden) paint(last); }) : null;
+    mountAgentsTab(sec, { ...snapshotFromState(run), pendingQuestion: run.pendingQuestion || null }, {
+      stored: info && info.stored, working: rdWorkingWords(run),
+      sessions: (el) => rdAgentsBody(el, run), sessionsSig: subAgentsSig(run) });
+  };
   paint(ctx);
   sec.__update = paint;
 }
@@ -33849,7 +33881,7 @@ function rdUpdateSections(r) {
     if (typeof sec.__update === 'function') sec.__update(ctx);
   }
   rdPaintTabBadges(screen, ctx);
-  rdSyncAgentsPlace(screen, ctx);
+  markAgentsTab(screen, { merged: rdAgentsMerged(r), tabSel: '.rd-tab[data-sec="agents"]', badgeSel: '.rd-tab-badge' });   // slice 10 (I6): a fresh badge too
   paintActionsHeaders();   // the pill needs the run's pipeline id, which arrives with state frames
 }
 
@@ -36718,7 +36750,7 @@ function runsRoundOf(r, h = null) {
 }
 function runsLiveItem(r) {
   const pq = r.pendingQuestion;
-  const next = flagOn('shaperSmallRuns') ? planningStepNext(pq, { plain: stopLead.plain() }) : null;
+  const next = flagOn('shaperSmallRuns') ? planningStepNext(pq, { plain: stopLead.plain(), criteria: smallRunsAsk(pq) }) : null;
   const g = runsGroupFor({ pipelineId: r.pipelineId || '', projectDir: r.projectDir || '', workspaceId: r.kind === 'workspace-run' ? (r.workspaceId || '') : '', workMode: workModeOf(r) });
   const terminal = RD_TERMINAL.includes(r.status);
   const rec = terminal && r.pipelineId ? rdHistoryRecord(r) : null;
@@ -36875,6 +36907,8 @@ function runsGroupItem({ id, groupKind, title, members, cost = null, planning = 
     const pk = histPk(c.pipelineId);
     return { kind: 'check', round: c.round, state: c.state, gaps: c.gaps ?? null, pipelineId: c.pipelineId, runId: r ? r.runId : '',
       ...(c.outcome ? { outcome: c.outcome } : {}), ...(c.record === false ? { record: false } : {}),   // slice 11 of the small runs (D10)
+      // Slice 9 of the small runs (D6, D9): the fix runs the round follows, and its live run (its row's stage block).
+      ...(c.fixRuns != null ? { fixRuns: c.fixRuns } : {}), ...(r ? { run: rdModelRun(r) } : {}),
       href: r ? `#running/${r.runId}` : pk ? `#history/${pk}/${c.pipelineId}` : `#feature/${encodeURIComponent(id)}`,
       cost: cost && cost.byPipeline && typeof cost.byPipeline[c.pipelineId] === 'number' ? cost.byPipeline[c.pipelineId] : null };
   }) : null;
@@ -36889,6 +36923,7 @@ function runsGroupItem({ id, groupKind, title, members, cost = null, planning = 
     .map((x) => [x.pipelineId, x.run.totalCostUsd]));
   return { id, groupKind, title, members: items, planning: planningItem, groupKey: g.key, groupName: g.name, memo: memoFor(`group:${id}:${sig}`),
     cost, liveCost, costMemo: memoFor(`cost:${id}:${sig}`), ...(smallRuns ? { smallRuns: true } : {}), ...(hold ? { hold } : {}),   // D2 (D1)
+    working: words, plain: words && stopLead.plain(),   // slice 7 (D11): the working words, in the reader's wording
     ...(checkItems && checkItems.length ? { checks: checkItems } : {}),
     // One next step (R-po-5, D2): the server's step in the reader's wording; a marked feature with the flag on only.
     ...(flagOn('shaperSmallRuns') && smallRuns && next ? { next: next[stopLead.plain() ? 'plain' : 'technical'] } : {}) };
@@ -36988,7 +37023,7 @@ async function mountGroupPage(host, { route, id, tab, reentered = false, at = ''
 /** Shaper small runs s4 (D8, D10): a marked feature's Runs rows take word and mark from runStatus, over the members'
  *  own slices and snapshots (s5 D2: the shared adapter). */
 function featureRowStatus(row) {
-  return memberStatusOf(row.members);
+  return memberStatusOf(row.members, { working: true, form: GROUP_PAGE.plain ? 'plain' : 'technical', names: plainRunNames(row.members) });   // slice 8 (D8)
 }
 /** Small runs slice 7 (D9): the marked feature page's state line and need count, from the stored feature view and the
  *  members' live snapshots. */
@@ -37109,9 +37144,21 @@ function paintGroupPageNow() {
   const stopDeps = layout ? groupStopDeps(host.__gp) : null;
   if (stopDeps) { stopDeps.lines.clear(); for (const l of stops) stopDeps.lines.set(l.key, l); }
   const listed = !!stops && stops.some((l) => !l.failed);
+  // Link only a run with its own page: a waiting ticket's href is the feature page (or Schedules), so it stays text.
+  const memberRunHref = (r) => (n) => {
+    const mb = r.members.find((x) => x.position === n);
+    if (!mb) return null;
+    if (mb.runId) return `#running/${mb.runId}`;
+    return mb.href && mb.href.startsWith('#history/') ? mb.href : null;
+  };
+  // A member with no run page yet (a waiting ticket) links its row's own href.
+  const logsHref = (mb) => {
+    const page = mb.runId ? `#running/${mb.runId}` : mb.href || '#runs';
+    return mb.runId || page.startsWith('#history/') ? `${page}/details/logs` : page;
+  };
   paintGroupPage(host.__gp, { row, project: row.groupName || '', tab, overview: row.groupKind === 'feature', logs: layout || levelAtLeast('expert'), labels,
     unmarked: route === 'feature' ? GROUP_PAGE.unmarked : 0, stackedOnly: route === 'feature' && GROUP_PAGE.stackedOnly,
-    requirements: layout, ...(layout ? { shortState: memberShortWord, status: featureRowStatus(row), ship: groupShipOf(GROUP_PAGE.feature), ...featureLineOf(row), stops, order: (GROUP_PAGE.feature && GROUP_PAGE.feature.slices) || null,
+    requirements: layout, ...(layout ? { shortState: (mb) => memberShortWord(mb, { working: true }), status: featureRowStatus(row), ship: groupShipOf(GROUP_PAGE.feature), ...featureLineOf(row), stops, order: (GROUP_PAGE.feature && GROUP_PAGE.feature.slices) || null,
       expert: levelAtLeast('expert'), cost: featureCostModel(it, row.costUsd), next: readerStep(GROUP_PAGE.feature && GROUP_PAGE.feature.next), feature: GROUP_PAGE.feature, plain: GROUP_PAGE.plain, lead: GROUP_PAGE.lead,
       ...(typeof GROUP_PAGE.feature?.hasChat === 'boolean' ? { hasChat: GROUP_PAGE.feature.hasChat } : {}) } : {}) }, {
     onAction: (aid, b) => groupAction(row, aid, b),
@@ -37154,55 +37201,54 @@ function paintGroupPageNow() {
     },
     // Small runs D3 (D8): a marked feature's Decisions is its decision log; the per-run receipts stay on each run's page.
     // Deleting the receipts' signature makes an in-flight paintGroupDecisions bail at its own check.
+    // Slice 4 (D1-D6, D8): the tab draws the recorded decisions; its waiting link opens the first open stop on the Runs
+    // tab, else the Verifier's or re-plan's question, else the Ship card.
     mountDecisions: (h, r) => {
-      if (route === 'feature' && GROUP_PAGE.requirements) { delete h.dataset.sig; paintFeatureDecisions(document, h, GROUP_PAGE.feature); refetchGroupFeature(r); return; }
+      if (route === 'feature' && GROUP_PAGE.requirements) {
+        // Only the receipts' signature is dropped; the tab's own keeps a repaint from rebuilding the focused link.
+        if (!h.classList.contains('shape-feature-decisions')) delete h.dataset.sig;
+        paintFeatureDecisions(document, h, GROUP_PAGE.feature, { plain: GROUP_PAGE.plain, runHref: memberRunHref(r),
+          stops: stopLinesOf(GROUP_PAGE.feature, { snapOf: memberSnapOf(row) }),
+          openStop: (key) => {
+            if (location.hash !== base) location.hash = base;
+            groupNextCtx(host.__gp, base).openStop(key);
+          },
+          openShip: () => groupNextCtx(host.__gp, base).openShip('mark') });
+        refetchGroupFeature(r);
+        return;
+      }
       h.classList.remove('plan-body', 'srows', 'shape-feature-decisions');
+      h.__decisionFold = null;
       void paintGroupDecisions(h, r);
     },
     mountRequirements: (h, r) => {
       refetchGroupFeature(r);
-      // Link only a run with its own page: a waiting ticket's href is the feature page (or Schedules), so it stays text.
-      return renderFeatureRequirements(document, GROUP_PAGE.feature, { runHref: (n) => {
-        const mb = r.members.find((x) => x.position === n);
-        if (!mb) return null;
-        if (mb.runId) return `#running/${mb.runId}`;
-        return mb.href && mb.href.startsWith('#history/') ? mb.href : null;
-      }, plain: GROUP_PAGE.plain });
+      return renderFeatureRequirements(document, GROUP_PAGE.feature, { runHref: memberRunHref(r), plain: GROUP_PAGE.plain });
     },
-    // Slice 6 (D5): the Log tab's step log, from the stored feature view (refetchGroupFeature keeps it fresh).
-    mountStepLog: (h, r) => { refetchGroupFeature(r); paintGroupStepLog(h, GROUP_PAGE.feature); },
+    // Slice 5 (E1-E5): the Log tab, from the stored feature view (refetchGroupFeature keeps it fresh): its events, runs,
+    // rounds and checks newest first, the waiting link the Decisions tab has, and at Expert the Run logs fold.
+    mountStepLog: (h, r) => {
+      refetchGroupFeature(r);
+      if (!GROUP_PAGE.feature) return;
+      paintFeatureLogTab(document, h, GROUP_PAGE.feature, { plain: GROUP_PAGE.plain, expert: levelAtLeast('expert'),
+        timeOf: (at) => whenLabel(at, Date.now(), browserTimeZone()), runTitleOf: (n) => (GROUP_PAGE.feature.slices || []).find((s) => s.index === n)?.title || '',
+        stops: stopLinesOf(GROUP_PAGE.feature, { snapOf: memberSnapOf(row) }),
+        openStop: (key) => {
+          if (location.hash !== base) location.hash = base;
+          groupNextCtx(host.__gp, base).openStop(key);
+        },
+        openShip: () => groupNextCtx(host.__gp, base).openShip('mark'),
+        runLogs: runLogItems(r, logsHref) });
+    },
     // Slice 11 (D6): the status head's one main acts by its step's `go` (next-step-main.mjs).
     onNextMain: (step, btn) => runNextMain(step, btn, groupNextCtx(host.__gp, base)),
-    // A member with no run page yet (a waiting ticket) links its row's own href.
-    logsHref: (mb) => {
-      const page = mb.runId ? `#running/${mb.runId}` : mb.href || '#runs';
-      return mb.runId || page.startsWith('#history/') ? `${page}/details/logs` : page;
-    },
+    logsHref,
   });
   if (stopDeps && stopDeps.focusPending) {
     stopDeps.focusPending = false;
     host.__gp.querySelector('.gpage-runs button, .gpage-runs a[href], .gpage-runs [tabindex]')?.focus();
   }
   revealShipCard();
-}
-/** Slice 6 (D5): the Log tab's step log, the lines the Overview showed: a "Step log" heading and the list, or one muted
- *  line while there are none. Painted again only when the lines change. */
-function paintGroupStepLog(h, f) {
-  const lines = f ? featureModelOf(f, (pid) => askRunStore.byPipeline(pid)).log : [];
-  const sig = JSON.stringify(lines);
-  if (h.__stepSig === sig) return;
-  h.__stepSig = sig;
-  if (!lines.length) {
-    h.replaceChildren(Object.assign(document.createElement('p'), { className: 'empty-line muted', textContent: 'No steps yet.' }));   // the design system's empty line
-    return;
-  }
-  let list = h.querySelector(':scope > ol.shape-feature-log');
-  if (!list) {
-    list = Object.assign(document.createElement('ol'), { className: 'chat-rc-log shape-feature-log' });
-    list.setAttribute('aria-label', 'Steps');
-    h.replaceChildren(Object.assign(document.createElement('h2'), { className: 'section-title', textContent: 'Step log' }), list);
-  }
-  paintFeatureLog(document, list, lines);
 }
 /** Slice 11 (D2): the reader's wording of a feature's next step (both wordings sent); null with none or the flag off. */
 function readerStep(next) {
@@ -37298,7 +37344,9 @@ function groupFeatureSig(f) {
     Array.isArray(f && f.asks) ? [f.status, f.asks, (f.slices || []).map((x) => [x.index, x.state, x.nextTurn === true, x.stop || null, !!x.cannotStart,
       // Slice 8 (d8-10): a resume held or released, or the Resume's preview, keeps the state `paused`.
       x.heldResume ? x.heldResume.after : null, Number.isInteger(x.resumeAfter) ? x.resumeAfter : null]), f.held ? [f.held.index, f.held.reason || ''] : null] : null,
-    (f && f.next) || null]);   // slice 11: the status head's next step
+    (f && f.next) || null,   // slice 11: the status head's next step
+    // Slice 5 (E2): what the Log tab reads (gated keys: absent with the flag off or for an unmarked feature).
+    (f && f.history) || null, (f && f.logFacts) || null]);
 }
 /** Every feature fetch that may reach GROUP_PAGE takes a rising ticket before it is sent; noteGroupFeatureLock drops an
  *  answer older than the last one applied, so a slow fetch never paints a stale feature over a newer one. */
@@ -37453,7 +37501,7 @@ async function paintGroupDecisions(host, row) {
     ul.append(...got.map((t) => Object.assign(document.createElement('li'), { className: 'gpage-receipt', textContent: t })));
     ul.hidden = !got.length;
     sec.append(h3, ul, Object.assign(document.createElement('div'), { className: 'rd-night-asks' }));
-    if (list.length) paintAwayAnswers(sec, list, []);
+    if (list.length) paintAwayAnswers(sec, list, [], { criteria: flagOn('shaperSmallRuns') && !!groupHomeOf(mb.pipelineId)?.row?.smallRuns });
     sec.hidden = false;
     return sec;
   });
@@ -37526,17 +37574,20 @@ const roundsSig = (r) => (r.rounds && r.rounds.length ? [r.roundsLine || '', r.r
   runsUi.groupsToggled.get(`rounds:${r.roundsId}`) ? 1 : 0, runsUi.roundsAll.has(`rounds:${r.roundsId}`) ? 1 : 0,
   r.rounds.map((rd) => [rd.n, rd.status, rd.words || '', rd.time, rd.href])] : 0);
 const runsRowSig = (r) => {
-  const st = r.kind === 'chain' && r.smallRuns ? memberStatusOf(r.members) : null;   // s5 (D6): the shared word and mark
+  const st = r.kind === 'chain' && r.smallRuns ? memberStatusOf(r.members, { working: !!r.working }) : null;   // s5 (D6): the shared word and mark
   const shared = (m) => { const x = st(m); return [x ? x.word ?? '' : '', x ? x.mark ?? '' : '']; };
   return [r.key, r.pipelineId, r.href, r.title, r.model.state, roundsSig(r), r.model.symbol || '', r.model.line, r.model.pulse ? 1 : 0, r.count || '',
     r.model.pr ? [r.model.pr.id, r.model.pr.word, r.model.pr.title, r.model.pr.icon, r.model.pr.pending ? 1 : 0] : 0, r.model.progress && r.model.progress.mode === 'stages' ? [r.model.progress.stage, r.model.progress.label] : 0,
     r.activityMs || 0, r.groupName, r.cost ?? null, r.costUsd ?? null, r.needs ? 1 : 0, r.next ? [r.next.kind, r.next.title || ''] : 0,   // slice 11: the next step line
+    r.working ? 1 : 0, r.plain ? 1 : 0,   // slice 7 (D11): the working words and wording
     r.kind === 'chain' ? [r.open ? 1 : 0, r.members.map((m) => [m.key, m.model.state, m.model.line, m.title, m.href, m.cost ?? null, m.model.symbol || '', roundsSig(m),
-      r.smallRuns ? memberShortWord(m) || '' : '',   // D2: the member's short word
+      r.smallRuns ? memberShortWord(m, { working: !!r.working }) || '' : '',   // D2: the member's short word
       st ? shared(m) : 0, m.cause || '',   // slice 11 of the small runs (D9): the fix run's cause
       m.model.pr ? [m.model.pr.id, m.model.pr.word, m.model.pr.title, m.model.pr.icon, m.model.pr.pending ? 1 : 0] : 0]),
     // Slice 11 of the small runs (D10): each check row's words, so an outcome change repaints it.
-    (r.checks || []).map((c) => [c.key, c.state, c.gaps ?? '', c.outcome ? JSON.stringify(c.outcome) : '', c.record === false ? 0 : 1])] : 0, (r.labels || []).join('\n')];
+    // Slice 9 of the small runs (D9): a checking round's stage block appears once its run has stages (paintStageBlocks fills it).
+    (r.checks || []).map((c) => [c.key, c.state, c.gaps ?? '', c.outcome ? JSON.stringify(c.outcome) : '', c.record === false ? 0 : 1,
+      c.model && c.model.progress && c.model.progress.mode === 'stages' ? [c.model.progress.stage, c.model.progress.label] : 0])] : 0, (r.labels || []).join('\n')];
 };
 // Where focus goes back to after the list is rebuilt under it. A row can change key in the
 // rebuild: opening a finished run acknowledges it, and the same paint turns live:<runId> into
@@ -37650,9 +37701,8 @@ function paintRunsProgress(host, model) {
     .flatMap((r) => (r.kind === 'chain' ? [r, ...(r.open ? r.members || [] : [])] : []))
     .filter((r) => r.model && r.model.progress);
   for (const r of rows) {
-    for (const line of host.querySelectorAll(`.runs-item[data-row-key="${cssEscape(r.key)}"] > a.runs-row > .runs-row-prog`)) {
-      line.firstElementChild.style.width = progressWidth(r.model.progress.fraction);
-    }
+    // Slice 9 of the small runs (D8): a flag-started feature's line is its feature bar (paintRowLine).
+    for (const line of host.querySelectorAll(`.runs-item[data-row-key="${cssEscape(r.key)}"] > a.runs-row > .runs-row-prog`)) paintRowLine(line, r);
   }
 }
 // Frames arrive in bursts (one message fans out to several repaint hooks): paint once.
@@ -38617,7 +38667,6 @@ function setRdMode(screen, mode, tab = '', { focus = true } = {}) {
     // The graph laid out while its section sat in a hidden subtree measured 0px wide;
     // repaint it now that it is visible.
     const r = rdOpenRun();
-    if (r) rdSyncAgentsPlace(screen, rdCtx(r));   // D2 (D11): a deep link to the merged Agents tab lands on Overview
     if (r && changed) paintRdGraph(screen, r);
   }
   if (changed && el.runDetail) el.runDetail.scrollTop = 0;
@@ -38992,14 +39041,14 @@ function paintAwayNote(note, decisions, toQa) {
  *  what kind of ask it was, when, and — when a review answered it — the model and what that review
  *  cost; one row per answer; a row with a reason opens it underneath. The heading adds what every
  *  Away mode review of the run cost, read from the steps (`steps[].auxCosts.away`). */
-function paintAwayAnswers(sec, decisions, steps = []) {
+function paintAwayAnswers(sec, decisions, steps = [], { criteria = false } = {}) {
   if (!sec) return;
   const list = Array.isArray(decisions) ? decisions : [];
   sec.hidden = !list.length;
   const spent = awayTotalText(runCostBreakdown(steps), fmtUsd);
   // The run page repaints on every frame: rebuild only when the answers or the reviews' cost
   // changed, so an open reason, a hover and the keyboard focus survive.
-  const sig = `${JSON.stringify(list)}|${spent}`;
+  const sig = `${JSON.stringify(list)}|${spent}|${criteria}`;
   if (sec.__awaySig === sig) return;
   sec.__awaySig = sig;
   const counts = awayAnswerCounts(list);
@@ -39018,7 +39067,7 @@ function paintAwayAnswers(sec, decisions, steps = []) {
     cap.className = 'rd-slabel';
     const at = d.at ? startedLabel(d.at).slice(0, 5) : '';
     // One review answers the whole ask, so its model and cost are the group's, never a row's.
-    cap.textContent = [askShort(d), at, ...awayAskCaption(d, {
+    cap.textContent = [askShort(d, { criteria }), at, ...awayAskCaption(d, {
       fmtUsd, modelLabel: (id) => modelById(id)?.label || id, fmtFloor: (v) => floorText(v, fmtUsd),
     })].filter(Boolean).join(' · ');
     const ul = document.createElement('ul');
@@ -39743,7 +39792,7 @@ function rdModelRun(r) {
     ? { ...base, ...(pr ? { pr } : {}), ...(watch ? { watch } : {}), ...(memberPrs.length ? { memberPrs } : {}), ...(inBase ? { inBase } : {}),
       ...(prUnknown ? { prUnknown } : {}) } : base;
 }
-const rdModel = (r) => runModel(rdModelRun(r), { memo: memoFor(r.pipelineId || r.runId) });
+const rdModel = (r) => runModel(rdModelRun(r), { memo: memoFor(r.pipelineId || r.runId), smallRunsOn: flagOn('shaperSmallRuns') });
 /** `r` is the live run from `runs` (never paintRdGlance's rdGlanceRun display copy), so the memo and the PR lookup
  *  key on the real run. Returns the model, which paintRdGlance's is-link toggle reads. */
 function paintRdStatus(screen, r) {
@@ -39863,6 +39912,7 @@ function repaintOpenRunGroupLine() {
   if (runDetailState && runDetailState.screen) {
     const r = runs.get(runDetailState.runId);
     if (r) paintRdStatus(runDetailState.screen, r);
+    if (r && flagOn('shaperSmallRuns')) rdUpdateSections(r);   // slice 7 (D9): the Agents rows read the feature's mark, known once the groups load
   }
   const hd = histDetailState;
   if (hd && hd.screen && hd.record) {
@@ -40312,7 +40362,8 @@ function headFactsOf(screen, rec, { m, mode, gitChrome, folder, canTry, tryIt = 
   const group = routeGroupOf(home, { sourceBranch: source, histOf });
   // Shaper small runs s5 (D10): a marked feature's member reads its head from the shared run status.
   const sliceStatus = home && home.row && home.row.smallRuns && home.member && home.member.slice
-    ? memberStatusOf(home.row.members)(home.member) : null;
+    ? memberStatusOf(home.row.members, { working: true, form: stopLead.plain() ? 'plain' : 'technical', names: plainRunNames(home.row.members) })(home.member) : null;   // slice 8 (D8)
+  const sliceWork = sliceStatus && home.member.snap ? runWorking(home.member.snap) : null;   // slice 7 (D12): the head's stage and step
   const prExempt = knownPrExempt((rec && rec.id) || pipelineId);
   return {
     m, mode, gitChrome, folder, canTry, tryIt, kept, level: currentLevel(),
@@ -40328,6 +40379,7 @@ function headFactsOf(screen, rec, { m, mode, gitChrome, folder, canTry, tryIt = 
     branch: (rec && rec.branch) || liveBranch || '',
     group,
     sliceStatus,
+    sliceWork,
     groupPending: !group && routeGroupsPending(),   // D2: never guess the landing branch before the groups answer
     pr: own, prInput: glancePrInput(rec), prStatus, watch: (rec && rec.watch) || null,
     prExempt,   // C5: a Verifier's route says why it opens no PR
@@ -40356,7 +40408,7 @@ function routeGroupsPending() {
 function paintRunHead(screen, f, h) {
   const head = headModel(f);
   const block = screen.querySelector('.rd-sheet .run-status');
-  const m = sliceHeadModel(head.status ? { ...f.m, ...head.status, lineSaysState: false } : f.m, f.sliceStatus);
+  const m = sliceHeadModel(head.status ? { ...f.m, ...head.status, lineSaysState: false } : f.m, f.sliceStatus, f.sliceWork);
   // Issue 1692: a finished run whose card has a route says its reason in the state line; the card keeps no head row.
   const route = routeModel(f);
   const inLine = !!route && head.key !== 'live';
@@ -41066,7 +41118,10 @@ function paintShaperWait(screen, r) {
   const glance = screen.querySelector('.rd-glance');
   const host = screen.querySelector('.rd-questions');
   if (!glance || !host) return;
-  const wait = shaperWait(r, true);
+  // Slice 8 (D5, D6): a held answer is one receipt line, not a question, so the status card and its still bar stay.
+  const pq = r.pendingQuestion;
+  const info = flagOn('shaperSmallRuns') && pq && pq.stop ? sliceInfoFor(r.pipelineId, () => { if (glance.isConnected) paintShaperWait(screen, r); }) : null;
+  const wait = info && info.stop && info.stop.held ? null : shaperWait(r, true);
   if (wait) glance.dataset.shaperWait = wait;
   else delete glance.dataset.shaperWait;
 }
