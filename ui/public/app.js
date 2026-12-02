@@ -21360,6 +21360,18 @@ function restoreProviderEdits(root, edits) {
   }
 }
 
+/** True from a Sign in click until its device flow has started (or failed to). The save's redraw gives the row a fresh
+ *  Sign in button while the page re-reads the catalogue: it is drawn disabled then, so no second device flow starts. */
+let copilotSignInStarting = false;
+
+/** The Copilot row's Sign in button follows copilotSignInStarting (a redraw draws it enabled). */
+function syncCopilotSignInButton() {
+  const b = providerRoot()?.querySelector('.mv-cp-signin');
+  if (!b) return;
+  b.disabled = copilotSignInStarting;
+  if (copilotSignInStarting) b.setAttribute('aria-busy', 'true'); else b.removeAttribute('aria-busy');
+}
+
 /** The Providers tab, drawn from mvState (loadModelsView reads it), with the open rows and the catalogue's model
  *  counts; what was typed is carried over. Records what it drew (paintProvidersTab).
  *  No payload (before the first read, or after a failed one, whose line says why): no card, and a card an earlier
@@ -21373,6 +21385,7 @@ function renderProvidersViewBody() {
   stampProviderFields(el.providersList);
   restoreProviderEdits(el.providersList, edits);
   syncCopilotHostField(el.providersList);   // a restored Account choice shows or hides the GHE.com host
+  syncCopilotSignInButton();
   providersDrawnKey = providersKey(counts);
   // OpenRouter's free-model allowance, read afresh each time the card is drawn.
   refreshFreeDaily({ force: true });
@@ -21439,7 +21452,24 @@ async function reloadProviders() {
 let copilotPollTimer = null;
 function stopCopilotPoll() { if (copilotPollTimer) { clearTimeout(copilotPollTimer); copilotPollTimer = null; } }
 
-async function copilotSignInFlow() {
+/** The Copilot row has a field changed since it was drawn: an Account, GHE.com host or cap not saved yet. Raw drawn
+ *  values only (providerEdits), so no host is parsed here: ghe-host.mjs stays the one parser. */
+function copilotRowEdited() {
+  const root = providerRoot();
+  return !!root && providerEdits(root).some((e) => e.row === 'copilot');
+}
+
+/** Sign in. The server signs in on the SAVED host, and the token commit re-checks it, so an unsaved row is saved first
+ *  (the row's own Save: same body, same checks); a refused save starts no sign-in. `btn`: the clicked Sign in button. */
+async function copilotSignInFlow(btn = null) {
+  if (copilotSignInStarting) return;
+  copilotSignInStarting = true;
+  syncCopilotSignInButton();
+  try { await startCopilotSignIn(btn); } finally { copilotSignInStarting = false; syncCopilotSignInButton(); }
+}
+
+async function startCopilotSignIn(btn) {
+  if (copilotRowEdited() && !(await copilotSaveFlow(btn))) return;
   try {
     const res = await fetch('/api/providers/copilot/login', { method: 'POST' });
     const flow = await safeJson(res);
@@ -21549,10 +21579,11 @@ function confirmCopilotHostSwitch(c, toLabel) {
 }
 
 /** The Copilot row's Save: the account, the GHE.com host (with a GHE.com account) and the cap go together. A change that
- *  moves the GitHub host while signed in asks first: the server signs the account out (a sign-in belongs to one host). */
+ *  moves the GitHub host while signed in asks first: the server signs the account out (a sign-in belongs to one host).
+ *  Sign in runs it too, for a row not saved yet. Resolves true once the server kept it, false when nothing was saved. */
 async function copilotSaveFlow(btn) {
   const body = collectProviderRow(providerRoot(), 'copilot');
-  if (!body) return;
+  if (!body) return false;
   const c = (mvState.providers && mvState.providers.copilot) || {};
   // The server's normalization (normalizeGheHost), so an unchanged host typed with https:// or a trailing / asks nothing.
   const toHost = body.accountType === 'ghe-com'
@@ -21563,9 +21594,9 @@ async function copilotSaveFlow(btn) {
   const fromHost = c.githubHost || (c.accountType === 'ghe-com' ? null : 'github.com');
   if (c.connected && toHost !== fromHost) {
     const label = body.accountType === 'ghe-com' ? (toHost || 'the new host') : (COPILOT_ACCOUNT_LABELS[body.accountType] || body.accountType);
-    if (!(await confirmCopilotHostSwitch(c, label))) return;
+    if (!(await confirmCopilotHostSwitch(c, label))) return false;
   }
-  await patchProviderFlow('copilot', body, { btn });
+  return patchProviderFlow('copilot', body, { btn });
 }
 
 /** "Remove speech models": frees the built-in engines' downloads; the next mic use fetches them again. */
@@ -22408,7 +22439,7 @@ if (el.providersList) {
     if (t.classList.contains('mdl-fold')) {
       const row = t.closest('.mv-pv-card[data-row]')?.dataset.row;
       if (row) mvState.pvOpen[row] = toggleProviderRow(providerRoot(), row);
-    } else if (t.classList.contains('mv-cp-signin')) copilotSignInFlow();
+    } else if (t.classList.contains('mv-cp-signin')) copilotSignInFlow(t);
     else if (t.classList.contains('mv-cp-cancel')) { stopCopilotPoll(); mvState.signIn = null; renderProvidersViewBody(); }
     else if (t.classList.contains('mv-cp-signout')) copilotSignOutFlow();
     // Like OpenRouter's and the OpenAI-compatible row's: the import lands in the CATALOG, so it opens there (step 2).
