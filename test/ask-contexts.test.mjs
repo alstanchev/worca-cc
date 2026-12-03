@@ -28,6 +28,7 @@ test('contextEntries: resolved chips (pin marked, page named, untitled run by id
       assert.equal('providers' in PAGE_LABELS, false);
       assert.equal(PAGE_LABELS.models, 'Models');
       assert.deepEqual(contextEntries({ view: 'providers' }, { view: 'providers' }), []);
+      assert.deepEqual(contextEntries({ view: 'refinery' }, { view: 'refinery' }), [{ kind: 'page', id: 'refinery', label: 'Refinery' }]);
     } },
     { name: 'contextEntries: unresolved ids, list views and a run with no home produce no chip', run: async () => {
       await checkRows([

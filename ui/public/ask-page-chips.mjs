@@ -7,7 +7,7 @@ import { isNoProjectKey } from '../../src/shared/no-project.mjs';
 
 const RUN_VIEWS = new Set(['running', 'history-detail']);
 const RUN_KEYS = Object.freeze(['runId', 'pipelineId', 'runPage', 'diffPath', 'view']);
-const PAGE_KEYS = Object.freeze(['view', 'tmScope', 'tmRange', 'tmGroupBy', 'tmFilter', 'tpScope']);
+const PAGE_KEYS = Object.freeze(['view', 'tmScope', 'tmRange', 'tmGroupBy', 'tmFilter', 'tpScope', 'rfFeature', 'rfTab', 'rfRow', 'rfMode']);
 const str = (v) => (typeof v === 'string' && v ? v : '');
 /** A workspace run's diff path names its member: "a.mjs (member worca-cc-551183d0)" reads as "a.mjs". */
 const fileName = (p) => p.replace(/ \(member [^)]*\)$/, '');

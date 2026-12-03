@@ -366,6 +366,7 @@ import { createSchedulesView } from './schedules-view.mjs';
 import { createRunPrFields, mountWorkspacePrSetting, knownPrExempt, loadRunPrAuto, knownPrAuto, prAutoOutcome } from './pr-auto-view.mjs';
 import { createRequirementsView } from './requirements-view.mjs';
 import { mountRefineryView } from './refinery/view.mjs';
+import { registerRefineryCard } from './refinery/chat-card.mjs';
 import { mountDesignView, pushDesignFrame, designHello, designNavCount, paintDesignNav } from './design/view.mjs';
 import { createDesignChat } from './design/chat.mjs';
 import { registerDesignChatCards } from './design/chat-cards.mjs';
@@ -36987,6 +36988,7 @@ const refineryView = mountRefineryView({
   doc: document,
   host: $('#refinery-host'),
   route: (p) => { location.hash = p ? `#refinery/${p}` : '#refinery'; },
+  openChat: (o) => openChat(o),   // the page's doors into Chat: they fill the composer and send nothing
 });
 onFlagChange('refinery', (on) => { if (!on && currentView() === 'refinery') showView('chat', ''); });
 
@@ -44872,6 +44874,11 @@ function getPageContext() {
     const ws = parseWsParam(param);
     if (ws && workspaceById(ws.id)) { ctx.workspaceId = ws.id; ctx.pageWorkspaceId = ws.id; return ctx; }
   }
+  // The Refinery page: the open card, its tab and row, and the mode (ids only; the server resolves the card).
+  if (ctx.view === 'refinery') {
+    if (flagOn('refinery')) for (const [k, v] of Object.entries(refineryView.context())) if (v !== null) ctx[k] = v;
+    return ctx;
+  }
   // The Team metrics page's selection: scope id, range, group-by and the active filters, so
   // "why did spend jump?" refers to the chart on screen. Ids and enum slugs only — the server
   // validates each and resolves the scope name itself.
@@ -45914,6 +45921,7 @@ function scopeChatTo(project) {
 }
 registerScopeSwitchCard();
 registerEnvironmentCard();   // the environment card: a project's spec, build or sandbox settings (docs/environment-spec.md)
+registerRefineryCard();   // changes Chat proposes to a Refinery card (docs/refinery.md "With Chat")
 registerQuestionCard();   // freeform chat D5: the ask_question card (Open in worca parity)
 // A chat's design cards (rounds, design questions, sound): drawn by the design open beside the chat (designChatHost).
 const designChatCards = registerDesignChatCards({ doc: document, studio: () => designStudio?.studio || null });

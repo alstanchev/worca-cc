@@ -71,6 +71,10 @@ import { renderIndexHtml, INDEX_THEME_ANCHOR, FLAG_GATES_ANCHOR, SHELL_CSP } fro
 import { gitState, gitAvailable, currentGitState, onGitChange, GIT_MISSING } from '../src/core/git-available.mjs';
 import { teamOverHttps, teamRepoState, setTypedTeamRepo } from '../src/core/git-free/team-repo.mjs';
 import { allFlags, listFlags, setFlags, checkFlags, flagEvents, flagEnabled, FlagError, requireFlag } from '../src/core/flags.mjs';
+import { listFeatures as listRefineryFeatures } from '../src/core/refinery/store.mjs';
+import { refineryPromptBlock } from '../src/core/refinery/chat-prompt.mjs';
+import { mockRefineryProposal } from '../src/core/refinery/mock-proposal.mjs';
+import { GATES as REFINERY_GATES } from '../src/shared/refinery/model.mjs';
 import { TELEMETRY_FILE } from '../src/core/telemetry/recorder.mjs';
 import { summarizeTelemetry } from '../src/core/telemetry/summary.mjs';
 import { sessionsReport, openTraceFile } from '../src/core/session-trace.mjs';
@@ -8120,14 +8124,14 @@ async function askPrCardFacts(row) {
 
 const askRelays = new Map();   // token -> { rpc, out, billTo, owner }
 
-function askAgentRelay({ threadId, reader, web = null, engine = 'claude', model = null, skillRoot = null, designRoots = null }) {
+function askAgentRelay({ threadId, reader, web = null, engine = 'claude', model = null, skillRoot = null, designRoots = null, refineryCard = null }) {
   const token = randomBytes(24).toString('base64url');
   const life = new AbortController();
   const entry = { out: [], billTo: currentBillTo(), owner: currentOwner() };
   // The tools run here, so this turn's web access rides a private env copy (never process.env itself);
   // the search key is read from worca's own environment, where it was set.
   // A locked-down turn's set skills (#635) and a Design chat's design (L8.10): more read roots for this relay (turn) only.
-  const env = { ...process.env, ...askWebMcpEnv(web), ...(lockedChatEngine(engine) ? { WORCA_ASK_ENGINE: engine, ...(typeof model === 'string' && model ? { WORCA_ASK_MODEL: model } : {}), ...(skillRoot ? { WORCA_ASK_SKILL_ROOT: skillRoot } : {}), ...(designRoots ? { WORCA_ASK_DESIGN_ROOTS: JSON.stringify(designRoots) } : {}) } : {}) };
+  const env = { ...process.env, ...askWebMcpEnv(web), ...(refineryCard ? { WORCA_ASK_REFINERY_CARD: String(refineryCard) } : {}), ...(lockedChatEngine(engine) ? { WORCA_ASK_ENGINE: engine, ...(typeof model === 'string' && model ? { WORCA_ASK_MODEL: model } : {}), ...(skillRoot ? { WORCA_ASK_SKILL_ROOT: skillRoot } : {}), ...(designRoots ? { WORCA_ASK_DESIGN_ROOTS: JSON.stringify(designRoots) } : {}) } : {}) };
   entry.rpc = createAskToolServer({
     threadId, reader, signal: life.signal, env, write: (s) => { entry.out.push(s); },
     // The tools run in THIS process, which holds the live runs: get_run_diff can read a run
@@ -9253,6 +9257,14 @@ async function resolveAskContext(threadId, ctx = {}, listedAttachments = [], cur
       if (ws) out.pageWorkspace = { name: ws.name, id: ws.id };
     }
   } catch { /* absent line */ }
+  // The Refinery page (validated ids): the mode, and the open card's title and stage from the board. An unknown card
+  // number is dropped, not an error.
+  try {
+    if (ctx.view === 'refinery' && flagEnabled('refinery')) {
+      const f = ctx.rfFeature ? listRefineryFeatures().find((x) => x.n === ctx.rfFeature) : null;
+      out.refinery = { mode: ctx.rfMode || 'po', ...(f ? { n: f.n, title: f.title, stage: f.stage, tab: ctx.rfTab || null, row: ctx.rfRow || null } : {}) };
+    }
+  } catch { /* absent line */ }
   // The Team metrics page's selection (validated slugs); only the scope NAME is resolved here.
   try {
     if (ctx.tmScope) {
@@ -9318,7 +9330,7 @@ async function resolveAskContext(threadId, ctx = {}, listedAttachments = [], cur
         // Workflows chat (D13): a composer card names its type, state and name — never the run-card shape.
         const cc = composerHeaderCard(b);
         if (cc) { cards.push(cc); continue; }
-        if (b.card && (b.card.type === 'metrics' || b.card.type === 'policy' || b.card.type === 'clone' || b.card.type === 'web' || b.card.type === 'workspace' || b.card.type === 'actions' || b.card.type === 'mcp' || b.card.type === 'away' || b.card.type === 'scope-switch' || b.card.type === 'project' || b.card.type === 'proxy' || b.card.type === 'environment' || b.card.type === 'design-round' || b.card.type === 'design-questions' || b.card.type === 'design-sound')) {
+        if (b.card && (b.card.type === 'metrics' || b.card.type === 'policy' || b.card.type === 'clone' || b.card.type === 'web' || b.card.type === 'workspace' || b.card.type === 'actions' || b.card.type === 'mcp' || b.card.type === 'away' || b.card.type === 'scope-switch' || b.card.type === 'project' || b.card.type === 'proxy' || b.card.type === 'environment' || b.card.type === 'refinery-change' || b.card.type === 'design-round' || b.card.type === 'design-questions' || b.card.type === 'design-sound')) {
           cards.push({ id: b.id, type: b.card.type, state: b.state, summary: b.card.summary || '' });
           continue;
         }
@@ -9364,12 +9376,32 @@ async function resolveAskContext(threadId, ctx = {}, listedAttachments = [], cur
 /** R-F: whenever mock mode is on, EVERY ask spawn carries markers. The card is
  *  the mock propose_run INPUT, derived from page context so a seeded project/
  *  workspace validates and an empty context exercises the rejection notice. */
+/** The [refinery] block for the card the header resolved (refinery/chat-prompt.mjs), or '' (no card, flag off, gone). */
+function refineryTurnBlock(refinery) {
+  try {
+    if (!refinery?.n || !flagEnabled('refinery')) return '';
+    const feature = listRefineryFeatures().find((f) => f.n === refinery.n);
+    return feature ? refineryPromptBlock(feature, refinery) : '';
+  } catch { return ''; }
+}
+
 function mockAskCard(ctx = {}, text = '') {
   const target = ctx.workspaceId
     ? { workspaceId: ctx.workspaceId }
     : { projectKey: ctx.projectKey || 'mock-project-00000000' };
   return { ...target, workflowId: 'wf_default', guardrailsId: 'normal', brief: text.slice(0, 200) || 'Mock run',
-    note: 'Mock proposal: a fixed shape so the offline card can be exercised.' };
+    note: 'Mock proposal: a fixed shape so the offline card can be exercised.', ...mockRefineryData(ctx) };
+}
+
+/** The offline engine never reads the board: the open Refinery card's draft and gate ride its card data. */
+function mockRefineryData(ctx) {
+  try {
+    if (ctx.view !== 'refinery' || !ctx.rfFeature || !flagEnabled('refinery')) return {};
+    const f = listRefineryFeatures().find((x) => x.n === ctx.rfFeature);
+    if (!f) return {};
+    const gate = Object.values(REFINERY_GATES).find((g) => g.from.includes(f.stage));
+    return { refinery: { n: f.n, gate: gate ? gate.label : null, ...mockRefineryProposal(f) } };
+  } catch { return {}; }
 }
 
 /** The engine an existing Ask chat runs on now (D12; #943 moves it), or null before its first turn (any engine may start it). */
@@ -9622,7 +9654,9 @@ async function startAskTurn({ threadId: id, thread, ctx, model, effort, text, fi
     const header = askBuildContextHeader(headerCtx);
     // The open canvas rides the composer chat's turn prompt (never the 1 KB context header, which clips); a chat with a
     // design gets its [design chat] block (the design, its plan, the open build and the pins) the same way.
-    const composerBlock = dChat ? await designPromptBlock(askGetThread(id)) : composerMode ? await composerPromptBlock(askGetThread(id)) : '';
+    const modeBlock = dChat ? await designPromptBlock(askGetThread(id)) : composerMode ? await composerPromptBlock(askGetThread(id)) : '';
+    // A chat beside an open Refinery card gets its [refinery] block (the rules and the card's digest) in the same slot.
+    const composerBlock = modeBlock || refineryTurnBlock(headerCtx.refinery);
     const prompt = askBuildTurnPrompt(composerBlock ? `${header}\n\n${composerBlock}` : header, text, inline,
       chatBlock ? askRenderChatContextPrompt(chatBlock) : '', askRenderAttachedRequirementsPrompt(featureBlocks),
       { spoken: handsFree === true && !synthetic, supersedes: superseded.length > 0 });
@@ -9645,6 +9679,7 @@ async function startAskTurn({ threadId: id, thread, ctx, model, effort, text, fi
     turn = createAskTurn({
       threadId: id, assistantMessageId: asstMsg.id, userMessageId: userMsg.id,
       reader: turnReader,
+      refineryCard: headerCtx.refinery?.n ?? null,    // the Refinery tools' default `feature`
       prompt: handoff ? handoff.prompt : prompt, systemPrompt, restoredPrompt,
       model, effort,
       resumeSessionId: thread.sessionId || null,

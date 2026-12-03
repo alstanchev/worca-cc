@@ -17,6 +17,7 @@ export const WHERE_PAGES = Object.freeze({
   'team-metrics': page('Team metrics', 'metrics'),
   'team-policy': page('Team policy', 'shield'),
   requirements: page('Requirements', 'shape'),
+  refinery: page('Refinery', 'funnel'),
   marketplace: page('Marketplace', 'bag'),
   connectors: page('Connectors', 'plug'),
   models: page('Models', 'cube'),

@@ -20,6 +20,7 @@ export const PAGE_LABELS = Object.freeze({
   models: 'Models',
   'team-metrics': 'Team metrics',
   'team-policy': 'Team policy',
+  refinery: 'Refinery',
 });
 
 const KINDS = new Set(['project', 'run', 'workspace', 'page']);

@@ -225,6 +225,13 @@ test('buildMcpConfig: a container parent tells the child not to read user-level 
   assert.equal('WORCA_ASK_NO_HOME_CONFIGS' in at({}), false);
 });
 
+test('buildMcpConfig: the open Refinery card rides the classic env, never the relay\'s', () => {
+  const base = { homeBase: '/b', threadId: 't', serverPath: '/s.mjs', env: {} };
+  const at = (refineryCard) => buildMcpConfig({ ...base, refineryCard }).mcpServers.worca.env.WORCA_ASK_REFINERY_CARD;
+  assert.deepEqual([16, null, 0, -1, 1.5, '16'].map(at), ['16', undefined, undefined, undefined, undefined, undefined]);
+  assert.equal('WORCA_ASK_REFINERY_CARD' in buildMcpConfig({ ...base, refineryCard: 16, relay: { url: 'http://x', token: 't' } }).mcpServers.worca.env, false);
+});
+
 test('buildMcpConfig: resolved base, argv twins of the env, execPath default', () => {
   const cfg = buildMcpConfig({ homeBase: '.worca-cc-test', threadId: 'ask_00000001', serverPath: '/repo/src/core/ask/mcp-stdio.mjs', env: {} });
   const b = resolve('.worca-cc-test');

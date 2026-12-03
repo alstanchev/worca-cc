@@ -316,7 +316,7 @@ export function webMcpEnv(web) {
  * (path.resolve(process.env.WORCA_HOME) or dirname(worcaHome())) — never
  * worcaHome() itself. The argv twins make the child independent of env forwarding.
  */
-export function buildMcpConfig({ homeBase, threadId, execPath = process.execPath, serverPath, env = process.env, reader = null, relay = null, web = null, extraServers = null, commands = null, proxy = null, tabs = null, engine = 'claude', model = null, skillRoot = null, designRoots = null, claudeAuth = null, git = undefined }) {
+export function buildMcpConfig({ homeBase, threadId, execPath = process.execPath, serverPath, env = process.env, reader = null, relay = null, web = null, extraServers = null, commands = null, proxy = null, tabs = null, engine = 'claude', model = null, skillRoot = null, designRoots = null, claudeAuth = null, git = undefined, refineryCard = null }) {
   if (!serverPath) throw new Error('buildMcpConfig: serverPath is required');
   if (typeof homeBase !== 'string' || !homeBase.trim()) throw new Error('buildMcpConfig: homeBase is required');
   const base = resolvePath(homeBase);
@@ -346,6 +346,8 @@ export function buildMcpConfig({ homeBase, threadId, execPath = process.execPath
     // WORCA_ASK_READER: the shared sign-in behind this turn (identity.mjs), so the child's
     // notification reads/marks are per person; absent on local/operator deployments.
     env: { WORCA_HOME: base, WORCA_ASK_THREAD_ID: thread, ...forwarded, ...authEnv(claudeAuth), ...(typeof reader === 'string' && reader ? { WORCA_ASK_READER: reader } : {}), ...webMcpEnv(web),
+      // The card open on the Refinery page: the default `feature` of the Refinery tools (refinery-deps.mjs).
+      ...(Number.isSafeInteger(refineryCard) && refineryCard > 0 ? { WORCA_ASK_REFINERY_CARD: String(refineryCard) } : {}),
       // The parent's git answer (P0): the child's gitAvailable() reads it, so git-only tools follow this machine.
       ...(typeof git === 'boolean' ? { WORCA_GIT: git ? '1' : '0' } : {}),
       // MCP discovery (mcp/discover.mjs): a container or hosted worca never lists its own user's tool configs.

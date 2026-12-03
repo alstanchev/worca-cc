@@ -95,3 +95,20 @@ body.view-refinery .main{display:flex;flex-direction:column;overflow:hidden;padd
   .rf-panel{position:absolute;inset:0;max-width:none;flex-basis:auto;border-left:0;}
   .rf-body{position:relative;}
 }
+
+/* The chat's Refinery card (refinery/chat-card.mjs): the applied-change card's chrome plus the list of changes. */
+.ask-rfcard .ask-rfcard-title{display:flex;align-items:center;gap:6px;flex:1 1 auto;min-width:0;color:var(--ink);text-decoration:none;}
+.ask-rfcard-title span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis;}
+.ask-rfcard-summary{color:var(--ink);font-weight:600;}
+.ask-rfcard-changes,.ask-rfcard-fields{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px;min-width:0;}
+.ask-rfcard-change{padding:8px 10px;border-radius:var(--r-sm);background:var(--field);overflow-wrap:anywhere;}
+.ask-rfcard-what{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;}
+.ask-rfcard-id{font-family:var(--mono);font-size:var(--fs-meta);color:var(--ink);}
+.ask-rfcard-text{color:var(--ink);}
+.ask-rfcard-field{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;font-size:var(--fs-meta);}
+.ask-rfcard-warn{color:var(--amber-ink);}
+.ask-rfcard-refusal:not(:empty){margin-top:10px;}
+.ask-rfcard-done{display:block;}
+.rf-ask{display:inline-flex;align-items:center;gap:6px;}
+.rf-add{display:flex;flex-wrap:wrap;align-items:center;gap:8px;}
+.rf-stale{color:var(--amber-ink);}

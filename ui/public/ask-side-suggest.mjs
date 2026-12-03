@@ -1,6 +1,8 @@
 // ui/public/ask-side-suggest.mjs — Ask worca beside the page: the side column's empty state (a new chat) names what
 // to ask about the page on screen. Pure; the copy is Lead call L10's. A suggestion only fills the composer.
 
+import { SUGGESTIONS } from '../../src/shared/refinery/chat-texts.mjs';
+
 const ASK_WORCA = Object.freeze({ heading: 'Ask worca', items: Object.freeze(['What needs me?', "What's ready to ship?"]) });
 const RUN_VIEWS = new Set(['running', 'history-detail']);
 // The table's run rows by the statuses app.js really gives a run: an interrupted or canceled run stopped too, a pausing
@@ -32,6 +34,10 @@ export function sideSuggestions(ctx, { runStatus = '', diffPath = '' } = {}) {
   if (RUN_VIEWS.has(c.view)) {
     const items = runItems(runStatus);
     return { heading: 'Ask about this run', items: diffPath ? ['Explain the changes in this file', ...items] : items };
+  }
+  if (c.view === 'refinery') {
+    const key = !c.rfFeature ? 'board' : Object.hasOwn(SUGGESTIONS, c.rfTab) && c.rfTab !== 'board' ? c.rfTab : 'card';
+    return { heading: SUGGESTIONS[key].heading, items: [...SUGGESTIONS[key].items] };
   }
   if (c.view === 'workspaces' && typeof c.pageWorkspaceId === 'string' && c.pageWorkspaceId) {
     return { heading: 'Ask about this workspace', items: ['What ran here this week?', 'Which members have Team metrics off?'] };

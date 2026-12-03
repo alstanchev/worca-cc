@@ -88,6 +88,9 @@ instead of a message to the chat. The chat still posts when the run waits for an
 A pull request opened from a chat card keeps reporting there. The card shows its Watch PR status. Each fix run that
 Watch PR or Resolve starts on it appears in the chat as a live run card, with what started it and how it ended.
 
+On the Refinery page (a Labs switch) Chat reads the open card and proposes changes to it as a card you apply:
+see [Refinery, With Chat](refinery.md#with-chat).
+
 ## Security and sandboxes
 
 Chat knows how this Worca is set up. Every message carries one `security:` line. It names the setup (native,

@@ -24,7 +24,9 @@ test('list, project and workspace pages', () => {
   assert.deepEqual(pageChips({ view: 'projects' }).map((c) => [c.id, c.caption, c.name, c.leaveOut]), [['page:projects', 'Page', 'Projects', 'Leave this page out']]);
   assert.deepEqual(pageChips({ view: 'project-detail', projectKey: 'worca-cc-551183d0', pageProjectKey: 'worca-cc-551183d0' }, { project: 'worca-cc' }).map((c) => [c.caption, c.name, c.leaveOut]), [['Project', 'worca-cc', 'Leave this project out']]);
   assert.deepEqual(pageChips({ view: 'workspaces', pageWorkspaceId: 'wks-shop-649ebfe7' }).map((c) => [c.caption, c.name, c.leaveOut]), [['Workspace', 'wks-shop-649ebfe7', 'Leave this workspace out']]);
-  assert.deepEqual(pageChips({ view: 'team-metrics', tmRange: 'this-month' })[0].keys, ['view', 'tmScope', 'tmRange', 'tmGroupBy', 'tmFilter', 'tpScope']);
+  assert.deepEqual(pageChips({ view: 'team-metrics', tmRange: 'this-month' })[0].keys, ['view', 'tmScope', 'tmRange', 'tmGroupBy', 'tmFilter', 'tpScope', 'rfFeature', 'rfTab', 'rfRow', 'rfMode']);
+  const rf = { view: 'refinery', rfFeature: 12, rfTab: 'need', rfMode: 'po', pinned: false };
+  assert.deepEqual(withoutChips(rf, pageChips(rf), new Set(['page:refinery'])), { pinned: false }, 'leaving the Refinery page out drops its keys');
 });
 
 test('Chat, Workflows and no view: no chips', () => {

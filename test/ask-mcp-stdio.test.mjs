@@ -111,6 +111,26 @@ function runChild(args, lines, { env = {} } = {}) {
   });
 }
 
+/** The real child's tools/list while every flag is at its default. */
+const PINNED_TOOLS = ['list_projects', 'list_branches', 'list_workflows', 'list_runs', 'list_people', 'get_run', 'get_run_diff', 'track_run', 'propose_run', 'propose_workflow', 'propose_scope_switch', 'read_attachment',
+    'list_diff_comments', 'add_diff_comment', 'reply_to_diff_comment', 'resolve_diff_comment', 'delete_diff_comment',
+    'open_worktree', 'list_worktrees', 'remove_worktree', 'git',
+    'list_run_artifacts', 'read_run_artifact', 'get_run_progress',
+    'get_team_metrics', 'list_team_metrics_runs', 'push_team_metrics', 'propose_metrics_change',
+    'get_team_policy', 'propose_policy_change', 'get_away_mode', 'set_away_now', 'set_run_away_mode', 'propose_away_mode_change',
+    'list_memory', 'read_memory', 'remember', 'forget',
+    'list_schedules', 'get_schedule', 'list_schedule_activity', 'preview_schedule', 'propose_schedule_change',
+    'pause_schedule', 'resume_schedule', 'skip_next_run', 'mark_schedule_activity_read',
+    'list_task_sources', 'find_tasks', 'get_task', 'list_presets',
+    'list_scripts', 'get_script', 'save_script', 'test_script',
+    'build_workflow', 'draft_agent', 'draft_script', 'get_agent', 'get_workflow',
+    'list_models', 'get_providers', 'test_provider', 'list_copilot_models', 'list_endpoint_models', 'propose_model_change',
+    'get_network_proxy', 'test_network_proxy', 'propose_network_proxy_change', 'propose_corporate_proxy_on', 'propose_clone_project', 'propose_project_change',
+    'propose_workspace_change',
+    'get_project_actions', 'get_workspace_stacks', 'get_run_checkout', 'list_running_actions', 'propose_actions_change', 'list_mcp_servers', 'discover_mcp_servers', 'propose_mcp_change',
+    'show_files', 'list_settings', 'change_setting', 'pause_run', 'resume_run', 'propose_stop_run', 'send_direction', 'propose_pull_request',
+    'get_security_posture', 'get_execution_environments', 'get_project_environment', 'propose_environment_spec_change', 'propose_environment_build'];
+
 test('real child: handshake, seeded rows readable, thread-scoped attachment, proposal, clean stdout, exit 0 on stdin end', async () => {
   const projectDir = tmpDir('worca-ask-mcp-proj-');
   const [project] = await addProject({ name: 'mcpdemo', path: projectDir });
@@ -142,24 +162,7 @@ test('real child: handshake, seeded rows readable, thread-scoped attachment, pro
   const msgs = r.out.split('\n').filter(Boolean).map((l) => JSON.parse(l));
   assert.deepEqual(msgs.map((m) => m.id), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   assert.equal(msgs[0].result.protocolVersion, '2025-11-25');
-  assert.deepEqual(msgs[1].result.tools.map((t) => t.name), ['list_projects', 'list_branches', 'list_workflows', 'list_runs', 'list_people', 'get_run', 'get_run_diff', 'track_run', 'propose_run', 'propose_workflow', 'propose_scope_switch', 'read_attachment',
-    'list_diff_comments', 'add_diff_comment', 'reply_to_diff_comment', 'resolve_diff_comment', 'delete_diff_comment',
-    'open_worktree', 'list_worktrees', 'remove_worktree', 'git',
-    'list_run_artifacts', 'read_run_artifact', 'get_run_progress',
-    'get_team_metrics', 'list_team_metrics_runs', 'push_team_metrics', 'propose_metrics_change',
-    'get_team_policy', 'propose_policy_change', 'get_away_mode', 'set_away_now', 'set_run_away_mode', 'propose_away_mode_change',
-    'list_memory', 'read_memory', 'remember', 'forget',
-    'list_schedules', 'get_schedule', 'list_schedule_activity', 'preview_schedule', 'propose_schedule_change',
-    'pause_schedule', 'resume_schedule', 'skip_next_run', 'mark_schedule_activity_read',
-    'list_task_sources', 'find_tasks', 'get_task', 'list_presets',
-    'list_scripts', 'get_script', 'save_script', 'test_script',
-    'build_workflow', 'draft_agent', 'draft_script', 'get_agent', 'get_workflow',
-    'list_models', 'get_providers', 'test_provider', 'list_copilot_models', 'list_endpoint_models', 'propose_model_change',
-    'get_network_proxy', 'test_network_proxy', 'propose_network_proxy_change', 'propose_corporate_proxy_on', 'propose_clone_project', 'propose_project_change',
-    'propose_workspace_change',
-    'get_project_actions', 'get_workspace_stacks', 'get_run_checkout', 'list_running_actions', 'propose_actions_change', 'list_mcp_servers', 'discover_mcp_servers', 'propose_mcp_change',
-    'show_files', 'list_settings', 'change_setting', 'pause_run', 'resume_run', 'propose_stop_run', 'send_direction', 'propose_pull_request',
-    'get_security_posture', 'get_execution_environments', 'get_project_environment', 'propose_environment_spec_change', 'propose_environment_build']);
+  assert.deepEqual(msgs[1].result.tools.map((t) => t.name), PINNED_TOOLS);
   const projects = JSON.parse(msgs[2].result.content[0].text);
   assert.equal(projects.projects[0].key, project.key);
   const run = JSON.parse(msgs[3].result.content[0].text);
@@ -180,6 +183,14 @@ test('real child: handshake, seeded rows readable, thread-scoped attachment, pro
   const wf = JSON.parse(msgs[9].result.content[0].text);
   assert.equal(wf.ok, true); assert.equal(wf.name, 'Two step'); assert.equal(wf.projectKey, project.key);
   assert.equal(wf.shape.stages.length, 1); assert.match(wf.summary, /^stages: /); assert.equal(wf.match, null);
+});
+
+test('real child: the Refinery tools are listed only with the refinery flag on', async () => {
+  const r = await runChild(['--home', home, '--thread', createThread().id], [{ jsonrpc: '2.0', id: 1, method: 'tools/list' }],
+    { env: { WORCA_FLAGS: 'refinery', WORCA_ASK_WEB: '', WORCA_ASK_COMMANDS: '', ASK_COMMAND_TOKEN: '', WORCA_ASK_TABS: '', ASK_TABS_TOKEN: '' } });
+  assert.equal(r.code, 0, `exit 0 (stderr: ${r.err})`);
+  const names = JSON.parse(r.out.split('\n').filter(Boolean)[0]).result.tools.map((t) => t.name);
+  assert.deepEqual(names, [...PINNED_TOOLS, 'list_refinery_features', 'get_refinery_feature', 'check_refinery_requirement', 'propose_refinery_changes']);
 });
 
 test('real child: the env-only form works too, and another thread cannot read the attachment', async () => {

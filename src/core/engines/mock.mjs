@@ -209,6 +209,8 @@ const ASK_CHAT_CONTEXT_BLOCK_RE = /\s*\[chat context\][\s\S]*?\[\/chat context\]
 // the design arm; the mock answers the person's words, so the block is stripped from them (forged markers inside are
 // rewritten, so the first end is its own).
 const DESIGN_CHAT_BLOCK_RE = /\[design chat\][\s\S]*?\[\/design chat\]\s*/;
+// The Refinery page's block (refinery/chat-prompt.mjs): its rules say "draft", "agree" and "reopen" themselves.
+const REFINERY_BLOCK_RE = /\[refinery\][\s\S]*?\[\/refinery\]\s*/;
 
 /** Test seam: holdFrame(frame, index) may return a promise that holds a MOCK_SLOW turn after that
  *  frame until it settles (or the turn is aborted). Unset = the real 300 ms per frame. */
@@ -235,11 +237,14 @@ function untilSettledOrAborted(p, signal) {
  * `result` frame and then REJECT exactly like the real CLI (exit 1, empty stderr).
  */
 async function mockAsk({ markers, prompt, cwd, onEvent, signal, resumeSessionId }) {
-  const userText = String(prompt ?? '').replace(ASK_HANDOFF_BLOCK_RE, '').replace(ASK_CONTEXT_BLOCK_RE, '').replace(COMPOSER_CANVAS_BLOCK_RE, '').replace(ASK_CHAT_CONTEXT_BLOCK_RE, '').replace(DESIGN_CHAT_BLOCK_RE, '');
+  const userText = String(prompt ?? '').replace(ASK_HANDOFF_BLOCK_RE, '').replace(ASK_CONTEXT_BLOCK_RE, '').replace(COMPOSER_CANVAS_BLOCK_RE, '').replace(ASK_CHAT_CONTEXT_BLOCK_RE, '').replace(DESIGN_CHAT_BLOCK_RE, '').replace(REFINERY_BLOCK_RE, '');
   const designBlock = (DESIGN_CHAT_BLOCK_RE.exec(String(prompt ?? '')) || [''])[0];
   let card = {};
   try { card = markers.MOCK_ASK_CARD ? JSON.parse(markers.MOCK_ASK_CARD) : {}; } catch { card = {}; }
   if (!card || typeof card !== 'object' || Array.isArray(card)) card = {};
+  // The open Refinery card's data (ui/server.mjs mockAskCard): this arm's alone, never part of another proposal.
+  const { refinery = null, ...rest } = card;
+  card = rest;
   const fail = /\bMOCK_FAIL\b/.test(userText);
   const maxTurns = /\bMOCK_MAX_TURNS\b/.test(userText);
   const maxBudget = /\bMOCK_MAX_BUDGET\b/.test(userText);
@@ -360,6 +365,25 @@ async function mockAsk({ markers, prompt, cwd, onEvent, signal, resumeSessionId 
     return out;
   };
 
+  // Refinery (docs/refinery.md "With Chat"): a draft arrives as the propose tool's call, and the parent validates it
+  // and mints the card as in a real turn. The person's own steps are only named.
+  const refineryDraft = !!refinery && /\b(draft|derive|tasks|fix)\b/i.test(userText);
+  const refineryStep = !!refinery && !refineryDraft && /\b(agree|pick up|reopen|remove)\b/i.test(userText);
+  const refineryFrames = () => {
+    const out = [];
+    let last = MSG1;
+    if (refineryDraft && refinery.proposal) {
+      replyText = '[mock] Proposed in a card below. Nothing changes until you press Apply.';
+      out.push(atext(MSG1, 'Proposing Refinery changes.'), atool(MSG1, 'toolu_mock_refinery', 'mcp__worca__propose_refinery_changes', refinery.proposal),
+        uresult('toolu_mock_refinery', JSON.stringify({ ok: true })), mstart(MSG2));
+      last = MSG2;
+    } else if (refineryDraft) replyText = `[mock] ${refinery.firstStep}`;
+    else if (/\b(reopen|remove)\b/i.test(userText)) replyText = '[mock] Chat cannot reopen or remove: that step is yours, on the card.';
+    else replyText = refinery.gate ? `[mock] That step is yours: press "${refinery.gate}" on the card.` : '[mock] That step is yours, on the card.';
+    out.push(delta('[mock] '), delta(replyText.slice('[mock] '.length)), atext(last, replyText), mdelta, result({ result: replyText }));
+    return out;
+  };
+
   // Demo video (tools/demo/extension-video): a scripted answer instead of "[mock] …", only under WORCA_DEMO_SCENARIO.
   const demo = demoAskReply(userText);
   if (demo) {
@@ -396,6 +420,8 @@ async function mockAsk({ markers, prompt, cwd, onEvent, signal, resumeSessionId 
   } else if (designBlock) {
     // L5.13: before every other arm, so words in a brief ("run", "agents", "workflow") cannot trip them.
     frames.push(...designFrames());
+  } else if (refineryDraft || refineryStep) {
+    frames.push(...refineryFrames());
   } else {
     let answerMsg = MSG1;
     if (agents) {

@@ -6,19 +6,33 @@
 import { GATES, GRADES, LEVELS, METHODS, MODE_LABELS, PARENT_LEVELS, SIZES, STAGES, TYPES, editableLevels, levelOf, reopenTarget, stageOf, tasksEditable } from '../../../src/shared/refinery/model.mjs';
 import { checkGate, checkRequirement, failing, summarize } from '../../../src/shared/refinery/checks.mjs';
 import { OUTLINES, renderDocument } from '../../../src/shared/refinery/documents.mjs';
+import { DOORS, DRAFT_TEXT, TAB_LABELS } from '../../../src/shared/refinery/chat-texts.mjs';
+import { icon } from '../icons.mjs';
 
 const MODE_KEY = 'worca.refinery.mode';
 const DRAFTS_KEY = 'worca.refinery.drafts';
-const TABS = Object.freeze([['need', 'Need'], ['stakeholder', 'Stakeholder'], ['software', 'Software'], ['plan', 'Plan'], ['traces', 'Traces'], ['documents', 'Documents']]);
+const BASES_KEY = 'worca.refinery.draftBases';
+const FIELD_LABELS = Object.freeze({ statement: 'Statement', type: 'Type', priority: 'Stakeholder priority', owner: 'Owner', source: 'Source', rationale: 'Rationale', risk: 'Risk',
+  difficulty: 'Difficulty', derivesFrom: 'Derives from', acceptance: 'Acceptance criterion', method: 'Verification method', criterion: 'Passes when', title: 'Title', need: 'The need' });
+const TABS = Object.freeze(Object.entries(TAB_LABELS));
 const TAB_LEVELS = Object.freeze({ stakeholder: ['business', 'stakeholder'], software: ['system', 'software'] });
 const INTRO = 'Refine a feature from a need to agreed requirements and tasks. The PO writes what stakeholders need; the developer derives what the software shall do.';
 
+/** The fields whose saved value differs between two form snapshots (`base`: what the typing started from). */
+export function staleFields(base, saved) {
+  const names = [...new Set([...Object.keys(base || {}), ...Object.keys(saved || {})])];
+  const norm = (v, other) => (Array.isArray(v) || Array.isArray(other) ? JSON.stringify([...(v || [])].sort()) : String(v ?? ''));
+  return names.filter((k) => norm(base?.[k], saved?.[k]) !== norm(saved?.[k], base?.[k]));
+}
+
 /**
  * Mount the page into `host`. `route(p)` moves the hash ('' is #refinery, '12' opens feature 12).
- * @param {{doc: Document, host: Element|null, route?: (p: string) => void, fetchImpl?: typeof fetch, storage?: Storage}} deps
+ * `openChat` opens the side chat and fills its composer without sending; without it the page has no door into Chat.
+ * @param {{doc: Document, host: Element|null, route?: (p: string) => void, fetchImpl?: typeof fetch, storage?: Storage,
+ *   openChat?: (o: {text?: string, quote?: {text: string, src?: string}}) => void}} deps
  */
 export function mountRefineryView(deps = {}) {
-  const { doc, host, route } = deps;
+  const { doc, host, route, openChat } = deps;
   const fetchImpl = deps.fetchImpl || ((...a) => fetch(...a));
   const storage = deps.storage || (typeof localStorage !== 'undefined' ? localStorage : null);
   const s = { shown: false, features: null, error: '', msg: '', mode: 'po', open: null, creating: false, tab: 'need', row: null, doc: 'StRS' };
@@ -66,11 +80,15 @@ export function mountRefineryView(deps = {}) {
   // What is typed into a form and not yet saved is kept per form, here and in the browser's storage, so opening
   // another row, another tab of the card, another card, or a repaint after somebody else's write does not lose it.
   // A draft goes away when the form is saved, when it is typed back to what is saved, or when it is discarded.
+  // A draft also remembers the saved values it started from (its base): when those move under it (a change applied from
+  // Chat, another tab), the typing stays and the form says which fields moved.
   let drafts = {};
   try { drafts = JSON.parse((storage && storage.getItem(DRAFTS_KEY)) || '{}') || {}; } catch { drafts = {}; }
-  const storeDrafts = () => { try { storage?.setItem(DRAFTS_KEY, JSON.stringify(drafts)); } catch { /* storage refused */ } };
+  let bases = {};
+  try { bases = JSON.parse((storage && storage.getItem(BASES_KEY)) || '{}') || {}; } catch { bases = {}; }
+  const storeDrafts = () => { try { storage?.setItem(DRAFTS_KEY, JSON.stringify(drafts)); storage?.setItem(BASES_KEY, JSON.stringify(bases)); } catch { /* storage refused */ } };
   const hasDraft = (key) => Object.hasOwn(drafts, key);
-  const dropDraft = (key) => { if (hasDraft(key)) { delete drafts[key]; storeDrafts(); } };
+  const dropDraft = (key) => { if (hasDraft(key)) { delete drafts[key]; delete bases[key]; storeDrafts(); } };
   const snapshot = (form) => {
     const out = {};
     for (const el of form.elements) {
@@ -82,18 +100,30 @@ export function mountRefineryView(deps = {}) {
   /** Fill `form` from its draft and keep the draft in step with the typing. `onChange(dirty)` follows each keystroke. */
   function remember(form, key, onChange) {
     const saved = JSON.stringify(snapshot(form));
+    const edits = key.startsWith('req:') || key.startsWith('need:');   // the forms that edit saved values
     const d = drafts[key];
+    const moved = edits && d && bases[key] ? staleFields(bases[key], JSON.parse(saved)) : [];
+    const stale = moved.length ? h('p', { class: 'rf-note rf-wide rf-stale', text: `Changed on the card since you started typing: ${moved.map((k) => FIELD_LABELS[k] || k).join(', ')}. Your typing is kept; Discard changes shows the saved text.` }) : null;
     if (d) for (const el of form.elements) {
       if (!el.name || !Object.hasOwn(d, el.name)) continue;
       if (el.type === 'checkbox') el.checked = Array.isArray(d[el.name]) && d[el.name].includes(el.value); else el.value = d[el.name];
     }
     form.addEventListener('input', () => {
       const now = snapshot(form);
-      if (JSON.stringify(now) === saved) dropDraft(key); else { drafts[key] = now; storeDrafts(); }
+      if (JSON.stringify(now) === saved) { dropDraft(key); stale?.remove(); } else {
+        if (edits && !hasDraft(key)) bases[key] = JSON.parse(saved);
+        drafts[key] = now;
+        storeDrafts();
+      }
       onChange?.(hasDraft(key));
     });
+    if (stale) form.prepend(stale);
     onChange?.(hasDraft(key));
   }
+
+  /** A door into Chat: a quiet button that opens the side chat with `what()` in the composer. Nothing is sent. */
+  const door = (label, what) => (openChat ? h('button', { type: 'button', class: 'btn btn-sm btn-quiet rf-ask', onclick: () => openChat(what()) }, icon(doc, 'chat', 14), label) : null);
+
   async function load() {
     try {
       const data = await api('GET', '/api/refinery');
@@ -149,6 +179,12 @@ export function mountRefineryView(deps = {}) {
     const parents = f.requirements.filter((p) => (PARENT_LEVELS[r.level] || []).includes(p.level) && p.status !== 'dropped');
     const key = `req:${f.n}:${r.id}`;
     const unsaved = h('span', { class: 'rf-note', text: 'Not saved yet. Kept here until you save or discard.' });
+    // The one way unsaved typing reaches Chat: quoted into the composer, where the person reads it before sending.
+    const fix = door('Ask Chat to fix this', () => {
+      const typed = { ...r, ...collect() };
+      const lines = failing(checkRequirement(typed, f.requirements)).map((c) => `- ${c.label}: ${c.detail}`);
+      return { text: DOORS.fix, quote: { text: `${r.id}: ${typed.statement}\n\nFailing checks:\n${lines.join('\n')}`, src: `Refinery ${r.id}` } };
+    });
     const discard = h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Discard changes', onclick: () => { dropDraft(key); paint(); } });
     const form = h('form', { class: 'rf-form', onsubmit: (e) => { e.preventDefault(); void write('PATCH', `/api/refinery/features/${f.n}/requirements/${r.id}`, collect(), () => dropDraft(key)); } },
       field('Statement', h('textarea', { name: 'statement', value: r.statement, placeholder: 'The <subject> shall <action> …' }), true),
@@ -169,7 +205,7 @@ export function mountRefineryView(deps = {}) {
         r.suspect ? h('button', { type: 'button', class: 'btn btn-sm', text: 'Still holds', title: 'Its parent changed and this one needs no change',
           onclick: () => void write('PATCH', `/api/refinery/features/${f.n}/requirements/${r.id}`, { confirm: true }) }) : null,
         wasAgreed(r) ? null : h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Remove', onclick: () => { s.row = null; void write('DELETE', `/api/refinery/features/${f.n}/requirements/${r.id}`, {}, () => dropDraft(key)); } }),
-        discard, unsaved),
+        discard, fix, unsaved),
       r.suspect ? h('p', { class: 'rf-note rf-wide', text: `Suspect: ${suspectWhy(f, r)} Edit this one to match, or confirm it still holds.` }) : null,
       r.status !== 'draft' ? h('p', { class: 'rf-note rf-wide', text: `Agreed as version ${r.version}. Saving a change makes it version ${r.version + 1}, in draft until the next agreement.` }) : null);
     const collect = () => {
@@ -183,7 +219,9 @@ export function mountRefineryView(deps = {}) {
     const live = h('div', {});
     remember(form, key, (dirty) => {
       discard.hidden = !dirty; unsaved.hidden = !dirty;
-      live.replaceChildren(checksList(checkRequirement({ ...r, ...collect() }, f.requirements)));
+      const rows = checkRequirement({ ...r, ...collect() }, f.requirements);
+      live.replaceChildren(checksList(rows));
+      if (fix) fix.hidden = failing(rows).length === 0;
       const chip = form.closest('.rf-row')?.querySelector('.rf-row-head .rf-unsaved');
       if (chip) chip.hidden = !dirty;
     });
@@ -229,9 +267,10 @@ export function mountRefineryView(deps = {}) {
       if (!rows.length && !editable && key !== levels[levels.length - 1]) continue;
       out.push(h('h3', { class: 'rf-h', text: `${level.label}s` }),
         rows.length ? h('div', { class: 'rf-rows' }, rows.map((r) => requirementRow(f, r, editable))) : h('p', { class: 'rf-note', text: 'None yet.' }),
-        editable ? h('p', {}, h('button', { type: 'button', class: 'btn btn-sm', text: `Add a ${level.label.toLowerCase()}`,
+        editable ? h('p', { class: 'rf-add' }, h('button', { type: 'button', class: 'btn btn-sm', text: `Add a ${level.label.toLowerCase()}`,
           onclick: async () => { const before = new Set(f.requirements.map((r) => r.id)); await write('POST', `/api/refinery/features/${f.n}/requirements`, { level: key });
-            const added = (current()?.requirements || []).find((r) => !before.has(r.id)); if (added) { s.row = added.id; paint(); } } })) : null);
+            const added = (current()?.requirements || []).find((r) => !before.has(r.id)); if (added) { s.row = added.id; paint(); } } }),
+          !rows.length && DRAFT_TEXT[key] ? door('Draft with Chat', () => ({ text: DRAFT_TEXT[key] })) : null) : null);
     }
     if (!can.some((k) => levels.includes(k))) {
       const owner = levelOf(levels[0]).mode;
@@ -254,11 +293,12 @@ export function mountRefineryView(deps = {}) {
   // ---- the other tabs ----
   function needTab(f) {
     if (!editableLevels(s.mode, f.stage).includes('business')) return [h('h3', { class: 'rf-h', text: 'The need' }), h('p', { class: 'rf-text', text: f.need || 'Not written yet.' })];
+    const discard = h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Discard changes', onclick: () => { dropDraft(`need:${f.n}`); paint(); } });
     const form = h('form', { class: 'rf-form', onsubmit: (e) => { e.preventDefault(); const d = new FormData(form); void write('PATCH', `/api/refinery/features/${f.n}`, { title: String(d.get('title')), need: String(d.get('need')) }, () => dropDraft(`need:${f.n}`)); } },
       field('Title', h('input', { type: 'text', name: 'title', value: f.title }), true),
       field('The need, in your words', h('textarea', { name: 'need', value: f.need }), true),
-      h('div', { class: 'rf-actions' }, h('button', { type: 'submit', class: 'btn btn-sm btn-primary', text: 'Save' })));
-    remember(form, `need:${f.n}`);
+      h('div', { class: 'rf-actions' }, h('button', { type: 'submit', class: 'btn btn-sm btn-primary', text: 'Save' }), discard));
+    remember(form, `need:${f.n}`, (dirty) => { discard.hidden = !dirty; });
     return [form];
   }
   function planTab(f) {
@@ -272,6 +312,7 @@ export function mountRefineryView(deps = {}) {
         can && t.suspect ? h('button', { type: 'button', class: 'btn btn-sm', text: 'Still holds', onclick: () => void write('PATCH', `/api/refinery/features/${f.n}/tasks/${t.id}`, { confirm: true }) }) : null,
         can ? h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Remove', onclick: () => void write('PATCH', `/api/refinery/features/${f.n}/tasks/${t.id}`, { remove: true }) }) : null))));
     const out = [h('h3', { class: 'rf-h', text: 'Tasks' }), rows.length ? h('div', { class: 'rf-rows' }, rows) : h('p', { class: 'rf-note', text: 'No tasks yet.' })];
+    if (can && !rows.length && openChat) out.push(h('p', { class: 'rf-add' }, door('Draft with Chat', () => ({ text: DOORS.draftTasks }))));
     if (can) {
       const form = h('form', { class: 'rf-form', onsubmit: (e) => { e.preventDefault(); const d = new FormData(form);
         void write('POST', `/api/refinery/features/${f.n}/tasks`, { title: String(d.get('title')), size: String(d.get('size')), satisfies: d.getAll('satisfies').map(String) }, () => dropDraft(`task:${f.n}`)); } },
@@ -319,13 +360,15 @@ export function mountRefineryView(deps = {}) {
       open.length ? h('ul', { class: 'rf-checks' }, open.map((c) => h('li', {}, h('span', { class: 'no', text: '✗', 'aria-hidden': 'true' }), h('b', { text: 'Not yet' }), h('span', { text: `${c.label}. ${c.detail}` })))) : null,
       h('div', { class: 'rf-foot-row' },
         h('button', { type: 'button', class: `btn ${open.length ? '' : 'btn-primary'}`, disabled: open.length > 0, text: g.label, onclick: () => { s.row = null; void write('POST', `/api/refinery/features/${f.n}/gates/${key}`); } }),
-        open.length ? h('span', { class: 'rf-note', text: `${open.length} check${open.length === 1 ? '' : 's'} to pass first` }) : null));
+        open.length ? h('span', { class: 'rf-note', text: `${open.length} check${open.length === 1 ? '' : 's'} to pass first` }) : null,
+        open.length ? door('Ask Chat what is missing', () => ({ text: DOORS.missing })) : null));
   }
   function panel(f) {
     const body = s.tab === 'need' ? needTab(f) : TAB_LEVELS[s.tab] ? levelsTab(f, TAB_LEVELS[s.tab]) : s.tab === 'plan' ? planTab(f) : s.tab === 'traces' ? tracesTab(f) : documentsTab(f);
     return h('aside', { class: 'rf-panel', 'aria-label': `Feature ${f.n}` },
       h('div', { class: 'rf-panel-head' },
         h('h2', {}, h('span', { class: 'rf-panel-meta', text: `#${f.n} · ${stageOf(f.stage).label}${f.devOwner ? ` · ${f.devOwner}` : ''}` }), f.title),
+        door('Ask Chat', () => ({})),
         h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Close', onclick: () => route?.('') })),
       f.reopened ? h('p', { class: 'rf-reopened', text: `Reopened${f.reopened.who ? ` by ${f.reopened.who}` : ''} from ${stageOf(f.reopened.from).label}: ${f.reopened.why}` }) : null,
       h('div', { class: 'rf-tabs', role: 'tablist' }, TABS.map(([key, label]) => h('button', { type: 'button', role: 'tab', 'aria-selected': s.tab === key ? 'true' : 'false', text: label, onclick: () => { s.tab = key; s.row = null; paint(); } }))),
@@ -359,7 +402,7 @@ export function mountRefineryView(deps = {}) {
     const head = h('div', { class: 'rf-head' },
       h('p', { class: 'rf-intro', text: INTRO }),
       h('div', { class: 'rf-mode', role: 'group', 'aria-label': 'Mode' }, ['po', 'dev'].map((m) => h('button', { type: 'button', 'aria-pressed': s.mode === m ? 'true' : 'false', text: MODE_LABELS[m], onclick: () => setMode(m) }))),
-      h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Reset sample', onclick: () => { route?.(''); void write('POST', '/api/refinery/reset', {}, () => { drafts = {}; storeDrafts(); }); } }),
+      h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Reset sample', onclick: () => { route?.(''); void write('POST', '/api/refinery/reset', {}, () => { drafts = {}; bases = {}; storeDrafts(); }); } }),
       h('button', { type: 'button', class: 'btn btn-sm btn-primary', text: 'New need', disabled: s.mode !== 'po', title: s.mode !== 'po' ? `Needs are added in ${MODE_LABELS[other(s.mode)]} mode` : null,
         onclick: () => { s.creating = true; route?.(''); paint(); } }));
     if (s.error || !s.features) {
@@ -379,6 +422,8 @@ export function mountRefineryView(deps = {}) {
       await load();
       if (s.shown && s.open !== null && s.features && !current()) route?.('');   // a number that is no feature
     },
+    /** What the page tells Chat about itself (app.js getPageContext): ids only, never what is typed. */
+    context() { return { rfFeature: s.open || null, rfTab: s.open ? s.tab : null, rfRow: s.open ? s.row : null, rfMode: s.mode }; },
     leave() { s.shown = false; },
     /** Another tab (or this one) wrote to the board. */
     async changed() { if (s.shown) await load(); },

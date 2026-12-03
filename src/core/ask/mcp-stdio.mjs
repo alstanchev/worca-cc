@@ -42,6 +42,7 @@ import { defaultActionsDeps } from './actions-deps.mjs';
 import { defaultMcpServerDeps } from './mcp-deps.mjs';
 import { defaultProxyDeps } from './proxy-deps.mjs';
 import { defaultSecurityDeps } from './security-deps.mjs';
+import { defaultRefineryDeps } from './refinery-deps.mjs';
 import { defaultTabDeps } from './tab-deps.mjs';
 import { defaultWebDeps } from './web-deps.mjs';
 import { defaultFileDeps } from './file-deps.mjs';
@@ -67,6 +68,9 @@ export function parseArgv(argv) {
   return out;
 }
 
+/** Every bundle's `toolFamilies` in one list: spreading the bundles alone would keep only the last one's. */
+export const mergeToolFamilies = (...bundles) => bundles.flatMap((b) => b.toolFamilies || []);
+
 /**
  * The worca tools of one chat, wired to their real deps. Used by this process (the classic
  * mode, where the MCP child reads worca's database itself) and, in relay mode, by the worca
@@ -74,6 +78,8 @@ export function parseArgv(argv) {
  * cannot read that database (agent-pool.mjs, credential broker).
  */
 export function createAskToolServer({ threadId, reader = null, signal, write, log, env = process.env, extraDeps = {} }) {
+  const security = defaultSecurityDeps({ env });
+  const refinery = defaultRefineryDeps({ env });
   return createRpcServer({
     tools: createAskTools({
       // git missing (P0): the git-only tools are neither listed nor callable. The classic child reads the WORCA_GIT the
@@ -105,7 +111,9 @@ export function createAskToolServer({ threadId, reader = null, signal, write, lo
       ...defaultProxyDeps({ env }),
       // Security setups and sandboxes (docs/chat.md "Security and sandboxes"): the posture, the execution environments, a
       // project's sandbox environment, get_run's sandbox state, and the environment cards (security-tools.mjs).
-      ...defaultSecurityDeps({ env }),
+      ...security,
+      // The Refinery tools (docs/refinery.md "With Chat"): none while the refinery flag is off.
+      ...refinery,
       // Branch reads + fetch-only (#527): list_branches, list_projects.sync, get_run.baseMoved.
       ...defaultBranchDeps(),
       // Web access: present only when this turn's env carries WORCA_ASK_WEB (web-deps.mjs) — the
@@ -126,6 +134,8 @@ export function createAskToolServer({ threadId, reader = null, signal, write, lo
       ...defaultChatActionDeps(),
       // Shaper: propose_changes / route_message — only with the gate and a thread (shape-tool-deps.mjs); relay overrides it.
       ...defaultShapeToolDeps({ threadId }),
+      // The tool families of the bundles above.
+      toolFamilies: mergeToolFamilies(security, refinery),
       // Readers only the host process can supply (relay mode: ui/server.mjs passes
       // readLiveDiff, which needs the live runs). Absent in the classic child.
       ...extraDeps,

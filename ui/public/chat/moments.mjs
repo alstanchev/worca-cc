@@ -17,7 +17,7 @@ import { SCOPE_SWITCH_TYPE } from './scope-switch-card.mjs';
  *  run proposal. These ask for something or stand for work: one colours its turn's tick and adds the card's status line. */
 export const MOMENT_CARD_TYPES = new Set([PROGRESS_CARD_TYPE, QUESTION_TYPE, ...ASK_COMPOSER_CARD_TYPES, SCOPE_SWITCH_TYPE,
   'ship', 'pull-request', 'run-stop', 'changes', 'route', 'req-change', 'metrics', 'policy', 'proxy', 'away', 'schedule',
-  'model', 'web', 'clone', 'project', 'workspace', 'actions', 'mcp', 'workflow', 'script-approval', 'environment']);
+  'model', 'web', 'clone', 'project', 'workspace', 'actions', 'mcp', 'workflow', 'script-approval', 'environment', 'refinery-change']);
 /** And these never show on a moment: receipts and file lists only show what happened; commands are too many to say
  *  anything; a canvas edit is the Workflows chat's and a design card a design chat's, and neither chat has the track. */
 export const NOT_MOMENT_CARD_TYPES = new Set(['receipt', 'files', 'command', 'canvas-edit', 'design-round', 'design-questions',

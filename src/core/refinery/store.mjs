@@ -1,13 +1,14 @@
 // src/core/refinery/store.mjs — Refinery (proof of concept): features, their requirements and tasks in one JSON file,
 // <worca home>/refinery.json. A throwaway store: the real one is tables in the database. Every write re-reads the
-// file, so two tabs do not lose each other's edits; nothing here is safe against two server processes.
+// file (reading never writes: until the first write the sample board lives in memory only), so two tabs do not lose each other's edits; nothing here is safe against two server processes.
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { worcaHome } from '../projects.mjs';
 import { writeJsonAtomic } from '../json-atomic.mjs';
-import { GATES, LEVELS, SIZES, STATUSES, editableLevels, levelOf, reopenTarget, stageBefore, stageOf, tasksEditable } from '../../shared/refinery/model.mjs';
+import { GATES, LEVELS, MODE_LABELS, SIZES, STATUSES, editableLevels, levelOf, reopenTarget, stageBefore, stageOf, tasksEditable } from '../../shared/refinery/model.mjs';
 import { checkGate } from '../../shared/refinery/checks.mjs';
+import { splitStored, validateProposal } from '../../shared/refinery/proposal.mjs';
 import { seedFeatures } from './seed.mjs';
 
 export class RefineryError extends Error {
@@ -26,7 +27,6 @@ function read() {
   } catch { /* first use, or unreadable: start from the sample */ }
   const data = { version: 1, next: 0, features: seedFeatures() };
   data.next = Math.max(0, ...data.features.map((f) => f.n)) + 1;
-  writeJsonAtomic(file(), data);
   return data;
 }
 
@@ -259,5 +259,58 @@ export function reopen(n, { mode, who, why }) {
     f.stage = to;
     event(f, who, `Reopened from ${stageOf(from).label}: ${reason}`);
     return f;
+  });
+}
+
+/** The reasons a stored `before` no longer matches the card: somebody changed the row since the proposal was made. */
+function staleReasons(f, changes, befores) {
+  const out = [];
+  changes.forEach((c, i) => {
+    const before = befores[i];
+    if (!before) return;
+    const target = c.op === 'edit_need' ? f : (c.op === 'edit_task' ? f.tasks : f.requirements).find((x) => x.id === c.id);
+    if (!target) return;   // gone: the validation names it
+    if (Object.entries(before).some(([k, v]) => JSON.stringify(target[k] ?? (Array.isArray(v) ? [] : '')) !== JSON.stringify(v))) {
+      out.push(`${c.op === 'edit_need' ? 'The need' : c.id} changed since this was proposed.`);
+    }
+  });
+  return [...new Set(out)];
+}
+
+/**
+ * Apply a Chat proposal (the stored card's `feature`, `summary`, `changes` and `warnings`): all of it in one write, or nothing.
+ * It is validated again against the card as it is now. It never passes a gate, reopens or removes. Synchronous: there
+ * is no await between the check and the write.
+ * @param {number} n @param {object} stored @param {{who: string | ((mode: 'po'|'dev') => string)}} opts
+ * @returns {{feature: object, written: string[]}}
+ */
+export function applyProposal(n, stored, { who } = {}) {
+  const whoOf = typeof who === 'function' ? who : (mode) => who || MODE_LABELS[mode];
+  return mutate((data) => {
+    const f = find(data, n);
+    const { raw, befores } = splitStored(stored);
+    const result = validateProposal(f, { ...raw, feature: f.n }, { who: whoOf });
+    const reasons = [...staleReasons(f, raw.changes, befores), ...result.errors];
+    // The person pressed Apply on a preview: its stated consequences (a new version, what becomes suspect) must still hold.
+    if (!reasons.length && JSON.stringify(result.warnings) !== JSON.stringify(stored?.warnings || [])) {
+      reasons.push('What applying this would change is different now. Ask Chat to propose it again.');
+    }
+    if (reasons.length) {
+      const err = new RefineryError(reasons.join(' '), 409);
+      err.reasons = reasons;
+      throw err;
+    }
+    const versioned = new Set(f.requirements.filter((r) => r.status !== 'draft').map((r) => r.id));
+    const { requirements, tasks, seq, stage, title, need } = result.next;
+    Object.assign(f, { requirements, tasks, seq, stage, title, need });
+    const written = result.changes.map((c) => {
+      const by = whoOf(c.mode);
+      if (c.op === 'edit_need') { event(f, by, 'Need changed (proposed in Chat)'); return 'need'; }
+      let what = c.op.startsWith('add_') ? 'added' : 'changed';
+      if (c.op === 'edit_requirement' && versioned.delete(c.id)) what = `changed: version ${f.requirements.find((r) => r.id === c.id).version}`;
+      event(f, by, `${c.id} ${what} (proposed in Chat)`);
+      return c.id;
+    });
+    return { feature: f, written };
   });
 }

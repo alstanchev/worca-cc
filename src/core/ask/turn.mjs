@@ -49,6 +49,9 @@ import { scrub } from './mcp-proposal.mjs';
 import { actionsProposalInput } from './actions-proposal.mjs';
 import { validateProxyChange, validateProxyFlagOn } from './proxy-deps.mjs';
 import { validateEnvProposal } from './env-proposal.mjs';
+import { flagEnabled } from '../flags.mjs';
+import { listFeatures } from '../refinery/store.mjs';
+import { previewProposal, validateProposal as validateRefinery } from '../../shared/refinery/proposal.mjs';
 import { scriptApprovalCard } from './script-approval.mjs';
 import { defaultScriptDeps } from './script-deps.mjs';
 import { claimFileForAgent } from '../agent-user.mjs';
@@ -79,6 +82,14 @@ import { budgetStatus, recordAskCostDelta } from '../cost-budget.mjs';
 import { generateSuggestion, suggestionModel, claimSuggestion, releaseSuggestion, cancelSuggestion, SUGGESTION_TIMEOUT_MS } from './suggest.mjs';
 import { setPendingCardComments } from '../diff-comments.mjs';
 import { recordClaudeLimit } from '../usage-limits.mjs';
+
+/** The parent's check of a Refinery proposal: the flag, then the card as it is now. */
+async function defaultValidateRefinery(input) {
+  if (!flagEnabled('refinery')) return { ok: false, errors: ['Refinery is off.'] };
+  const feature = listFeatures().find((f) => f.n === input.feature) || null;
+  const r = validateRefinery(feature, input);
+  return r.ok ? { ok: true, card: previewProposal(feature, r) } : { ok: false, errors: r.errors };
+}
 
 export function createAskTurn(opts) { return new AskTurn(opts); }
 
@@ -153,6 +164,7 @@ class AskTurn extends EventEmitter {
     memoryProject = null,
     timeZone = null,
     reader = null,
+    refineryCard = null,
     web = null,
     mcp = null,
     engine = 'claude', images = [], mcpCodexNote = false,
@@ -198,6 +210,8 @@ class AskTurn extends EventEmitter {
       : null;
     // A shared sign-in's name (identity.mjs): the MCP child's per-person reads (notifications).
     this.reader = typeof reader === 'string' && reader ? reader : null;
+    // The card open on the Refinery page: the Refinery tools' default `feature` (the tool process and the parent).
+    this.refineryCard = Number.isSafeInteger(refineryCard) && refineryCard > 0 ? refineryCard : null;
     // askWebAccess() for this turn (docs/guardrails.md "Web access"): the MCP child's web tools + the sub-agent note.
     this.web = web && web.enabled === true ? web : null;
     // Agent mode (#574): this chat's switch (the server already folded in whether commands exist here at all).
@@ -271,6 +285,8 @@ class AskTurn extends EventEmitter {
       // The environment cards (env-proposal.mjs): (toolName, input) → {ok, card} | {ok:false, errors}.
       validateEnvProposal: deps.validateEnvProposal ?? validateEnvProposal,
       validateProxyFlagOn: deps.validateProxyFlagOn ?? validateProxyFlagOn,
+      // The Refinery card (proposal.mjs): input → {ok, card} | {ok:false, errors}, against the board as it is now.
+      validateRefineryProposal: deps.validateRefineryProposal ?? defaultValidateRefinery,
       validatePolicyChange: deps.validatePolicyChange ?? validatePolicyChange,
       validateScheduleChange: deps.validateScheduleChange ?? validateScheduleChange,
       validateModelChange: deps.validateModelChange ?? validateModelChange,
@@ -966,6 +982,28 @@ class AskTurn extends EventEmitter {
   }
 
   /**
+   * propose_refinery_changes RESULT: the child's {ok:true} is only a hint. The parent validates the same INPUT (the
+   * open card filling an omitted `feature`) against the board as it is now and mints the card. A refused call already
+   * reached the model as the tool's error: no card, no notice.
+   */
+  async _onRefineryProposal(name, input, text, isError) {
+    if (isError) return;
+    let out = null;
+    try { out = JSON.parse(text); } catch { out = null; }
+    if (!out || out.ok !== true) return;
+    const d = this.deps;
+    const raw = input && typeof input === 'object' ? input : {};
+    try {
+      const r = await d.validateRefineryProposal({ ...raw, feature: raw.feature ?? this.refineryCard });
+      if (r && r.ok) this.reducer.addBlock({ kind: 'card', id: d.newAskId('card'), state: 'proposed', card: r.card });
+      else this.reducer.addBlock({ kind: 'notice', text: `Refinery proposal not shown: ${((r && r.errors) || ['invalid proposal']).join('; ')}` });
+    } catch (err) {
+      this.reducer.addBlock({ kind: 'notice', text: `Refinery proposal not shown: ${err?.message || err}` });
+    }
+    this._persistBlocks();
+  }
+
+  /**
    * propose_environment_spec_change / propose_environment_build / propose_project_change kind "sandbox" RESULT: the
    * child's {ok:true} is only a hint. The parent replays the chat-scope gate (a project outside it is refused; no
    * projectKey takes the pinned project), re-validates the same INPUT against the project as it is now, and mints the
@@ -1158,6 +1196,7 @@ class AskTurn extends EventEmitter {
       onProxyProposal: ({ input, text, isError }) => this._onProxyProposal('propose_network_proxy_change', input, text, isError),
       onProxyFlagProposal: ({ input, text, isError }) => this._onProxyProposal('propose_corporate_proxy_on', input, text, isError),
       onEnvProposal: ({ name, input, text, isError }) => this._onEnvProposal(name, input, text, isError),
+      onRefineryProposal: ({ name, input, text, isError }) => this._onRefineryProposal(name, input, text, isError),
       onWebProposal: ({ input, text, isError }) => this._onWebProposal(input, text, isError),
       onScriptApproval: ({ name, input }) => this._onScriptApproval(name, input),
       onScopeSwitch: this.surfaceLocked ? null : ({ input, text, isError }) => this._onScopeSwitch(input, text, isError),
@@ -1576,7 +1615,7 @@ class AskTurn extends EventEmitter {
       // A Codex turn's set skills (#635): this message's mount folder only, read through read_file for this turn only.
       const skillRoot = this.lockedDown && this.skills && this.skillMount ? this._skillBase : null;
       const designRoots = this.lockedDown ? this.designRoots : null;
-      this.relay = d.agentRelay ? d.agentRelay({ threadId: this.threadId, reader: this.reader || null, web: this.web, ...(this.lockedDown ? { model: this.model } : {}), ...(skillRoot ? { skillRoot } : {}), ...(designRoots ? { designRoots } : {}) }) : null;
+      this.relay = d.agentRelay ? d.agentRelay({ threadId: this.threadId, reader: this.reader || null, web: this.web, ...(this.refineryCard ? { refineryCard: this.refineryCard } : {}), ...(this.lockedDown ? { model: this.model } : {}), ...(skillRoot ? { skillRoot } : {}), ...(designRoots ? { designRoots } : {}) }) : null;
       // Agent mode never rides the relay: relay mode is agent isolation, where the terminal refuses agent callers.
       this.commands = !this.relay && this.agentMode && d.commandBridge ? d.commandBridge({ threadId: this.threadId }) : null;
       this.proxyBridge = !this.relay && d.proxyBridge ? d.proxyBridge({ threadId: this.threadId }) : null;
@@ -1589,7 +1628,7 @@ class AskTurn extends EventEmitter {
       await d.fs.writeFile(
         mcpConfigPath,
         // MCP registry §9.2: the copies ride after `worca` — refs only (`${MCPSECRET_…}`); the values go in spawnEnv.
-        JSON.stringify(d.buildMcpConfig({ homeBase, threadId: this.threadId, serverPath: d.serverPath, git: d.gitAvailable(), ...(claudeAuth ? { claudeAuth } : {}), ...(this.reader ? { reader: this.reader } : {}), ...(this.relay ? { relay: this.relay } : {}), ...(this.web ? { web: this.web } : {}), ...(this.mcp ? { extraServers: this.mcp.servers } : {}), ...(this.commands ? { commands: this.commands } : {}), ...(this.proxyBridge ? { proxy: this.proxyBridge } : {}), ...(this.tabsBridge ? { tabs: this.tabsBridge } : {}), ...(this.lockedDown ? { engine: this.engine, model: this.model } : {}), ...(skillRoot ? { skillRoot } : {}), ...(designRoots ? { designRoots } : {}) }), null, 2),
+        JSON.stringify(d.buildMcpConfig({ homeBase, threadId: this.threadId, serverPath: d.serverPath, git: d.gitAvailable(), ...(claudeAuth ? { claudeAuth } : {}), ...(this.reader ? { reader: this.reader } : {}), ...(this.refineryCard ? { refineryCard: this.refineryCard } : {}), ...(this.relay ? { relay: this.relay } : {}), ...(this.web ? { web: this.web } : {}), ...(this.mcp ? { extraServers: this.mcp.servers } : {}), ...(this.commands ? { commands: this.commands } : {}), ...(this.proxyBridge ? { proxy: this.proxyBridge } : {}), ...(this.tabsBridge ? { tabs: this.tabsBridge } : {}), ...(this.lockedDown ? { engine: this.engine, model: this.model } : {}), ...(skillRoot ? { skillRoot } : {}), ...(designRoots ? { designRoots } : {}) }), null, 2),
         // Never a key value (webKeyVar: the key rides the process env). A relayed turn runs as
         // the person's agent user (agent-pool.mjs), which reads this file through its group. It
         // carries this turn's relay token: with a pool the file goes to that user's own group (worca

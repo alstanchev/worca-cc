@@ -22,6 +22,8 @@ import { projectEventPrompt, projectNoticeText } from '../../../src/core/ask/pro
 import { checkQuestionAnswer, questionEventPrompt, questionNoticeText } from '../../../src/core/ask/question-card.mjs';
 import { applyProxyChange } from '../../../src/core/ask/proxy-deps.mjs';
 import { applyEnvironmentChange } from '../../../src/core/ask/env-proposal.mjs';
+import { RefineryError, applyProposal } from '../../../src/core/refinery/store.mjs';
+import { MODE_LABELS } from '../../../src/shared/refinery/model.mjs';
 import { startEnvironmentBuild, publicBuildJob } from '../../../src/core/exec-env/build.mjs';
 import { mockEnabled } from '../../../src/core/claude-runner.mjs';
 import { chatScopeOf, scopeEventPrompt, scopeNoticeText } from '../../../src/core/ask/scope.mjs';
@@ -823,6 +825,40 @@ async function askCardHandler(req, res) {
       if (block.state === 'applied') emitChanged('settings-changed');
       const turn = await startMetricsEventTurn(id, block);
       return res.json({ block, turn });
+    }
+    if (found.block.card && found.block.card.type === 'refinery-change') {
+      // Refinery card (docs/refinery.md "With Chat"): proposed → applied | dismissed. Apply is a person's press: the
+      // whole proposal is validated against the board as it is now and written at once, or refused with the reasons (the
+      // card stays proposed). Neither verb starts a chat turn.
+      if (body.state !== 'applied' && body.state !== 'dismissed') return badRequest(res, 'state must be "applied" or "dismissed"');
+      if (found.block.state !== 'proposed') return res.status(409).json({ error: `card is ${found.block.state}` });
+      if (askCardBusy.has(cardId)) return res.status(409).json({ error: 'card is being applied' });
+      if (body.state === 'dismissed') {
+        const block = flipCard(id, cardId, { state: 'dismissed' });
+        if (!block) return res.status(409).json({ error: 'card vanished' });
+        return res.json({ block, turn: null });
+      }
+      if (!flagEnabled('refinery')) return res.status(404).json({ error: 'Refinery is off.', code: 'REFINERY_OFF' });
+      if (agentMayBeCaller(req)) return res.status(403).json({ error: 'Refinery proposals cannot be applied from inside the container while agent isolation is on. Open Worca through its published address.', code: 'REFINERY_AGENT_BLOCKED' });
+      askCardBusy.add(cardId);
+      try {
+        const { feature, summary, changes, warnings } = found.block.card;
+        let applied;
+        try {
+          applied = applyProposal(feature, { feature, summary, changes, warnings }, { who: (mode) => askViewer(req) || MODE_LABELS[mode] });
+        } catch (err) {
+          if (!(err instanceof RefineryError)) throw err;
+          const gone = err.status === 404;
+          const reasons = gone ? [`No such Refinery card: #${feature}.`] : err.reasons || [err.message];
+          const error = reasons.join(' ');
+          const block = flipCard(id, cardId, { error, card: { result: { ok: false, reasons } } });
+          return res.status(gone ? 404 : 409).json({ error, code: gone ? 'REFINERY_GONE' : 'REFINERY_STALE', reasons, block });
+        }
+        emitChanged('refinery-changed');
+        const block = flipCard(id, cardId, { state: 'applied', error: null, card: { result: { ok: true, written: applied.written } } });
+        if (!block) return res.status(409).json({ error: 'card vanished' });
+        return res.json({ block, turn: null });
+      } finally { askCardBusy.delete(cardId); }
     }
     if (found.block.card && found.block.card.type === 'environment') {
       // Environment card (docs/environment-spec.md "From Chat"): proposed → applied | failed | declined. Apply goes

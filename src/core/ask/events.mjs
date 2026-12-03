@@ -51,6 +51,8 @@ const COMMENT_WRITE_TOOLS = new Set([
 const WORKTREE_TOOLS = new Set(['mcp__worca__open_worktree', 'mcp__worca__remove_worktree', 'mcp__worca__git']);
 // The environment cards' tools (env-proposal.mjs ENV_PROPOSAL_TOOLS; events.mjs imports no proposal module).
 const ENV_PROPOSAL_NAMES = new Set(['mcp__worca__propose_environment_spec_change', 'mcp__worca__propose_environment_build']);
+// The Refinery card's tool (refinery-tools.mjs).
+const REFINERY_PROPOSAL_NAMES = new Set(['mcp__worca__propose_refinery_changes']);
 const GIT_NAV_SUBCOMMANDS = new Set(['checkout', 'switch', 'fetch']);
 // The memory writers (agent-memory-design.md §9.1): a successful remember/forget in the CHILD
 // becomes the same `memory-changed` broadcast the REST routes emit (ui/server.mjs emitMemoryChanged).
@@ -274,6 +276,10 @@ export function labelForTool(name, input = {}, attachmentNames = {}) {
     case 'get_project_environment': return "Reading the project's sandbox environment";
     case 'propose_environment_spec_change': return 'Proposing an environment spec change';
     case 'propose_environment_build': return 'Proposing an environment build';
+    case 'list_refinery_features': return 'Reading the Refinery board';
+    case 'get_refinery_feature': return 'Reading a Refinery card';
+    case 'check_refinery_requirement': return 'Checking a requirement';
+    case 'propose_refinery_changes': return 'Proposing Refinery changes';
     case 'list_settings': return 'Reading settings';
     case 'change_setting': return input?.id ? `Changing ${String(input.id).slice(0, 40)}` : 'Changing a setting';
     case 'pause_run': return 'Pausing a run';
@@ -385,6 +391,7 @@ export function createTurnReducer({
   onProxyProposal = null,        // propose_network_proxy_change RESULT (proxy card; the parent re-validates the input)
   onProxyFlagProposal = null,    // propose_corporate_proxy_on RESULT (proxy flag card; same split)
   onEnvProposal = null,          // propose_environment_spec_change / propose_environment_build RESULT (environment card; same split)
+  onRefineryProposal = null,     // propose_refinery_changes RESULT (Refinery card; same split)
   onCommentMutation = null,
   onWorktreeMutation = null,
   onMemoryMutation = null,
@@ -980,6 +987,13 @@ export function createTurnReducer({
         // The parent re-validates the INPUT against the project as it is now (env-proposal.mjs).
         try {
           const ret = onEnvProposal({ toolUseId: b.id, name: b.name.slice('mcp__worca__'.length), input: fullInputs.get(b.id) ?? {}, text, isError: !!c.is_error });
+          if (ret && typeof ret.then === 'function') pendingHooks.push(ret.then(() => {}, () => { reducerErrors += 1; }));
+        } catch { reducerErrors += 1; }
+      }
+      if (REFINERY_PROPOSAL_NAMES.has(b.name) && typeof onRefineryProposal === 'function') {
+        // The parent re-validates the INPUT against the Refinery card as it is now (proposal.mjs).
+        try {
+          const ret = onRefineryProposal({ toolUseId: b.id, name: b.name.slice('mcp__worca__'.length), input: fullInputs.get(b.id) ?? {}, text, isError: !!c.is_error });
           if (ret && typeof ret.then === 'function') pendingHooks.push(ret.then(() => {}, () => { reducerErrors += 1; }));
         } catch { reducerErrors += 1; }
       }
