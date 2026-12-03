@@ -273,7 +273,7 @@ import { checkRunBase, settleResolutions, updateRunBranch, pickBaseMember, baseM
 import { createAskToolServer } from '../src/core/ask/mcp-stdio.mjs';
 import { webMcpEnv as askWebMcpEnv } from '../src/core/ask/spawn.mjs';
 import { sealBrokerSecret, brokerEnabled, brokerEngineRefusal, brokerInfo, personSlots, brokerUsageSummary, foldUsageByPerson } from '../src/core/broker-client.mjs';
-import { asPersonMode } from '../src/core/github-credentials.mjs';
+import { asPersonMode, readGithubCredentials } from '../src/core/github-credentials.mjs';
 import {
   startPlatformHeartbeat, buildHeartbeatBody, dbPipelineCounts, todayCounts, nextScheduledAt, dbWritable, diskNearlyFull,
   HEARTBEAT_INTERVAL_MS,
@@ -281,7 +281,8 @@ import {
 import { freeDailyStatus } from '../src/core/openrouter-free.mjs';
 import { checkBrokerAtBoot } from '../src/core/broker-boot.mjs';
 import { secretFileRefusals } from '../src/core/secret-files.mjs';
-import { sealGithubAppKey } from '../src/core/github-app.mjs';
+import { sealGithubAppKey, loadAppConfig, appBotLogin } from '../src/core/github-app.mjs';
+import { createOwnIdentityResolver } from '../src/core/automation-identity.mjs';
 import { modelSlot, missingCredentials, describeMissing, workflowNeedsModel } from '../src/core/broker-routing.mjs';
 import { syncPluginSlots } from '../src/core/plugin-broker-slots.mjs';
 import { planClone, cloneProject, CloneError } from '../src/core/clone-project.mjs';
@@ -6416,14 +6417,13 @@ const kickPrWatch = () => { void prWatcher.runner.kick(); };
 const automationsOn = () => flagEnabled('gitAutomations');
 const webhookSecret = () => String(process.env.WORCA_GH_WEBHOOK_SECRET || '').trim();
 const adoWebhookSecret = () => String(process.env.WORCA_ADO_WEBHOOK_SECRET || '').trim();
-let ownLoginsCache = { at: 0, logins: [] };
-/** The account behind worca's GitHub credential, cached for an hour (an App token has no /user: none). */
-async function automationOwnLogins() {
-  if (Date.now() - ownLoginsCache.at < 3_600_000) return ownLoginsCache.logins;
-  const r = await ghApi({ path: 'user' });
-  ownLoginsCache = { at: Date.now(), logins: r.ok && r.json?.login ? [r.json.login] : [] };
-  return ownLoginsCache.logins;
-}
+// Worca's own identities on a GitHub repository (src/core/automation-identity.mjs): each role's token login, or the App's
+// `<slug>[bot]`; cached per repository, an hour when complete, five minutes when a lookup failed.
+const automationOwnIdentity = createOwnIdentityResolver({
+  mode: () => readGithubCredentials(process.env).mode,
+  userLogin: async (role, repo) => { const r = await ghApi({ role, repo, path: 'user' }); return r.ok ? r.json?.login || null : null; },
+  appLogin: async () => { const cfg = loadAppConfig(process.env); return cfg ? appBotLogin(cfg) : null; },
+});
 /** The project's remote whose repository is `repo` (the remote a PR head is fetched from), else origin. */
 async function automationRemote(projectDir, repo) {
   const rl = await listRemotes(projectDir);
@@ -6536,7 +6536,7 @@ const automationHost = {
     if (headSha && r.sha && r.sha !== headSha) return { ok: false, error: 'the pull request moved while Worca fetched it' };
     return { ok: true, ref: r.ref, remote };
   },
-  ownLogins: () => automationOwnLogins(),
+  ownLogins: (repo) => automationOwnIdentity(repo),
   addLabels: ({ repo, number, labels }) => ghApi({ role: 'write', repo, method: 'POST', path: `repos/${repo}/issues/${Number(number)}/labels`, body: { labels } }),
   // When `label` was last added: the issue's label events, oldest first, so the newest are on the last page.
   labeledAt: async ({ repo, number, label }) => {

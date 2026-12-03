@@ -684,19 +684,26 @@ export function isTrustedCommenter(comment, filter = {}) {
   return !!login && (filter.allowLogins || []).some((l) => l.toLowerCase() === login);
 }
 
+/** Was the comment written by a bot or through a GitHub App (Worca's App among them)? */
+export const isBotComment = (comment) => String(comment?.user?.type || '').toLowerCase() === 'bot' || !!comment?.performed_via_github_app
+  || /\[bot\]$/i.test(String(comment?.user?.login || ''));
+
 /**
- * Does this issue comment start a round of a rule with comment rounds on? A trusted author's new comment (OWNER, MEMBER
- * or COLLABORATOR, or a login on the rule's allowlist) that is not Worca's own and not a `/worca approve` (the approval
- * path reads those). Own is decided by the author (isOwnComment), so a trusted person's comment that quotes the marker
- * still counts. Only when Worca's own logins are unknown (an App credential, a failed lookup) does a comment carrying
- * the marker count as possibly Worca's and start nothing: a reply of Worca's must never start the next round. The
- * trigger label does not make a commenter trusted: it vouches for the issue, not for whoever writes on it.
+ * Does this issue comment start a round of a rule with comment rounds on? Fails CLOSED, so a reply of Worca's can never
+ * start the next round (a loop):
+ *   - never `/worca approve` (the approval path reads those), an empty comment, a bot's or a GitHub App's comment, or
+ *     one written by any of Worca's own logins;
+ *   - a comment carrying Worca's marker counts only when Worca's own identities are fully known (`ownComplete`: every
+ *     credential it writes with resolved), so its author is clearly a person and not a Worca credential the list missed;
+ *   - then only a trusted author: OWNER, MEMBER or COLLABORATOR, or a login on the rule's allowlist.
+ * The marker alone never makes a comment Worca's (isOwnComment decides by author), and the trigger label does not make
+ * a commenter trusted: it vouches for the issue, not for whoever writes on it.
  */
-export function isTriggerComment(comment, filter = {}, { ownLogins = [] } = {}) {
+export function isTriggerComment(comment, filter = {}, { ownLogins = [], ownComplete = ownLogins.some(Boolean) } = {}) {
   const body = String(comment?.body || '');
   if (!body.trim() || APPROVE_RE.test(body)) return false;
-  if (isOwnComment(comment, { ownLogins })) return false;
-  if (!ownLogins.some(Boolean) && (body.includes(AUTOMATION_MARKER) || body.includes(WATCH_MARKER))) return false;
+  if (isBotComment(comment) || isOwnComment(comment, { ownLogins })) return false;
+  if (!ownComplete && (body.includes(AUTOMATION_MARKER) || body.includes(WATCH_MARKER))) return false;
   return isTrustedCommenter(comment, filter);
 }
 
@@ -777,8 +784,9 @@ export function conversationText(comments = [], { ownLogins = [], filter = {} } 
     const text = (worca ? body.replaceAll(AUTOMATION_MARKER, '').replaceAll(WATCH_MARKER, '')
       : body.replaceAll(AUTOMATION_MARKER, '[marker removed]').replaceAll(WATCH_MARKER, '[marker removed]')).trim().slice(0, CONVERSATION_LIMITS.perComment);
     const assoc = String(c.author_association || 'none').toLowerCase();
+    const marked = !worca && (body.includes(AUTOMATION_MARKER) || body.includes(WATCH_MARKER));
     const who = worca ? 'Worca (an earlier round)'
-      : `@${login} (${assoc}${isTrustedCommenter(c, filter) ? '' : ', untrusted commenter'})`;
+      : `@${login} (${assoc}${isTrustedCommenter(c, filter) ? '' : ', untrusted commenter'}${marked ? ', carries Worca\'s marker but is not written by Worca' : ''})`;
     const part = `${who}, ${c.created_at || 'unknown time'}:\n${quote(text)}`;
     if (total + part.length > CONVERSATION_LIMITS.total) break;
     total += part.length; parts.push(part);
@@ -941,7 +949,8 @@ export function createAutomationRunner({ tick, intervalMs = 60_000, env = proces
  *   host.review({ projectDir, repo, number, commitId, review }) → { ok, status? }
  *   host.prFiles({ projectDir, repo, number })           → { ok, files: [path] }
  *   host.fetchPrHead({ projectDir, repo, number, headSha }) → { ok, ref, remote }  (a remote-tracking ref the run starts from)
- *   ownLogins(repo)        → logins that are Worca itself on that host (best effort)
+ *   ownLogins(repo)        → Worca's own identities on that host: { logins, complete } (complete: every credential it
+ *                          writes with was resolved) or a list of logins (best effort; a failure counts as unknown)
  *   isOwnPr(url)           → true for a PR a Worca run opened
  *   startRun(body, { startedBy, event, rule }) → { status, body }   (POST /api/run's handler)
  *   ensureTemplate(action, { triage, approved }) → the workflow id an action runs (a propose run: by its triage; a fix
@@ -973,7 +982,17 @@ export function createAutomationEngine(deps = {}) {
   const notify = (kind, event, rule, message) => {
     try { deps.notify?.({ kind, event, rule, message }); } catch { /* notifications are best effort */ }
   };
-  const ownLogins = async (repo) => { try { return (await deps.ownLogins?.(repo)) || []; } catch { return []; } };
+  /** Worca's own identities on a repository's host: { logins, complete }. deps.ownLogins answers either that object or
+   *  a list (a non-empty list counts as complete); a failure is { logins: [], complete: false }. */
+  const ownOf = async (repo) => {
+    try {
+      const r = await deps.ownLogins?.(repo);
+      if (Array.isArray(r)) return { logins: r.filter(Boolean), complete: r.some(Boolean) };
+      if (r && typeof r === 'object') return { logins: (r.logins || []).filter(Boolean), complete: r.complete === true };
+    } catch { /* unknown: fail closed below */ }
+    return { logins: [], complete: false };
+  };
+  const ownLogins = async (repo) => (await ownOf(repo)).logins;
   /** The code host adapter of a repository (hostFor), or the one host the deps name. */
   const H = (repo) => (deps.hostFor ? deps.hostFor(repo) : deps.host) || {};
   const byOf = (forgeRepo, login) => `${forgeOfRepo(forgeRepo) === 'azure' ? 'azure' : 'github'}:${login || 'unknown'}`;
@@ -1248,11 +1267,11 @@ export function createAutomationEngine(deps = {}) {
     const ev0 = { kind: 'issue', event: 'issue.opened', repo, number: Number(number), subject: `issue:${repo}#${Number(number)}` };
     const rules = (await rulesFor(ev0)).filter((x) => x.rule.options?.comments);
     if (!rules.length) return 0;
-    const own = await ownLogins(repo);
+    const own = await ownOf(repo);
     const at = Date.parse(comment.created_at || '');
     let n = 0;
     for (const { rule, repo: r } of rules) {
-      if (!isTriggerComment(comment, rule.filter, { ownLogins: own })) continue;
+      if (!isTriggerComment(comment, rule.filter, { ownLogins: own.logins, ownComplete: own.complete })) continue;
       const res = commentActivity(rule, subjectFor(rule, { ...ev0, repo: r }), Number.isFinite(at) ? at : now(),
         { via, author: comment.user?.login || null, now: now() });
       if (!res) continue;

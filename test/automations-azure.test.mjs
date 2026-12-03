@@ -110,7 +110,7 @@ test('adapter: comments in markdown, approvals read from the waiting work items,
   assert.deepEqual(threads[1].body.threadContext, { filePath: '/src/a.js', rightFileStart: { line: 3, offset: 1 }, rightFileEnd: { line: 3, offset: 1 } });
   assert.ok(threads.every((t) => !('vote' in t.body)));
   assert.deepEqual((await host.prFiles({ repo: REPO, number: 7 })).files, ['src/a.js']);
-  assert.deepEqual(await host.ownLogins(REPO), ['bot@acme.com', 'Worca Bot']);
+  assert.deepEqual(await host.ownLogins(REPO), { logins: ['bot@acme.com', 'Worca Bot'], complete: true });   // the Code and the Boards token's accounts
 });
 
 test('adapter: a PR head is fetched from its source branch; a fork\'s PR is refused', async () => {

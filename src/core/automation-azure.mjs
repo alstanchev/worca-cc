@@ -226,15 +226,25 @@ export function createAzureAutomationHost({ env = () => process.env, fetchHead }
         return r;
       } catch (e) { return failure(e); }
     },
-    /** The account behind the token, per organization (connectionData): Worca's own comments and PRs. */
+    /** The accounts behind every token Worca writes with, per organization (connectionData): the Code token's (PRs,
+     *  reviews) and the Boards token's (work item comments). → { logins, complete }: complete only when each was read,
+     *  so a comment carrying Worca's marker never starts a round while one of Worca's identities is unknown. */
     async ownLogins(repo) {
       const c = parseAzureRepo(repo);
-      if (!c) return [];
-      try {
-        const { json } = await code('read', `https://dev.azure.com/${enc(c.org)}/_apis/connectionData`, { version: '7.1-preview.1' });
+      if (!c) return { logins: [], complete: false };
+      const url = `https://dev.azure.com/${enc(c.org)}/_apis/connectionData`;
+      const who = async (get) => {
+        const { json } = await get(url);
         const u = json?.authenticatedUser;
-        return [u?.properties?.Account?.$value, u?.providerDisplayName].filter((x) => typeof x === 'string' && x);
-      } catch { return []; }
+        const names = [u?.properties?.Account?.$value, u?.providerDisplayName].filter((x) => typeof x === 'string' && x);
+        if (!names.length) throw new Error('no authenticated user');
+        return names;
+      };
+      const out = new Set(); let complete = true;
+      for (const get of [(u) => code('write', u, { version: '7.1-preview.1' }), (u) => wi('write', u, { version: '7.1-preview.1' })]) {
+        try { for (const n of await who(get)) out.add(n); } catch { complete = false; }
+      }
+      return { logins: [...out], complete };
     },
   };
 }
