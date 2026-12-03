@@ -1014,15 +1014,19 @@ export function createAutomationEngine(deps = {}) {
     return { logins: [], complete: false };
   };
   const ownLogins = async (repo) => (await ownOf(repo)).logins;
-  /** Post an issue comment and remember its id as Worca's own (see conversationText, isTriggerComment). */
-  async function postComment(rule, repo, number, body) {
-    const r = await H(repo).comment({ projectDir: rule.projectDir, repo, number, body });
-    const id = r?.json?.id ?? r?.id;
-    if (r?.ok && id != null) { try { recordPostedComment(repo, id, { now: now() }); } catch { /* best effort */ } }
-    return r;
-  }
   /** The code host adapter of a repository (hostFor), or the one host the deps name. */
-  const H = (repo) => (deps.hostFor ? deps.hostFor(repo) : deps.host) || {};
+  const rawHost = (repo) => (deps.hostFor ? deps.hostFor(repo) : deps.host) || {};
+  /** The host, with every comment Worca posts remembered by its id as Worca's own (see conversationText). */
+  const H = (repo) => {
+    const h = rawHost(repo);
+    if (!h.comment) return h;
+    return { ...h, comment: async (a) => {
+      const r = await h.comment(a);
+      const id = r?.json?.id ?? r?.id;
+      if (r?.ok && id != null) { try { recordPostedComment(a.repo, id, { now: now() }); } catch { /* best effort */ } }
+      return r;
+    } };
+  };
   const byOf = (forgeRepo, login) => `${forgeOfRepo(forgeRepo) === 'azure' ? 'azure' : 'github'}:${login || 'unknown'}`;
 
   const dayStart = () => { const d = new Date(now()); d.setUTCHours(0, 0, 0, 0); return d.getTime(); };
@@ -1150,8 +1154,8 @@ export function createAutomationEngine(deps = {}) {
   async function triageOnly(rule, event, ev, triage) {
     const reason = triage.kind === 'question' ? 'question' : 'needs-info';
     if (!event.posted || event.reason !== reason) {
-      const r = await postComment(rule, ev.repo, ev.number,
-        triageComment(triage.kind, { forge: forgeOfRepo(ev.repo) }));
+      const r = await H(ev.repo).comment({ projectDir: rule.projectDir, repo: ev.repo, number: ev.number,
+        body: triageComment(triage.kind, { forge: forgeOfRepo(ev.repo) }) });
       if (!r?.ok) log(`automations: triage comment on ${ev.url}: ${r?.error || 'failed'}`);
     }
     await labelAfterAi(rule, ev, triage);
@@ -1307,7 +1311,7 @@ export function createAutomationEngine(deps = {}) {
     const own = await ownOf(repo);
     // Azure DevOps keeps no certain trace of Worca's marker in a work item comment, and every commenter is a member: only
     // with Worca's identities fully known can a comment there be told from Worca's own reply.
-    if (forgeOfRepo(repo) === 'azure' && !own.complete) return 0;
+    if (/^dev\.azure\.com\//i.test(String(repo)) && !own.complete) return 0;
     const postedIds = postedCommentIds(repo, [comment.id]);
     const at = Date.parse(comment.created_at || '');
     let n = 0;
@@ -1460,8 +1464,8 @@ export function createAutomationEngine(deps = {}) {
   async function finishPropose(rule, event, pipelineId) {
     if (!event.posted) {
       const plan = await deps.planText?.(pipelineId);
-      const r = await postComment(rule, event.repo, event.number,
-        planComment({ plan, runUrl: deps.runUrl?.(pipelineId) || null, forge: forgeOfRepo(event.repo), triage: event.phase }));
+      const r = await H(event.repo).comment({ projectDir: rule.projectDir, repo: event.repo, number: event.number,
+        body: planComment({ plan, runUrl: deps.runUrl?.(pipelineId) || null, forge: forgeOfRepo(event.repo), triage: event.phase }) });
       if (!r?.ok) { log(`automations: plan comment on ${event.url}: ${r?.error || 'failed'}`); return event; }   // retried next tick
     }
     const next = upd(event.id, { status: 'awaiting-approval', posted: true });
@@ -1475,7 +1479,7 @@ export function createAutomationEngine(deps = {}) {
     if (!prUrl) {
       const pr = await deps.openDraftPr?.(pipelineId, { event, rule });
       if (!pr?.ok) {
-        await postComment(rule, event.repo, event.number, fixComment({ error: pr?.error, forge: forgeOfRepo(event.repo) }));
+        await H(event.repo).comment({ projectDir: rule.projectDir, repo: event.repo, number: event.number, body: fixComment({ error: pr?.error, forge: forgeOfRepo(event.repo) }) });
         return fail(event, rule, 'pr-failed', pr?.error);
       }
       prUrl = pr.url;
@@ -1483,8 +1487,8 @@ export function createAutomationEngine(deps = {}) {
       event = upd(event.id, { prUrl, ...(Array.isArray(pr.prs) && pr.prs.length ? { prs: pr.prs } : {}) });
     }
     if (!event.posted) {
-      const r = await postComment(rule, event.repo, event.number,
-        fixComment({ prUrl, prs: event.prs, forge: forgeOfRepo(event.repo) }));
+      const r = await H(event.repo).comment({ projectDir: rule.projectDir, repo: event.repo, number: event.number,
+        body: fixComment({ prUrl, prs: event.prs, forge: forgeOfRepo(event.repo) }) });
       if (!r?.ok) return event;
     }
     const next = upd(event.id, { status: 'done', posted: true });
