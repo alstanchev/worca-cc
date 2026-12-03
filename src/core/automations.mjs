@@ -434,9 +434,20 @@ export function commentActivity(rule, subject, atMs, { via = 'poll', author = nu
       return { kind: 'follow-up', event: getEvent(cur.id) };
     }
     if (!ROUND_DONE.has(cur.status)) return null;   // awaiting-approval: the plan waits for /worca approve, not a new round
+    // A new round only follows an item this rule has actually run: a comment never turns a skipped first look into a run.
+    if (!itemRanBefore(rule.id, cur.subject)) return null;
     const next = insertRound(rule, cur, { via, author, dueMs: atMs + debounce, activityMs: atMs, now });
     return next ? { kind: 'round', event: next } : null;
   });
+}
+
+/** Did this rule ever START a run for the item (any round)? Only such an item may get a comment round: an item skipped
+ *  before any run (an untrusted author, opened before the rule or while Worca was off, a skip label) needs the normal
+ *  first-look path (a maintainer's trigger label), never a comment. */
+export function itemRanBefore(ruleId, subject) {
+  const base = baseSubject(subject);
+  return !!getDb().prepare(`SELECT 1 FROM automation_events WHERE rule_id = ? AND (subject = ? OR subject LIKE ? ESCAPE '\\')
+      AND (started_at IS NOT NULL OR run_id IS NOT NULL) LIMIT 1`).get(ruleId, base, `${base.replace(/[\\%_]/g, (c) => `\\${c}`)}~r%`);
 }
 
 /** The next round row after `cur` (inside the caller's transaction): waiting for quiet until `dueMs`. INSERT OR IGNORE:
@@ -459,7 +470,7 @@ export function settleFollowUp(eventId, { now = Date.now() } = {}) {
     if (!cur || !cur.followUp || !ROUND_DONE.has(cur.status)) return null;
     getDb().prepare('UPDATE automation_events SET follow_up = 0, updated_at = ? WHERE id = ?').run(nowIso(now), cur.id);
     const rule = getRule(cur.ruleId);
-    if (!rule || !rule.enabled) return null;
+    if (!rule || !rule.enabled || !itemRanBefore(rule.id, cur.subject)) return null;
     const last = Date.parse(cur.activityAt || '') || now;
     return insertRound(rule, cur, { via: cur.via, dueMs: last + debounceMsOf(rule), activityMs: last, now });
   });
@@ -1142,6 +1153,8 @@ export function createAutomationEngine(deps = {}) {
           WHERE id = ? AND status = 'debouncing' AND due_at = ?`).run(status, reason, nowIso(now()), event.id, event.dueAt).changes === 1;
       if (!stored || !stored.enabled) { settle('skipped', 'rule-off'); changed(); continue; }
       const rule = await scoped(stored, event.repo);
+      // A comment's round never stands in for the first look's checks: only an item this rule has run gets one.
+      if (event.round > 0 && !itemRanBefore(rule.id, event.subject)) { settle('skipped', 'untrusted-author'); changed(); continue; }
       const ev = await readSubject(rule, event);
       if (!ev) continue;                                     // the host could not be read: the next tick tries again
       const d = decide(rule, ev, { now: now(), ownLogins: await ownLogins(event.repo), seen: true, round: true });

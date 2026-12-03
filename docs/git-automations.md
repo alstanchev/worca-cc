@@ -107,8 +107,11 @@ A rule that re-runs on comments treats the conversation on an issue as part of t
   **Also trust these logins**. Worca's own comments (they carry its marker, or come from its own login), comments by
   anyone else, and `/worca approve` never count. The trigger label vouches for the issue, not for whoever comments on
   it. On Azure DevOps every commenter is a project member.
-- **Which issues.** Only an issue the rule has already handled: one it ran, queued, skipped or is waiting on. A comment
-  on an issue the rule never saw (opened before the rule, or in another repository) starts nothing.
+- **Which issues.** Only an issue the rule has already **run** (or has let in and is still waiting on). A comment never
+  turns an issue the rule skipped before any run into a run: one from an author who is not trusted, one opened before
+  the rule or while Worca was off, or one stopped by a skip label. For those the go-ahead is still the trigger label
+  added by someone with triage access, which goes through the normal first look. A comment on an issue the rule never
+  saw starts nothing either.
 - **Wait for quiet.** A new issue, and the round a comment asks for, start only once the issue has had no new activity
   (the issue opened, or a trusted comment) for the rule's debounce time, 3 minutes by default. Each trusted comment in
   that time moves the start back. Activity shows the item as **Waiting for quiet** meanwhile. When it is due, Worca

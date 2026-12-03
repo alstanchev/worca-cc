@@ -8,7 +8,7 @@ import { useTempHome } from './helpers/temp-home.mjs';
 import { getDb } from '../src/core/db.mjs';
 import {
   createRule, updateRule, issueEvent, listEvents, getEvent, normalizeOptions, optionsError, validateRule, debounceMsOf,
-  isTriggerComment, commentActivity, settleFollowUp, latestRound, baseSubject, roundOf, decide, normalizeFilter,
+  isTriggerComment, commentActivity, settleFollowUp, latestRound, itemRanBefore, baseSubject, roundOf, decide, normalizeFilter,
   createAutomationEngine, AUTOMATION_MARKER, DEFAULT_DEBOUNCE_MINUTES,
 } from '../src/core/automations.mjs';
 import { WATCH_MARKER } from '../src/core/pr-watch.mjs';
@@ -326,3 +326,80 @@ test('a rule turned off while an item waits skips it', async () => {
   assert.equal(h.calls.start.length, 0);
   assert.equal(listEvents()[0].reason, 'rule-off');
 });
+
+test('security: a comment never turns an item the rule did not run into a run', async () => {
+  const h = harness();
+  const r = rule();
+  // An untrusted author's issue: skipped, and a trusted comment starts nothing.
+  const outsider = issue(20, { author_association: 'NONE', user: { login: 'mallory' } });
+  h.gh.issues.set(20, outsider);
+  await h.engine.handleEvent(issueEvent(REPO, outsider));
+  assert.equal(listEvents()[0].reason, 'untrusted-author');
+  h.clock.t = T0 + 5 * MIN;
+  assert.equal(await h.engine.handleComment({ repo: REPO, number: 20, comment: comment(20, h.clock.t) }), 0);
+  h.clock.t = T0 + 20 * MIN;
+  await h.engine.tick();
+  assert.equal(h.calls.start.length, 0);
+  assert.equal(itemRanBefore(r.id, `issue:${REPO}#20`), false);
+  // The documented manual go-ahead still works: the trigger label, through the normal first look.
+  h.gh.issues.set(20, { ...outsider, labels: [{ name: 'worca' }] });
+  await h.engine.handleEvent(issueEvent(REPO, { ...outsider, labels: [{ name: 'worca' }] }));
+  h.clock.t = T0 + 30 * MIN;
+  await h.engine.tick();
+  assert.equal(h.calls.start.length, 1);
+  // An issue opened before the rule: never logged, so a comment has nothing to re-run.
+  const old = issue(21, { created_at: iso(T0 - 60 * MIN), updated_at: iso(T0 - 60 * MIN) });
+  h.gh.issues.set(21, old);
+  await h.engine.handleEvent(issueEvent(REPO, old));
+  assert.equal(await h.engine.handleComment({ repo: REPO, number: 21, comment: comment(21, h.clock.t) }), 0);
+  // An issue missed while Worca was off: logged as skipped, still no comment round.
+  h.clock.t = T0 + 900 * MIN;
+  const missed = issue(22, { created_at: iso(T0 + 2 * MIN) });
+  h.gh.issues.set(22, missed);
+  await h.engine.handleEvent(issueEvent(REPO, missed));
+  assert.equal(listEvents().find((e) => e.number === 22).reason, 'missed');
+  assert.equal(await h.engine.handleComment({ repo: REPO, number: 22, comment: comment(22, h.clock.t + MIN) }), 0);
+  // A skip label that stopped the first look: no round either.
+  const store = issue(23, { created_at: iso(h.clock.t), labels: [{ name: 'status: in progress' }] });
+  updateRule(r.id, { filter: { excludeLabels: ['status: in progress'] } });
+  await h.engine.handleEvent(issueEvent(REPO, store));
+  assert.equal(listEvents().find((e) => e.number === 23).reason, 'filtered');
+  assert.equal(await h.engine.handleComment({ repo: REPO, number: 23, comment: comment(23, h.clock.t + MIN) }), 0);
+  // The store functions refuse too, whoever calls them.
+  const skippedRow = listEvents().find((e) => e.number === 20 && e.round === 0);
+  assert.equal(skippedRow.status, 'starting');
+  assert.equal(commentActivity(getRuleLike(r), `issue:${REPO}#22`, h.clock.t + 2 * MIN), null);
+  assert.equal(h.calls.start.length, 1);
+});
+
+test('security: a trusted comment on an item that ran opens a round; an untrusted one does nothing', async () => {
+  const h = harness();
+  const r = rule();
+  h.gh.issues.set(24, issue(24));
+  await h.engine.handleEvent(issueEvent(REPO, issue(24)));
+  h.clock.t = T0 + 4 * MIN;
+  await h.engine.tick();
+  h.finish(1);
+  h.clock.t = T0 + 5 * MIN;
+  await h.engine.tick();
+  assert.equal(itemRanBefore(r.id, `issue:${REPO}#24`), true);
+  h.clock.t = T0 + 6 * MIN;
+  assert.equal(await h.engine.handleComment({ repo: REPO, number: 24,
+    comment: comment(24, h.clock.t, { author_association: 'NONE', user: { login: 'mallory' } }) }), 0);
+  assert.equal(await h.engine.handleComment({ repo: REPO, number: 24,
+    comment: comment(24, h.clock.t, { author_association: 'CONTRIBUTOR', user: { login: 'eve' } }) }), 0);
+  assert.equal(listEvents().length, 1);
+  assert.equal(await h.engine.handleComment({ repo: REPO, number: 24, comment: comment(24, h.clock.t) }), 1);
+  assert.equal(latestRound(r.id, `issue:${REPO}#24`).round, 1);
+  // A round row that somehow exists for an item never run is skipped when due, never started.
+  getDb().prepare(`INSERT INTO automation_events (id, rule_id, project_key, repo, subject, kind, number, url, title, author, action, via, status,
+      reason, due_at, activity_at, created_at, updated_at) VALUES ('aev_forged', ?, ?, ?, ?, 'issue', 25, '', '', 'mallory', 'run', 'poll',
+      'debouncing', 'comment', ?, ?, ?, ?)`).run(r.id, r.projectKey, REPO, `issue:${REPO}#25~r1`, iso(T0), iso(T0), iso(T0), iso(T0));
+  h.gh.issues.set(25, issue(25));
+  h.clock.t = T0 + 20 * MIN;
+  await h.engine.tick();
+  assert.equal(getEvent('aev_forged').status, 'skipped');
+  assert.equal(h.calls.start.filter((c) => c.body.source.number === 25).length, 0);
+});
+
+const getRuleLike = (r) => ({ ...r, options: { comments: true } });
