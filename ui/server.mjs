@@ -131,7 +131,7 @@ import { effectiveNightConfig, nightLayers } from '../src/core/night/effective.m
 import { readNightDecisions, nightAnsweredSince } from '../src/core/night/store.mjs';
 import { createAwayHoursWatch } from '../src/core/night/hours-watch.mjs';
 import { resolveDefragModel, defragDefaultModel, defragWorkflowView, checkStartPair } from '../src/core/memory-defrag-model.mjs';
-import { modelForJob, requireJobModel, resolveJobModel, jobScanModels } from '../src/core/model-roles.mjs';
+import { modelForJob, requireJobModel, resolveJobModel, jobScanModels, roleAuthState } from '../src/core/model-roles.mjs';
 import { parseRunOverlay, checkRunOverlay, overlayWorkflowRefusal, OVERLAY_ERRORS } from '../src/core/run-overlay.mjs';
 import { listPresets, readPreset, createPreset, updatePreset, duplicatePreset, deletePreset, readRunSetup, createPresetFromRun } from '../src/core/run-presets-store.mjs';
 import { presetRefusals, completeSnapshot } from '../src/core/run-presets-check.mjs';
@@ -480,7 +480,8 @@ import { roundsOf, roundOrigin, nextRound, setRoundOutcome } from '../src/core/s
 import { changesCard, applyChanges, applyRoute, landingFacts, landingFactsOfFeature, shapeToolCheck, threadWork, shapeThreadFacts, createRequirementChanges } from '../src/core/shape/changes.mjs';
 import { defaultShapeToolDeps } from '../src/core/ask/shape-tool-deps.mjs';
 import { routeCardVerb, changesCardVerb } from '../src/shared/shape/route.mjs';
-import { scanRunPrompt, scanRunTitle, createWorkspaceWithHomes, resolveScanModels } from '../src/core/workspace-scan-run.mjs';
+import { scanRunPrompt, scanRunTitle, createWorkspaceWithHomes, pickEngine } from '../src/core/workspace-scan-run.mjs';
+import { scanEngineFor, scanModelsForScan } from '../src/core/workspace-scan-engine.mjs';
 import { listWorkspacePipelines, readWorkspacePipeline, appendAuditById, listNetworkWaitRuns } from '../src/core/artifacts.mjs';
 import { streamHandle } from '../src/core/stream-handle.mjs';
 import { createNetworkWatch, NETWORK_ACTOR } from '../src/core/network-wait.mjs';
@@ -7803,13 +7804,16 @@ async function supersedeRescans(id) {
 async function startAutoRescan(ws, { workflowId = WORKSPACE_SCAN_WORKFLOW_ID, seedPick = false } = {}) {
   const problems = scanMemberProblems(ws.projectPaths);
   if (problems.length) return { skipped: `read-only workspace scan: ${problems.join('; ')}` };
-  let models;
-  try { models = await scanModelsFor({}, ws.projectPaths, ws);
-    if (models && models.needsModel && seedPick && !ws.scanModels) await setWorkspaceScanPick(ws.id, models = await scanModelsFor({}, ws.projectPaths, null)); }
+  let models; let engine;
+  try { const picked = scanEngineFor({}, { workspace: ws, settingsPick: workspaceScanModels(), runEngineDefault: () => resolveRunEngine({ workspace: true }).engine });
+    if (picked.error) return { skipped: picked.error };
+    engine = picked.engine; models = await scanModelsFor({}, ws.projectPaths, ws, engine);
+    if (models && models.needsModel && seedPick && !ws.scanModels) {   // a needsModel seed is never stored: it asks below
+      const seed = await scanModelsFor({}, ws.projectPaths, null, engine); if (!seed.needsModel) await setWorkspaceScanPick(ws.id, seed); models = seed; } }
   catch (err) { return { skipped: err && err.message ? err.message : String(err) }; }
   if (models && models.needsModel) return { needsModel: true };   // legacy, or its model left the catalog: the page asks
   if (models && models.refusal) return { skipped: models.refusal.message };
-  if (!(models && modelHasBaseUrlRouting(models.scanModel))) {
+  if (engine === 'claude' && !(models && modelHasBaseUrlRouting(models.scanModel))) {
     const { state } = await probeClaudeAuth({ bin: configuredClaudeBin(), mock: isTruthy(process.env.WORCA_MOCK ?? process.env.ORCH_MOCK) });
     if (state === 'signed-out') return { skipped: CLAUDE_SIGNED_OUT_MESSAGE };
   }
@@ -7819,7 +7823,7 @@ async function startAutoRescan(ws, { workflowId = WORKSPACE_SCAN_WORKFLOW_ID, se
     status(code) { this.statusCode = code; return this; },
     json(payload) { out = { status: this.statusCode, body: payload }; this.headersSent = true; return this; },
   };
-  await scanRequest({ body: {} }, res, { id: ws.id, name: ws.name, projectPaths: ws.projectPaths, rescan: true, models, workflowId });
+  await scanRequest({ body: {} }, res, { id: ws.id, name: ws.name, projectPaths: ws.projectPaths, rescan: true, models, workflowId, engine, allowUnguardedEngine: ws.scanModels?.allowUnguardedEngine === true && pickEngine(ws.scanModels) === engine });
   const runId = out.body && out.body.runId;
   const entry = runId ? runs.get(runId) : null;
   if (!entry) return { skipped: (out.body && out.body.error) || `the re-scan could not start (HTTP ${out.status})` };
@@ -7945,17 +7949,6 @@ async function refuseSignedOutClaude(res, message = CLAUDE_SIGNED_OUT_MESSAGE) {
   return true;
 }
 
-/** Whether the workspace's OWN stored scan pick still holds against the primary member's catalog.
- *  Missing/empty catalog = "no info" (e.g. a failed catalog GET) condemns nothing, matching
- *  resolveScanModels' defaultScanModelsOrThrow. A pick whose scan model left the catalog (or no
- *  longer offers its effort) is UNUSABLE: it would fail at the endpoint, so the rescan must ask the
- *  user instead of silently degrading to Settings/default (the pick was deliberately chosen once). */
-function workspacePickUsable(pick, models, allowNullScan = false) {
-  if (!pick || typeof pick !== 'object') return false;
-  if (!Array.isArray(models) || !models.length) return true;
-  try { assertWorkspaceScanInput(pick, models, { allowNullScan }); return true; } catch { return false; }
-}
-
 /** The scan's models (D18, D19): the request's pick, else the workspace's stored pick (source
  *  'workspace' — captured at creation, reused by auto re-scans), else Settings › Runs › Workspaces,
  *  else the defaults (only when a known catalog offers the default) — checked against the primary
@@ -7964,21 +7957,8 @@ function workspacePickUsable(pick, models, allowNullScan = false) {
  *  silently only when the Everyday tasks role covers it; else the marker { needsModel: true, models }
  *  asks the user (D20). An explicit body.models always wins (the prompted client sends one; API/CLI callers can
  *  still force a pick). */
-async function scanModelsFor(body, projectPaths, workspace = null) {
-  const models = await listModels(primaryMemberOf(projectPaths));
-  const saved = workspaceScanModels();   // the scan job (`workspaceScan`): Settings › Runs › Workspaces, the Everyday role, Worca's default
-  const pick = await modelForJob('workspaceScan', { engine: 'claude', scope: { workspace: true }, own: saved ? { model: saved.scanModel } : null });
-  if (pick.refusal && !(body && body.models) && !workspacePickUsable(workspace?.scanModels, models)) return { refusal: pick.refusal, models };
-  // Only a STORED role stands in for a pick-less workspace's scan pick (Settings or a Worca default never do: the page asks).
-  const rolePick = resolveJobModel('workspaceScan', { scope: { workspace: true }, own: null });
-  const roleScan = rolePick.source === 'role' || rolePick.source === 'cli-decides' ? jobScanModels(null, WORKSPACE_SCAN_DEFAULT_MODELS, rolePick) : null;
-  if (workspace && !(body && body.models) && !workspacePickUsable(workspace.scanModels, models) && !workspacePickUsable(roleScan, models, true)) return { needsModel: true, models };
-  return resolveScanModels({
-    explicit: body && body.models,
-    stored: jobScanModels(saved, WORKSPACE_SCAN_DEFAULT_MODELS, pick), storedSource: saved ? 'settings' : pick.source === 'worca-default' ? 'default' : 'role',
-    workspacePick: workspace && workspace.scanModels ? workspace.scanModels : null,
-    models,
-  });
+async function scanModelsFor(body, projectPaths, workspace = null, engine = 'claude') {
+  return scanModelsForScan({ body, projectPaths, workspace, engine }, { listModels, primaryMemberOf, workspaceScanModels, modelForJob, resolveJobModel, jobScanModels, defaults: WORKSPACE_SCAN_DEFAULT_MODELS, claudeAuth: roleAuthState() });
 }
 
 /** Start a scan through the ONE run handler (the defragRequest pattern). startRunHandler reads
@@ -7987,7 +7967,7 @@ async function scanModelsFor(body, projectPaths, workspace = null) {
  *  teardown deletes (D5). The live check and the reservation are the first two statements, with
  *  NO await between them: a second request for the same set, arriving while this one is still
  *  inside startRunHandler's awaits, finds the reservation and gets 409 (Review Focus 3). */
-async function scanRequest(req, res, { id, name, projectPaths, rescan, models, workflowId = WORKSPACE_SCAN_WORKFLOW_ID }) {
+async function scanRequest(req, res, { id, name, projectPaths, rescan, models, workflowId = WORKSPACE_SCAN_WORKFLOW_ID, engine = 'claude', allowUnguardedEngine = false }) {
   if (liveOverSet(id, projectPaths)) {
     return res.status(409).json({ error: rescan ? 'a live run exists for this workspace' : 'a scan of this project set is already running' });
   }
@@ -8003,6 +7983,8 @@ async function scanRequest(req, res, { id, name, projectPaths, rescan, models, w
       title: scanRunTitle(name, { partial }),
       workflowId,
       guardrailsId: 'normal',
+      engine,
+      ...(allowUnguardedEngine === true ? { allowUnguardedEngine: true } : {}),
       ...(mock ? { mock: true } : {}),
     };
     return await startRunHandler(req, res);

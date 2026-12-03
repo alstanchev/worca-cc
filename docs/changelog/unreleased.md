@@ -3,6 +3,12 @@
 Notes on merged features that have no release page yet. `/worca-changelog` folds
 them into the next page and empties this file.
 
+## Workspace scans run on any engine
+
+**A Workspace scan can carry an engine, and its models are checked against that engine.**
+
+The engine is stored in the scan pick, so automatic re-scans reuse it. A non-Claude engine falls back to its own Workspace scan setting, then the Everyday tasks role, then Worca's default, and asks when none exists.
+
 ## Sign in saves your GHE.com host first
 
 **Sign in on the GitHub Copilot row now saves an Account and GHE.com host you have not saved yet, so a GHE.com tenant signs in on `<tenant>.ghe.com`, not github.com.**
