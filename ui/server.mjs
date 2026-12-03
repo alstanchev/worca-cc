@@ -6512,6 +6512,15 @@ const automationHost = {
     const r = await ghApi({ repo, path: `repos/${repo}/issues/comments?${q}` });
     return r.ok ? { ok: true, items: Array.isArray(r.json) ? r.json : [] } : r;
   },
+  // One issue's newest comments (the last page when there are several), for a rule that re-runs on comments.
+  issueComments: async ({ repo, number }) => {
+    const path = `repos/${repo}/issues/${Number(number)}/comments?per_page=100`;
+    let r = await ghApi({ repo, path });
+    if (!r.ok) return r;
+    const last = /[?&]page=(\d+)[^>]*>;\s*rel="last"/.exec(String(r.link || ''))?.[1];
+    if (last && Number(last) > 1) { r = await ghApi({ repo, path: `${path}&page=${Number(last)}` }); if (!r.ok) return r; }
+    return { ok: true, items: Array.isArray(r.json) ? r.json : [] };
+  },
   comment: ({ repo, number, body }) => ghApi({ role: 'write', repo, method: 'POST', path: `repos/${repo}/issues/${Number(number)}/comments`, body: { body } }),
   // One review, event COMMENT: Worca never approves or requests changes.
   review: ({ repo, number, commitId, review }) => ghApi({ role: 'write', repo, method: 'POST', path: `repos/${repo}/pulls/${Number(number)}/reviews`,

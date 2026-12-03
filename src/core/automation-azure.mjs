@@ -153,6 +153,10 @@ export function createAzureAutomationHost({ env = () => process.env, fetchHead }
         return { ok: true, items };
       } catch (e) { return failure(e); }
     },
+    /** One work item's comments (a rule that re-runs on comments puts them in the task). */
+    async issueComments({ repo, number }) {
+      return this.listComments({ repo, since: null, numbers: [Number(number)] });
+    },
     /** Add tags to a work item (triage's label): its tags are read first, as a patch replaces the field. */
     async addLabels({ repo, number, labels }) {
       try {

@@ -120,6 +120,9 @@ A rule that re-runs on comments treats the conversation on an issue as part of t
 - **One run at a time, one follow-up.** A comment while the issue's run is in progress never starts a second run. It
   owes exactly **one** follow-up round, however many comments arrive during the run; the follow-up waits for quiet from
   the newest of them. A comment written before the run started is already in what the run read and owes nothing.
+- **The run reads the conversation.** Worca reads the issue's newest comments (up to 30, each cut at 3,000 characters,
+  about 20,000 in all) and puts them in the task, oldest first, quoted as untrusted text with who wrote them. Worca's own
+  answers from earlier rounds are named as such. Agents still never get a GitHub credential.
 - **Each round is its own row** in Activity ("round 2", "round 3"), counts toward the rule's runs per day, and names the
   commenter as who started it.
 
