@@ -515,6 +515,22 @@ export function recordDelivery(deliveryId, { now = Date.now() } = {}) {
   return r.changes === 1;
 }
 
+/** Remember a comment Worca posted (its id from the host), so a later round knows it as Worca's own by id, whatever
+ *  account posted it. Kept 180 days. */
+export function recordPostedComment(repo, id, { now = Date.now() } = {}) {
+  if (!repo || id === undefined || id === null || id === '') return;
+  getDb().prepare('INSERT OR IGNORE INTO automation_posted_comments (repo, comment_id, posted_at) VALUES (?, ?, ?)')
+    .run(String(repo).toLowerCase(), String(id).slice(0, 100), nowIso(now));
+  getDb().prepare('DELETE FROM automation_posted_comments WHERE posted_at < ?').run(nowIso(now - 180 * 86_400_000));
+}
+/** Which of these comment ids Worca posted in `repo`. → Set of ids (strings). */
+export function postedCommentIds(repo, ids = []) {
+  const list = [...new Set((ids || []).filter((x) => x !== undefined && x !== null && x !== '').map(String))].slice(0, 500);
+  if (!repo || !list.length) return new Set();
+  return new Set(getDb().prepare(`SELECT comment_id FROM automation_posted_comments WHERE repo = ? AND comment_id IN (${list.map(() => '?').join(',')})`)
+    .all(String(repo).toLowerCase(), ...list).map((r) => r.comment_id));
+}
+
 /** HMAC-SHA256 of the raw body against GitHub's `X-Hub-Signature-256: sha256=<hex>`, in constant time. */
 export function verifyGithubSignature(secret, rawBody, header) {
   if (!secret || typeof header !== 'string' || !header.startsWith('sha256=')) return false;
@@ -649,7 +665,8 @@ export function memberForEvent(members = [], ev) {
  *   isOwnPr    true for a PR a Worca run opened
  *   seen       this rule already has a row for the subject (a skip being looked at again)
  *   round      a look again before a run this rule already decided to start (a debounced item, a comment's round): the
- *              item is not news, and a trusted author asked for it, so only closed, own and the label filters count
+ *              item is not news, so the before-rule and missed checks are skipped; trust (the author, or the trigger label
+ *              still on the issue) and the label filters are checked again
  */
 export function decide(rule, ev, { now = Date.now(), ownLogins = [], isOwnPr = false, seen = false, round = false } = {}) {
   const skip = (reason) => ({ act: false, reason, retry: RETRYABLE_SKIPS.has(reason) });
@@ -666,7 +683,7 @@ export function decide(rule, ev, { now = Date.now(), ownLogins = [], isOwnPr = f
   if ((f.excludeLabels || []).some((l) => labels.has(l.toLowerCase()))) return skip('filtered');
   if ((f.labels || []).length && !f.labels.some((l) => labels.has(l.toLowerCase()))) return skip('filtered');
   if (ev.kind === 'pr' && ev.draft && rule.action === 'review') return skip('draft');
-  if (!round && !isTrusted(ev, f)) return skip('untrusted-author');
+  if (!isTrusted(ev, f)) return skip('untrusted-author');
   return { act: true };
 }
 
@@ -699,9 +716,10 @@ export const isBotComment = (comment) => String(comment?.user?.type || '').toLow
  * The marker alone never makes a comment Worca's (isOwnComment decides by author), and the trigger label does not make
  * a commenter trusted: it vouches for the issue, not for whoever writes on it.
  */
-export function isTriggerComment(comment, filter = {}, { ownLogins = [], ownComplete = ownLogins.some(Boolean) } = {}) {
+export function isTriggerComment(comment, filter = {}, { ownLogins = [], ownComplete = ownLogins.some(Boolean), postedIds = new Set() } = {}) {
   const body = String(comment?.body || '');
   if (!body.trim() || APPROVE_RE.test(body)) return false;
+  if (comment?.id != null && postedIds.has(String(comment.id))) return false;   // a comment Worca posted, by id
   if (isBotComment(comment) || isOwnComment(comment, { ownLogins })) return false;
   if (!ownComplete && (body.includes(AUTOMATION_MARKER) || body.includes(WATCH_MARKER))) return false;
   return isTrustedCommenter(comment, filter);
@@ -767,11 +785,12 @@ export const CONVERSATION_LIMITS = Object.freeze({ comments: 30, perComment: 300
 
 /**
  * An issue's comments as a task section, oldest first, each quoted as untrusted text with who wrote it. Only a comment
- * whose AUTHOR is one of Worca's logins is named as Worca's earlier answer (its marker dropped); every other comment
+ * Worca posted (its id in `postedIds`), or one by Worca's bot or App login, is named as Worca's earlier answer (its
+ * marker dropped); every other comment
  * shows its real `@login (association)`, a marker pasted into it shown as `[marker removed]` so nothing is hidden, and
  * an author the rule does not trust (filter: its allowlist) is called an untrusted commenter. Empty when there are none.
  */
-export function conversationText(comments = [], { ownLogins = [], filter = {} } = {}) {
+export function conversationText(comments = [], { ownLogins = [], filter = {}, postedIds = new Set() } = {}) {
   const items = (Array.isArray(comments) ? comments : []).filter((c) => c && String(c.body || '').trim())
     .sort((a, b) => (Date.parse(a.created_at || '') || 0) - (Date.parse(b.created_at || '') || 0))
     .slice(-CONVERSATION_LIMITS.comments);
@@ -780,7 +799,9 @@ export function conversationText(comments = [], { ownLogins = [], filter = {} } 
   for (const c of items.reverse()) {   // newest first while cutting, so the cap drops the oldest
     const body = String(c.body || '');
     const login = String(c.user?.login || 'unknown');
-    const worca = isOwnComment(c, { ownLogins });
+    // Worca's own: a comment it posted (by id), or one by its bot or App login. A login alone is not enough for a
+    // person's account (a gh login or a personal token): that person's own comments must keep their name.
+    const worca = (c.id != null && postedIds.has(String(c.id))) || (isBotComment(c) && isOwnComment(c, { ownLogins }));
     const text = (worca ? body.replaceAll(AUTOMATION_MARKER, '').replaceAll(WATCH_MARKER, '')
       : body.replaceAll(AUTOMATION_MARKER, '[marker removed]').replaceAll(WATCH_MARKER, '[marker removed]')).trim().slice(0, CONVERSATION_LIMITS.perComment);
     const assoc = String(c.author_association || 'none').toLowerCase();
@@ -993,6 +1014,13 @@ export function createAutomationEngine(deps = {}) {
     return { logins: [], complete: false };
   };
   const ownLogins = async (repo) => (await ownOf(repo)).logins;
+  /** Post an issue comment and remember its id as Worca's own (see conversationText, isTriggerComment). */
+  async function postComment(rule, repo, number, body) {
+    const r = await H(repo).comment({ projectDir: rule.projectDir, repo, number, body });
+    const id = r?.json?.id ?? r?.id;
+    if (r?.ok && id != null) { try { recordPostedComment(repo, id, { now: now() }); } catch { /* best effort */ } }
+    return r;
+  }
   /** The code host adapter of a repository (hostFor), or the one host the deps name. */
   const H = (repo) => (deps.hostFor ? deps.hostFor(repo) : deps.host) || {};
   const byOf = (forgeRepo, login) => `${forgeOfRepo(forgeRepo) === 'azure' ? 'azure' : 'github'}:${login || 'unknown'}`;
@@ -1060,10 +1088,19 @@ export function createAutomationEngine(deps = {}) {
     const wsRun = rule.scope === 'workspace' && ev.kind === 'issue';
     // A rule that re-runs on comments answers the conversation: the run reads it here (agents get no host credential).
     let conversation = '';
+    // What the run has seen: the newest comment it reads, else the second before the read (GitHub keeps whole seconds).
+    // A comment newer than that, also one written while the run starts, owes a follow-up round.
+    let seenUpTo = Math.floor(now() / 1000) * 1000 - 1;
     if (rule.options?.comments && ev.kind === 'issue' && H(ev.repo).issueComments) {
       try {
         const c = await H(ev.repo).issueComments({ projectDir: rule.projectDir, repo: ev.repo, number: ev.number });
-        if (c?.ok) conversation = conversationText(c.items, { ownLogins: await ownLogins(ev.repo), filter: rule.filter });
+        if (c?.ok) {
+          const items = Array.isArray(c.items) ? c.items : [];
+          conversation = conversationText(items, { ownLogins: await ownLogins(ev.repo), filter: rule.filter,
+            postedIds: postedCommentIds(ev.repo, items.map((x) => x?.id)) });
+          const newest = Math.max(...items.map((x) => Date.parse(x?.created_at || '')).filter(Number.isFinite));
+          if (Number.isFinite(newest)) seenUpTo = newest;
+        }
       } catch (err) { log(`automations: comments of ${ev.subject}: ${err?.message || err}`); }
     }
     if (!wsRun && !rule.projectDir) return fail(event, rule, 'start-refused', 'the repository is no longer a member of the workspace');
@@ -1085,7 +1122,7 @@ export function createAutomationEngine(deps = {}) {
     // A propose run's phase is its triage (bug | feature) until it is approved; the fix run's is `fix`.
     // A comment from before the start is in the issue the run reads: only a later one owes a follow-up round.
     const startedAt = nowIso(now());
-    const activityAt = event.activityAt && Date.parse(event.activityAt) > now() ? event.activityAt : startedAt;
+    const activityAt = nowIso(seenUpTo);
     const next = upd(event.id, { status: 'starting', reason: null, runId: out.body.runId, pipelineId: out.body.pipelineId || null, posted: false, startedAt, activityAt,
       ...(action === 'fix' && rule.action === 'propose' ? { phase: 'fix' } : rule.action === 'propose' ? { phase: triage?.kind || 'bug' } : {}) });
     notify('started', next, rule, `${titles[action]} started (${ev.kind === 'pr' ? 'PR' : 'issue'} #${ev.number}, opened by @${ev.author || 'unknown'}).`);
@@ -1113,8 +1150,8 @@ export function createAutomationEngine(deps = {}) {
   async function triageOnly(rule, event, ev, triage) {
     const reason = triage.kind === 'question' ? 'question' : 'needs-info';
     if (!event.posted || event.reason !== reason) {
-      const r = await H(ev.repo).comment({ projectDir: rule.projectDir, repo: ev.repo, number: ev.number,
-        body: triageComment(triage.kind, { forge: forgeOfRepo(ev.repo) }) });
+      const r = await postComment(rule, ev.repo, ev.number,
+        triageComment(triage.kind, { forge: forgeOfRepo(ev.repo) }));
       if (!r?.ok) log(`automations: triage comment on ${ev.url}: ${r?.error || 'failed'}`);
     }
     await labelAfterAi(rule, ev, triage);
@@ -1268,10 +1305,14 @@ export function createAutomationEngine(deps = {}) {
     const rules = (await rulesFor(ev0)).filter((x) => x.rule.options?.comments);
     if (!rules.length) return 0;
     const own = await ownOf(repo);
+    // Azure DevOps keeps no certain trace of Worca's marker in a work item comment, and every commenter is a member: only
+    // with Worca's identities fully known can a comment there be told from Worca's own reply.
+    if (forgeOfRepo(repo) === 'azure' && !own.complete) return 0;
+    const postedIds = postedCommentIds(repo, [comment.id]);
     const at = Date.parse(comment.created_at || '');
     let n = 0;
     for (const { rule, repo: r } of rules) {
-      if (!isTriggerComment(comment, rule.filter, { ownLogins: own.logins, ownComplete: own.complete })) continue;
+      if (!isTriggerComment(comment, rule.filter, { ownLogins: own.logins, ownComplete: own.complete, postedIds })) continue;
       const res = commentActivity(rule, subjectFor(rule, { ...ev0, repo: r }), Number.isFinite(at) ? at : now(),
         { via, author: comment.user?.login || null, now: now() });
       if (!res) continue;
@@ -1293,8 +1334,9 @@ export function createAutomationEngine(deps = {}) {
   /** New comments in one repository for comment rounds, from their own cursor. The first read only stores where it is. */
   async function scanComments(target) {
     const numbers = commentNumbers(target.repo);
-    if (!numbers.length) return;
     const key = target.cursorKey || target.projectKey;
+    // Nothing to watch: keep the cursor at now, so turning comment rounds on (again) never replays old comments.
+    if (!numbers.length) { if (getCursor(key, 'issue-comments')) setCursor(key, 'issue-comments', { since: nowIso(now()) }); return; }
     const cur = getCursor(key, 'issue-comments');
     if (!cur?.since) { setCursor(key, 'issue-comments', { since: nowIso(now()) }); return; }
     const r = await H(target.repo).listComments({ projectDir: target.projectDir, repo: target.repo, since: cur.since, numbers });
@@ -1328,6 +1370,16 @@ export function createAutomationEngine(deps = {}) {
     const ev = await readSubject(rule, event);
     if (!ev) return { ok: false, code: 'READ_FAILED', event };
     if (ev.state !== 'open') return { ok: false, code: 'CLOSED', event: upd(event.id, { status: 'skipped', reason: 'closed' }) };
+    // An issue is judged again before it starts: a skip label added, or the trigger label that let it in removed, while
+    // it waited stops it.
+    if (ev.kind === 'issue') {
+      const d = decide(rule, ev, { now: now(), ownLogins: await ownLogins(event.repo), seen: true, round: true });
+      if (!d.act) {
+        const r = getDb().prepare("UPDATE automation_events SET status = 'skipped', reason = ?, updated_at = ? WHERE id = ? AND status = 'queued'")
+          .run(d.reason, nowIso(now()), event.id);
+        return { ok: false, code: 'SKIPPED', event: r.changes === 1 ? getEvent(event.id) : getEvent(event.id) };
+      }
+    }
     // A queued review of a head the PR has moved past: the new head is its own subject, seen on its own.
     if (event.headSha && ev.headSha && ev.headSha !== event.headSha) return { ok: false, code: 'SUPERSEDED', event: upd(event.id, { status: 'skipped', reason: 'superseded' }) };
     const claimed = getDb().prepare("UPDATE automation_events SET status = 'starting', reason = NULL, updated_at = ? WHERE id = ? AND status = 'queued'")
@@ -1408,8 +1460,8 @@ export function createAutomationEngine(deps = {}) {
   async function finishPropose(rule, event, pipelineId) {
     if (!event.posted) {
       const plan = await deps.planText?.(pipelineId);
-      const r = await H(event.repo).comment({ projectDir: rule.projectDir, repo: event.repo, number: event.number,
-        body: planComment({ plan, runUrl: deps.runUrl?.(pipelineId) || null, forge: forgeOfRepo(event.repo), triage: event.phase }) });
+      const r = await postComment(rule, event.repo, event.number,
+        planComment({ plan, runUrl: deps.runUrl?.(pipelineId) || null, forge: forgeOfRepo(event.repo), triage: event.phase }));
       if (!r?.ok) { log(`automations: plan comment on ${event.url}: ${r?.error || 'failed'}`); return event; }   // retried next tick
     }
     const next = upd(event.id, { status: 'awaiting-approval', posted: true });
@@ -1423,7 +1475,7 @@ export function createAutomationEngine(deps = {}) {
     if (!prUrl) {
       const pr = await deps.openDraftPr?.(pipelineId, { event, rule });
       if (!pr?.ok) {
-        await H(event.repo).comment({ projectDir: rule.projectDir, repo: event.repo, number: event.number, body: fixComment({ error: pr?.error, forge: forgeOfRepo(event.repo) }) });
+        await postComment(rule, event.repo, event.number, fixComment({ error: pr?.error, forge: forgeOfRepo(event.repo) }));
         return fail(event, rule, 'pr-failed', pr?.error);
       }
       prUrl = pr.url;
@@ -1431,8 +1483,8 @@ export function createAutomationEngine(deps = {}) {
       event = upd(event.id, { prUrl, ...(Array.isArray(pr.prs) && pr.prs.length ? { prs: pr.prs } : {}) });
     }
     if (!event.posted) {
-      const r = await H(event.repo).comment({ projectDir: rule.projectDir, repo: event.repo, number: event.number,
-        body: fixComment({ prUrl, prs: event.prs, forge: forgeOfRepo(event.repo) }) });
+      const r = await postComment(rule, event.repo, event.number,
+        fixComment({ prUrl, prs: event.prs, forge: forgeOfRepo(event.repo) }));
       if (!r?.ok) return event;
     }
     const next = upd(event.id, { status: 'done', posted: true });

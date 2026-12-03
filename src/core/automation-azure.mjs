@@ -11,6 +11,8 @@
 import { adoFetch } from './pr/azure.mjs';
 import { azurePrUrl } from '../shared/azure-remote.mjs';
 import { readAzureCredentials } from './azure-credentials.mjs';
+import { createHash } from 'node:crypto';
+import { OWN_IDENTITY_TTL_MS, OWN_IDENTITY_RETRY_MS } from './automation-identity.mjs';
 import { issueEvent, prEvent } from './automations.mjs';
 
 const enc = encodeURIComponent;
@@ -89,7 +91,8 @@ const failure = (e) => ({ ok: false, status: e?.status || null, class: e?.status
  * The automations host adapter for Azure DevOps (the GitHub one's contract, see createAutomationEngine).
  *   fetchHead({ projectDir, repo, number, branch }) → git-sync's fetchPullHead through the repo's remote
  */
-export function createAzureAutomationHost({ env = () => process.env, fetchHead } = {}) {
+export function createAzureAutomationHost({ env = () => process.env, fetchHead, now = Date.now } = {}) {
+  const ownCache = new Map();   // org + credential fingerprint → { value, until }
   const E = () => (typeof env === 'function' ? env() : env);
   const boards = (role) => {
     const e = E();
@@ -146,7 +149,7 @@ export function createAzureAutomationHost({ env = () => process.env, fetchHead }
           for (const x of Array.isArray(json?.comments) ? json.comments : []) {
             const at = x.modifiedDate || x.createdDate;
             if (since && at < since) continue;
-            items.push({ body: htmlText(x.text), user: { login: login(x.createdBy) }, author_association: 'MEMBER',
+            items.push({ id: x.id, body: htmlText(x.text), user: { login: login(x.createdBy) }, author_association: 'MEMBER',
               issue_url: `${projectBase(c)}/_apis/wit/workItems/${n}`, created_at: x.createdDate, updated_at: at });
           }
         }
@@ -175,9 +178,9 @@ export function createAzureAutomationHost({ env = () => process.env, fetchHead }
     async comment({ repo, number, body }) {
       try {
         const c = coords(repo);
-        await wi('write', `${projectBase(c)}/_apis/wit/workItems/${Number(number)}/comments?format=markdown`,
+        const { json } = await wi('write', `${projectBase(c)}/_apis/wit/workItems/${Number(number)}/comments?format=markdown`,
           { method: 'POST', version: COMMENTS_VERSION, body: { text: String(body || '') } });
-        return { ok: true };
+        return { ok: true, ...(json?.id != null ? { id: json.id } : {}) };   // the id: Worca's own comment, by id
       } catch (e) { return failure(e); }
     },
     /**
@@ -232,6 +235,11 @@ export function createAzureAutomationHost({ env = () => process.env, fetchHead }
     async ownLogins(repo) {
       const c = parseAzureRepo(repo);
       if (!c) return { logins: [], complete: false };
+      // Cached per organization and credentials: an hour when both were read, five minutes when one could not be.
+      const e = E(); const creds = readAzureCredentials(e);
+      const key = `${c.org.toLowerCase()}|${createHash('sha256').update([creds.read || '', creds.write || '', String(e.WORCA_ADO_BOARDS_TOKEN || '')].join('|')).digest('hex').slice(0, 16)}`;
+      const hit = ownCache.get(key);
+      if (hit && now() < hit.until) return hit.value;
       const url = `https://dev.azure.com/${enc(c.org)}/_apis/connectionData`;
       const who = async (get) => {
         const { json } = await get(url);
@@ -244,7 +252,9 @@ export function createAzureAutomationHost({ env = () => process.env, fetchHead }
       for (const get of [(u) => code('write', u, { version: '7.1-preview.1' }), (u) => wi('write', u, { version: '7.1-preview.1' })]) {
         try { for (const n of await who(get)) out.add(n); } catch { complete = false; }
       }
-      return { logins: [...out], complete };
+      const value = { logins: [...out], complete };
+      ownCache.set(key, { value, until: now() + (complete ? OWN_IDENTITY_TTL_MS : OWN_IDENTITY_RETRY_MS) });
+      return value;
     },
   };
 }

@@ -1270,6 +1270,12 @@ CREATE TABLE IF NOT EXISTS automation_deliveries (
   delivery_id TEXT PRIMARY KEY,
   received_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS automation_posted_comments (
+  repo        TEXT NOT NULL,                         -- lower-case owner/name, or the Azure DevOps repository slug
+  comment_id  TEXT NOT NULL,                         -- the id the host gave the comment Worca posted
+  posted_at   TEXT NOT NULL,
+  PRIMARY KEY (repo, comment_id)
+);
 `;
 
 
@@ -1713,6 +1719,7 @@ const INCREMENTAL_TABLES = {
   automation_events:     AUTOMATIONS_DDL,
   automation_cursors:    AUTOMATIONS_DDL,
   automation_deliveries: AUTOMATIONS_DDL,
+  automation_posted_comments: AUTOMATIONS_DDL,   // the comments Worca posted (comment rounds: Worca's own, by id)
   run_groups:        RUN_GROUPS_DDL,
   run_group_members: RUN_GROUPS_DDL,
   ask_chat_groups:   ASK_CHAT_GROUPS_DDL,      // v76 (#948 s3)

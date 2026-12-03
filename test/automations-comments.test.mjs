@@ -115,11 +115,15 @@ test('isTriggerComment: a trusted author\'s comment; never Worca\'s own, an outs
   assert.equal(isTriggerComment(comment(1, T0, { body: '   ' }), {}, own), false);
 });
 
-test('decide in round mode: closed, own and the label filters still count; the author and the age do not', () => {
+test('decide in round mode: only the age checks are skipped; trust, closed, own and the label filters still count', () => {
   const r = { enabledAt: iso(T0 + 10 * MIN), filter: normalizeFilter({ excludeLabels: ['status: in progress'] }), action: 'run' };
   const ev = issueEvent(REPO, issue(1, { author_association: 'NONE', created_at: iso(T0) }));
   assert.equal(decide(r, ev, { now: T0 + 999 * MIN }).act, false);
-  assert.deepEqual(decide(r, ev, { now: T0 + 999 * MIN, round: true }), { act: true });
+  // An outsider's issue: a round still needs the trigger label on the issue.
+  assert.equal(decide(r, ev, { now: T0 + 999 * MIN, round: true }).reason, 'untrusted-author');
+  assert.deepEqual(decide(r, { ...ev, labels: ['worca'] }, { now: T0 + 999 * MIN, round: true }), { act: true });
+  const trusted = issueEvent(REPO, issue(1, { created_at: iso(T0) }));
+  assert.deepEqual(decide(r, trusted, { now: T0 + 999 * MIN, round: true }), { act: true }, 'before-rule and missed are skipped');
   assert.equal(decide(r, { ...ev, labels: ['Status: In progress'] }, { round: true }).reason, 'filtered');
   assert.equal(decide(r, { ...ev, state: 'closed' }, { round: true }).reason, 'closed');
   assert.equal(baseSubject(`issue:${REPO}#4~r12`), `issue:${REPO}#4`);
@@ -450,7 +454,7 @@ test('security: the conversation names Worca only by author; a pasted marker nev
   const human = conversationText([comment(1, T0, { body: `quoting ${AUTOMATION_MARKER}` })], own);
   assert.match(human, /@carol \(member, carries Worca's marker, not confirmed as written by Worca\), /);
   assert.match(human, /quoting \[marker removed\]/);
-  const real = conversationText([comment(1, T0, { body: `${AUTOMATION_MARKER}\nTriage done`, user: { login: 'Worca-Bot' } })], own);
+  const real = conversationText([comment(1, T0, { body: `${AUTOMATION_MARKER}\nTriage done`, user: { login: 'Worca-Bot', type: 'Bot' } })], own);
   assert.match(real, /Worca \(an earlier round\)/);
   assert.doesNotMatch(real, /marker|worca:automation/);
   assert.match(conversationText([comment(1, T0, { author_association: 'NONE', user: { login: 'dave' } })], own), /@dave \(none\), /);
@@ -553,4 +557,138 @@ test('security: with "push as me" a person\'s own comments still count as theirs
   const text = conversationText([own], { ownLogins: ['worca-bot'] });
   assert.match(text, /@carol \(member\), /);
   assert.doesNotMatch(text, /Worca \(an earlier round\)/);
+});
+
+// ── Review fixes ────────────────────────────────────────────────────────────
+
+test('review: an outsider\'s issue let in by the trigger label does not start once the label is removed during the wait', async () => {
+  const h = harness();
+  rule();
+  const labelled = issue(60, { author_association: 'NONE', user: { login: 'mallory' }, labels: [{ name: 'worca' }] });
+  h.gh.issues.set(60, labelled);
+  await h.engine.handleEvent(issueEvent(REPO, labelled));
+  assert.equal(listEvents()[0].status, 'debouncing');
+  h.gh.issues.set(60, { ...labelled, labels: [] });
+  h.clock.t = T0 + 5 * MIN;
+  await h.engine.tick();
+  assert.equal(h.calls.start.length, 0);
+  assert.equal(listEvents()[0].reason, 'untrusted-author');
+});
+
+test('review: a comment written while the run starts still owes a follow-up (the poll path)', async () => {
+  const h = harness();
+  const r = rule();
+  h.gh.issues.set(61, issue(61));
+  h.gh.comments.push(comment(61, T0 + 90_000));            // read by the run
+  await h.engine.handleEvent(issueEvent(REPO, issue(61)));
+  // The comment below is written after the run read the conversation but before it was stamped as started.
+  const slow = h.deps.startRun;
+  h.deps.startRun = async (body, opts) => { h.clock.t += 2000; return slow(body, opts); };
+  const engine = h.make();
+  h.clock.t = T0 + 4 * MIN;
+  await engine.tick();
+  assert.equal(latestRound(r.id, `issue:${REPO}#61`).activityAt, iso(T0 + 90_000), 'what the run saw: the newest comment it read');
+  const during = comment(61, T0 + 4 * MIN + 1000);
+  assert.equal(await engine.handleComment({ repo: REPO, number: 61, comment: during }, { via: 'poll' }), 1);
+  assert.equal(latestRound(r.id, `issue:${REPO}#61`).followUp, true);
+  // The comment the run already read owes nothing.
+  assert.equal(await engine.handleComment({ repo: REPO, number: 61, comment: h.gh.comments[0] }), 0);
+});
+
+test('review: the newest comments of a long thread, across the last two pages', async () => {
+  const { newestItems } = await import('../src/core/automation-github.mjs');
+  const all = Array.from({ length: 101 }, (_, i) => ({ id: i + 1 }));
+  const calls = [];
+  const ghApi = async ({ path }) => {
+    calls.push(path);
+    const page = Number(/[?&]page=(\d+)/.exec(path)?.[1] || 1);
+    return { ok: true, json: all.slice((page - 1) * 100, page * 100), link: '<https://api.github.com/x?per_page=100&page=2>; rel="last"' };
+  };
+  const out = await newestItems(ghApi, { repo: REPO, path: `repos/${REPO}/issues/1/comments`, want: 30 });
+  assert.deepEqual(out.items.map((c) => c.id), Array.from({ length: 30 }, (_, i) => 72 + i));
+  assert.equal(calls.length, 2, 'the first page doubles as the page before the last');
+  const one = await newestItems(async () => ({ ok: true, json: [{ id: 1 }] }), { repo: REPO, path: 'p', want: 30 });
+  assert.deepEqual(one.items, [{ id: 1 }]);
+  assert.equal((await newestItems(async () => ({ ok: false, error: 'x' }), { repo: REPO, path: 'p' })).ok, false);
+});
+
+test('review: turning comment rounds on again never replays comments from while they were off', async () => {
+  const h = harness();
+  const r = rule();
+  h.gh.issues.set(62, issue(62));
+  await h.engine.scanComments(target(r));                 // nothing to watch yet: the cursor is not even created
+  await h.engine.handleEvent(issueEvent(REPO, issue(62)));
+  await h.engine.scanComments(target(r));                 // first read: stores where it is
+  h.clock.t = T0 + 4 * MIN;
+  await h.engine.tick();
+  h.finish(1);
+  h.clock.t = T0 + 5 * MIN;
+  await h.engine.tick();
+  updateRule(r.id, { enabled: false });
+  h.clock.t = T0 + 30 * MIN;
+  h.gh.comments.push(comment(62, T0 + 20 * MIN));          // written while the rule was off
+  await h.engine.scanComments(target(r));                 // nothing to watch: the cursor moves to now
+  updateRule(r.id, { enabled: true });
+  await h.engine.scanComments(target(r));
+  assert.equal(listEvents().length, 1, 'the old comment is not replayed');
+});
+
+test('review: Worca is named by the ids of the comments it posted; a person\'s own account keeps their name', async () => {
+  const { recordPostedComment, postedCommentIds } = await import('../src/core/automations.mjs');
+  recordPostedComment(REPO, 9001);
+  assert.deepEqual([...postedCommentIds(REPO.toUpperCase(), [9001, 9002, null])], ['9001']);
+  // Worca writes with alice's personal token: her login is in the own set, but only what Worca posted is Worca's.
+  const own = { ownLogins: ['alice'], postedIds: new Set(['9001']) };
+  const text = conversationText([
+    comment(1, T0, { id: 9001, user: { login: 'alice' }, body: `${AUTOMATION_MARKER}\nTriage done` }),
+    comment(1, T0 + MIN, { id: 9002, user: { login: 'alice' }, body: 'I can reproduce it' }),
+  ], own);
+  assert.match(text, /Worca \(an earlier round\)/);
+  assert.match(text, /@alice \(member\), [^\n]*:\n> I can reproduce it/);
+  // A posted comment never triggers, whoever's account posted it.
+  assert.equal(isTriggerComment(comment(1, T0, { id: 9001, user: { login: 'zed' }, body: 'x' }), {}, { ownLogins: ['bot'], postedIds: new Set(['9001']) }), false);
+  // The engine records what it posts.
+  const h = harness();
+  h.deps.host.comment = async (a) => { h.gh.posted.push(a); return { ok: true, json: { id: 777 } }; };
+  const engine = h.make();
+  rule({ action: 'fix', workflowId: null, options: {} });
+  h.deps.openDraftPr = async () => ({ ok: true, url: 'https://github.com/x/pull/1' });
+  h.deps.ensureTemplate = async () => 'wf_tpl_fix';
+  h.gh.issues.set(63, issue(63));
+  await engine.handleEvent(issueEvent(REPO, issue(63)));
+  h.finish(1);
+  await engine.tick();
+  assert.deepEqual([...postedCommentIds(REPO, [777])], ['777']);
+});
+
+test('review: a queued item is judged again before it starts: a skip label added while it waited wins', async () => {
+  const h = harness();
+  rule({ options: {}, limits: { dailyRuns: 10, maxCostUsd: 5, maxConcurrent: 1 }, filter: normalizeFilter({ excludeLabels: ['status: in progress'] }) });
+  h.gh.issues.set(64, issue(64));
+  h.gh.issues.set(65, issue(65));
+  await h.engine.handleEvent(issueEvent(REPO, issue(64)));
+  await h.engine.handleEvent(issueEvent(REPO, issue(65)));
+  assert.equal(listEvents().find((e) => e.number === 65).status, 'queued');
+  h.gh.issues.set(65, issue(65, { labels: [{ name: 'status: in progress' }] }));
+  h.finish(1);
+  await h.engine.tick();
+  await h.engine.tick();
+  assert.equal(h.calls.start.length, 1);
+  assert.equal(listEvents().find((e) => e.number === 65).reason, 'filtered');
+});
+
+test('review: on Azure DevOps a comment starts nothing while Worca\'s identities are not all known', async () => {
+  const AZ = 'dev.azure.com/example-org/example-project/example-repo';
+  const h = harness();
+  h.deps.ownLogins = async () => ({ logins: ['worca@example.com'], complete: false });
+  const engine = h.make();
+  const r = createRule({ projectKey: 'proj-az', projectDir: '/repo', repo: AZ, event: 'issue.opened', action: 'run', workflowId: 'wf_default',
+    options: { comments: true }, now: T0 });
+  getDb().prepare(`INSERT INTO automation_events (id, rule_id, project_key, repo, subject, kind, number, url, title, author, action, via, status,
+      started_at, run_id, activity_at, created_at, updated_at) VALUES ('aev_az', ?, 'proj-az', ?, ?, 'issue', 5, '', '', 'alice', 'run', 'poll', 'done',
+      ?, 'run-x', ?, ?, ?)`).run(r.id, AZ, `issue:${AZ}#5`, iso(T0), iso(T0), iso(T0), iso(T0));
+  const c = { body: 'No marker survives here', user: { login: 'worca@example.com x' }, author_association: 'MEMBER', created_at: iso(T0 + 9 * MIN) };
+  assert.equal(await engine.handleComment({ repo: AZ, number: 5, comment: c }), 0);
+  h.deps.ownLogins = async () => ({ logins: ['worca@example.com'], complete: true });
+  assert.equal(await h.make().handleComment({ repo: AZ, number: 5, comment: c }), 1);
 });

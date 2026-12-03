@@ -107,11 +107,14 @@ A rule that re-runs on comments treats the conversation on an issue as part of t
   **Also trust these logins**. Worca's own comments (written by Worca's own login), comments by anyone else, and
   `/worca approve` never count, and neither do comments by bots or GitHub Apps. Whose comment it is comes from its
   author, never from its text: a person who pastes Worca's marker into a comment is still that person. Worca knows its
-  own identities per repository: the login behind each credential it uses (the read and the write token, or the `gh`
+  own comments by the ids of the comments it posted, and its identities per repository: the login behind each
+  credential it uses (the read and the write token, or the `gh`
   login), or its GitHub App's `<slug>[bot]`; on Azure DevOps the Code and the Boards token's accounts. They are looked
   up with Worca's own credentials only, never a person's, once an hour per repository (every five minutes while one of
   them could not be read, and at once after a credential changes). A comment carrying Worca's marker starts a round
-  only while every one of those identities is known, so a reply of Worca's can never start the next round. With
+  only while every one of those identities is known, so a reply of Worca's can never start the next round. On Azure
+  DevOps, where a work item comment may not keep the marker and every commenter is a member, no comment starts a round
+  until both of Worca's accounts are known. With
   **push as me** on, Worca may write as a person, so a comment carrying the marker never starts a round; that person's
   own comments still count as theirs. The trigger label vouches for the issue, not for whoever comments on
   it. On Azure DevOps every commenter is a project member.
@@ -123,14 +126,19 @@ A rule that re-runs on comments treats the conversation on an issue as part of t
 - **Wait for quiet.** A new issue, and the round a comment asks for, start only once the issue has had no new activity
   (the issue opened, or a trusted comment) for the rule's debounce time, 3 minutes by default. Each trusted comment in
   that time moves the start back. Activity shows the item as **Waiting for quiet** meanwhile. When it is due, Worca
-  reads the issue again: a closed issue, or one that now carries a skip label (**Only with these labels** /
-  `excludeLabels`), is skipped, so a skip label always wins. Then the rule's limits apply as for any event.
+  reads the issue again: a closed issue, one that now carries a skip label (`excludeLabels`), or one whose author is not
+  trusted and whose trigger label was removed meanwhile, is skipped, so a skip label always wins and a removed trigger
+  label takes its go-ahead back. Then the rule's limits apply as for any event, and an item that waits over a limit is
+  judged the same way again when it starts.
 - **One run at a time, one follow-up.** A comment while the issue's run is in progress never starts a second run. It
   owes exactly **one** follow-up round, however many comments arrive during the run; the follow-up waits for quiet from
-  the newest of them. A comment written before the run started is already in what the run read and owes nothing.
-- **The run reads the conversation.** Worca reads the issue's newest comments (up to 30, each cut at 3,000 characters,
+  the newest of them. A comment the run read owes nothing; one written while the run starts owes the follow-up (what a run has seen is the newest
+  comment it read).
+- **The run reads the conversation.** Worca reads the issue's newest comments (up to 30, from the last pages of a long
+  thread, each cut at 3,000 characters,
   about 20,000 in all) and puts them in the task, oldest first, quoted as untrusted text with who wrote them. Worca's own
-  answers from earlier rounds (comments by Worca's own login) are named as such; every other comment shows its real
+  answers from earlier rounds (comments it posted, known by their ids, or by its bot or App login) are named as such;
+  when Worca writes with a person's own account, that person's own comments keep their name; every other comment shows its real
   author and association, an author the rule does not trust is called an untrusted commenter, and a marker pasted into
   a comment shows as `[marker removed]`, the comment named as carrying Worca's marker but not confirmed as written by Worca. Agents still never get a GitHub credential.
 - **Each round is its own row** in Activity ("round 2", "round 3"), counts toward the rule's runs per day, and names the
@@ -192,7 +200,8 @@ None of them has a Clarify step: nobody is watching an event run.
 
 - **Local install (polling).** Worca checks each repository that has an enabled rule once a minute, using
   conditional requests and a stored cursor (and, for rules that re-run on comments, the repository's new issue
-  comments from a cursor of their own, which also starts where it is: old comments are never replayed); a workspace rule adds every member's repository, each with its own
+  comments from a cursor of their own, which also starts where it is and stays at "now" while no comment rule has anything
+  to watch: old comments are never replayed, also after a rule is turned on again); a workspace rule adds every member's repository, each with its own
   cursor, and a repository is read once however many rules watch it. A project with no rules polls nothing.
 - **Hosted (webhooks).** Set `WORCA_GH_WEBHOOK_SECRET` and point a GitHub webhook at
   `https://<your worca>/api/ingress/github` with the same secret (content type `application/json`;
