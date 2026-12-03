@@ -3,7 +3,8 @@
 // A rule says "when <event> in <project> matches <filter>, do <action>". A rule's scope is a project (its one
 // repository) or a workspace (every member's repository): for an issue a workspace rule starts a WORKSPACE run, and
 // where both scopes have rules for an event in one repository the workspace's win for that event. Two events today:
-//   issue.opened   a new issue (a label added later re-checks a skipped one: the trigger label path)
+//   issue.opened   a new issue (a label added later re-checks a skipped one: the trigger label path); a rule with
+//                  `options.comments` also takes a trusted author's new comment on an issue it has handled as a new round
 //   pr.opened      a pull request opened or marked ready (a review rule also sees each new head)
 // Four actions:
 //   run       start the rule's workflow with the issue or PR as the run's task and source
@@ -14,6 +15,9 @@
 // Delivery: the server polls each repository that has a rule (conditional requests, a stored cursor) and, when a
 // webhook secret is set, also takes signed webhooks on /api/ingress/github. Both paths feed handleEvent, and one
 // row per (rule, subject) in automation_events makes a restart, a missed poll or a webhook replay start nothing twice.
+// A comment round is a row of its own (subject `<item>~r<n>`); a rule with a debounce holds an item in `debouncing`
+// until it has been quiet for that long (due_at), and a comment during a run sets the row's follow_up flag: exactly
+// one more round once the run ends.
 //
 // Every side effect is injected (createAutomationEngine deps), so the server owns the IO, like pr-watch.mjs.
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -60,6 +64,17 @@ const RETRYABLE_SKIPS = new Set(['untrusted-author', 'label-stale', 'draft', 'fi
 /** Triage skips, looked at again only once the issue carries a bug or feature signal (a label or type). */
 const TRIAGE_SKIPS = new Set(['question', 'needs-info']);
 const APPROVE_RE = /^\s*\/worca\s+approve\b/im;
+/** A rule that re-runs on comments waits this long without new activity before a run starts (its own `debounceMinutes`
+ *  wins). A rule without comment rounds starts at once unless it sets a debounce of its own. */
+export const DEFAULT_DEBOUNCE_MINUTES = 3;
+export const DEBOUNCE_RANGE = Object.freeze({ min: 0, max: 60 });
+/** Statuses that end a round: a comment after one opens the next round, a follow-up owed by one is settled. */
+const ROUND_DONE = new Set(['done', 'failed', 'skipped']);
+const ROUND_RE = /~r(\d+)$/;
+/** The item a (round) subject is about: `issue:o/r#4~r2` → `issue:o/r#4`. */
+export const baseSubject = (subject) => String(subject || '').replace(ROUND_RE, '');
+/** A subject's round: 0 for the first look at an item, n for the n-th round a comment started. */
+export const roundOf = (subject) => Number(ROUND_RE.exec(String(subject || ''))?.[1] || 0);
 const json = (v, fallback) => { try { return v == null ? fallback : JSON.parse(v); } catch { return fallback; } };
 /** The code host of a rule's repository: an Azure DevOps one is stored as `dev.azure.com/<org>/<project>/<repo>`
  *  (its remote slug), a GitHub one as `owner/name`. */
@@ -79,6 +94,7 @@ function ruleOf(r) {
     id: r.id, scope: r.scope === 'workspace' ? 'workspace' : 'project', workspaceId: r.workspace_id || null,
     projectKey: r.project_key, projectDir: r.project_dir, repo: r.repo, event: r.event, action: r.action,
     workflowId: r.workflow_id || null, filter: json(r.filter, {}), limits: { ...limitsFor(r.scope), ...json(r.limits, {}) },
+    options: normalizeOptions(json(r.options, {})),
     guardrailsId: r.guardrails_id || DEFAULT_GUARDRAILS, origin: r.origin, enabled: !!r.enabled, enabledAt: r.enabled_at,
     createdBy: r.created_by || null, createdAt: r.created_at, updatedAt: r.updated_at,
   };
@@ -97,6 +113,43 @@ export function normalizeFilter(raw = {}) {
     triggerLabel: trigger,
     allowLogins: cleanList(f.allowLogins, 50).map((s) => s.replace(/^@/, '').slice(0, 39)),
   };
+}
+
+/** Shape-check a rule's options: { comments, debounceMinutes }. `comments`: a trusted author's new comment on an issue
+ *  the rule has handled starts a new round. `debounceMinutes`: null = the default (DEFAULT_DEBOUNCE_MINUTES with
+ *  comments, else none); a number outside DEBOUNCE_RANGE is dropped to the default. */
+export function normalizeOptions(raw = {}) {
+  const o = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const n = o.debounceMinutes === null || o.debounceMinutes === undefined || o.debounceMinutes === '' ? NaN : Number(o.debounceMinutes);
+  return {
+    comments: o.comments === true,
+    debounceMinutes: Number.isFinite(n) && n >= DEBOUNCE_RANGE.min && n <= DEBOUNCE_RANGE.max ? Math.round(n * 10) / 10 : null,
+  };
+}
+/** Why an options body is refused for a rule of this event and action, or null. */
+export function optionsError(raw, { event, action } = {}) {
+  if (raw == null) return null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) return 'options must be an object';
+  if (raw.comments !== undefined && typeof raw.comments !== 'boolean') return 'options.comments must be true or false';
+  if (raw.comments === true && !(event === 'issue.opened' && action === 'run')) {
+    return 'options.comments works on "Issue opened" rules that run a workflow';
+  }
+  const d = raw.debounceMinutes;
+  if (d !== undefined && d !== null && d !== '') {
+    const n = Number(d);
+    if (!Number.isFinite(n) || n < DEBOUNCE_RANGE.min || n > DEBOUNCE_RANGE.max) {
+      return `options.debounceMinutes must be between ${DEBOUNCE_RANGE.min} and ${DEBOUNCE_RANGE.max}`;
+    }
+    if (event !== 'issue.opened') return 'options.debounceMinutes works on "Issue opened" rules';
+  }
+  return null;
+}
+/** How long an item of this rule must be quiet before its run starts, in ms (0: start at once). */
+export function debounceMsOf(rule) {
+  const o = rule?.options || {};
+  if (rule?.event && rule.event !== 'issue.opened') return 0;
+  const min = typeof o.debounceMinutes === 'number' ? o.debounceMinutes : o.comments ? DEFAULT_DEBOUNCE_MINUTES : 0;
+  return Math.max(0, min) * 60_000;
 }
 
 /** Shape-check a rule's limits; a bad number keeps the default (a workspace rule's: DEFAULT_WORKSPACE_LIMITS). */
@@ -149,8 +202,11 @@ export function validateRule(body = {}, { scope = 'project' } = {}) {
   if (b.guardrailsId != null && (typeof b.guardrailsId !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(b.guardrailsId))) {
     return { ok: false, error: 'guardrailsId is not valid' };
   }
+  const oe = optionsError(b.options, { event: b.event, action: b.action });
+  if (oe) return { ok: false, error: oe };
   return { ok: true, rule: {
     event: b.event, action: b.action, workflowId, filter: normalizeFilter(b.filter), limits: normalizeLimits(b.limits, limitsFor(scope)),
+    options: normalizeOptions(b.options),
     guardrailsId: typeof b.guardrailsId === 'string' && b.guardrailsId ? b.guardrailsId : DEFAULT_GUARDRAILS,
     enabled: b.enabled !== false,
   } };
@@ -178,10 +234,11 @@ export function createRule({ projectKey, projectDir, repo, workspaceId = null, o
   const at = nowIso(now);
   const scope = workspaceId ? 'workspace' : 'project';
   getDb().prepare(`INSERT INTO automation_rules (id, scope, workspace_id, project_key, project_dir, repo, event, action, workflow_id, filter, limits,
-      guardrails_id, origin, enabled, enabled_at, created_by, created_at, updated_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, scope, workspaceId, workspaceId ? workspaceOwnerKey(workspaceId) : projectKey,
+      options, guardrails_id, origin, enabled, enabled_at, created_by, created_at, updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, scope, workspaceId, workspaceId ? workspaceOwnerKey(workspaceId) : projectKey,
     workspaceId ? projectDir || '' : projectDir, workspaceId ? null : repo, fields.event, fields.action, fields.workflowId || null,
     JSON.stringify(fields.filter || normalizeFilter()), JSON.stringify(fields.limits || normalizeLimits({}, limitsFor(scope))),
+    JSON.stringify(normalizeOptions(fields.options)),
     fields.guardrailsId || DEFAULT_GUARDRAILS, origin, fields.enabled === false ? 0 : 1, at, createdBy, at, at);
   return getRule(id);
 }
@@ -195,6 +252,7 @@ export function updateRule(id, patch = {}, { now = Date.now() } = {}) {
   if (patch.workflowId !== undefined) set('workflow_id', patch.workflowId || null);
   if (patch.filter !== undefined) set('filter', JSON.stringify(normalizeFilter(patch.filter)));
   if (patch.limits !== undefined) set('limits', JSON.stringify(normalizeLimits(patch.limits, limitsFor(cur.scope))));
+  if (patch.options !== undefined) set('options', JSON.stringify(normalizeOptions({ ...cur.options, ...(patch.options || {}) })));
   if (patch.guardrailsId !== undefined) set('guardrails_id', patch.guardrailsId || DEFAULT_GUARDRAILS);
   if (patch.enabled !== undefined) {
     set('enabled', patch.enabled ? 1 : 0);
@@ -274,6 +332,7 @@ function eventOf(r) {
     url: r.url, title: r.title, author: r.author, headSha: r.head_sha || null, action: r.action, phase: r.phase || null,
     via: r.via, status: r.status, reason: r.reason || null, runId: r.run_id || null, pipelineId: r.pipeline_id || null,
     prUrl: r.pr_url || null, prs: json(r.prs, null), posted: !!r.posted, startedAt: r.started_at || null, approvedBy: r.approved_by || null, costUsd: r.cost_usd ?? null,
+    dueAt: r.due_at || null, activityAt: r.activity_at || null, followUp: !!r.follow_up, round: roundOf(r.subject),
     createdAt: r.created_at, updatedAt: r.updated_at,
   };
 }
@@ -302,11 +361,12 @@ function seenBefore(ruleId, subject) {
 
 export function updateEvent(id, patch = {}, { now = Date.now() } = {}) {
   const cols = { status: 'status', reason: 'reason', runId: 'run_id', pipelineId: 'pipeline_id', phase: 'phase', prUrl: 'pr_url',
-    prs: 'prs', posted: 'posted', approvedBy: 'approved_by', costUsd: 'cost_usd', action: 'action', startedAt: 'started_at' };
+    prs: 'prs', posted: 'posted', approvedBy: 'approved_by', costUsd: 'cost_usd', action: 'action', startedAt: 'started_at',
+    dueAt: 'due_at', activityAt: 'activity_at', followUp: 'follow_up' };
   const sets = []; const args = [];
   for (const [k, col] of Object.entries(cols)) if (Object.hasOwn(patch, k)) {
     sets.push(`${col} = ?`);
-    args.push(k === 'posted' ? (patch[k] ? 1 : 0) : k === 'prs' ? (patch[k] ? JSON.stringify(patch[k]) : null) : patch[k] ?? null);
+    args.push(k === 'posted' || k === 'followUp' ? (patch[k] ? 1 : 0) : k === 'prs' ? (patch[k] ? JSON.stringify(patch[k]) : null) : patch[k] ?? null);
   }
   if (!sets.length) return getEvent(id);
   sets.push('updated_at = ?'); args.push(nowIso(now), id);
@@ -319,23 +379,89 @@ export function updateEvent(id, patch = {}, { now = Date.now() } = {}) {
  * later look may lift is re-claimed in place; anything else (started, done, a permanent skip) answers null: never
  * twice. Returns { event, fresh } — `fresh` is false for a re-claim, so a repeated skip is not logged again.
  */
-export function claimEvent(rule, ev, { via, status, reason = null, now = Date.now() }) {
+export function claimEvent(rule, ev, { via, status, reason = null, dueAt = null, activityAt = null, now = Date.now() }) {
   return tx(() => {
     const cur = getDb().prepare('SELECT * FROM automation_events WHERE rule_id = ? AND subject = ?').get(rule.id, ev.subject);
     const at = nowIso(now);
     if (!cur) {
       const id = `aev_${randomUUID().slice(0, 12)}`;
       getDb().prepare(`INSERT INTO automation_events (id, rule_id, project_key, repo, subject, kind, number, url, title, author, head_sha,
-          action, phase, via, status, reason, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+          action, phase, via, status, reason, due_at, activity_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(id, rule.id, rule.projectKey, ev.repo, ev.subject, ev.kind, ev.number, ev.url, String(ev.title || '').slice(0, 300),
-          ev.author || null, ev.headSha || null, rule.action, null, via, status, reason, at, at);
+          ev.author || null, ev.headSha || null, rule.action, null, via, status, reason, dueAt, activityAt, at, at);
       return { event: getEvent(id), fresh: true };
     }
     if (cur.status !== 'skipped' || !RETRYABLE_SKIPS.has(cur.reason)) return null;
     if (status === 'skipped' && cur.reason === reason) return { event: eventOf(cur), fresh: false, same: true };
-    getDb().prepare('UPDATE automation_events SET status = ?, reason = ?, via = ?, title = ?, head_sha = ?, updated_at = ? WHERE id = ?')
-      .run(status, reason, via, String(ev.title || '').slice(0, 300), ev.headSha || null, at, cur.id);
+    getDb().prepare('UPDATE automation_events SET status = ?, reason = ?, via = ?, title = ?, head_sha = ?, due_at = ?, activity_at = COALESCE(?, activity_at), updated_at = ? WHERE id = ?')
+      .run(status, reason, via, String(ev.title || '').slice(0, 300), ev.headSha || null, dueAt, activityAt, at, cur.id);
     return { event: getEvent(cur.id), fresh: false };
+  });
+}
+
+/** The newest row of an item for one rule: its latest comment round, else its first look. Null: never seen. */
+export function latestRound(ruleId, subject) {
+  const base = baseSubject(subject);
+  return eventOf(getDb().prepare(`SELECT * FROM automation_events WHERE rule_id = ? AND (subject = ? OR subject LIKE ? ESCAPE '\\')
+      ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(ruleId, base, `${base.replace(/[\\%_]/g, (c) => `\\${c}`)}~r%`));
+}
+
+/**
+ * A trusted comment (created at `atMs`) on an item `rule` has handled. Synchronous and in one transaction, so a webhook
+ * and a poll that both see the comment change the store once: a comment no newer than the row's activity_at is
+ * already accounted for. → { kind, event } | null (nothing to do)
+ *   extended    the item is waiting for quiet: its due time moves to the comment + the debounce
+ *   queued      it waits over a limit: the run reads the issue fresh when it starts, nothing changes
+ *   follow-up   a run is in progress: exactly one more round after it (follow_up, however many comments come)
+ *   round       the last round ended: a new round row waits for quiet
+ */
+export function commentActivity(rule, subject, atMs, { via = 'poll', author = null, now = Date.now() } = {}) {
+  return tx(() => {
+    const cur = latestRound(rule.id, subject);
+    if (!cur) return null;
+    const seen = Date.parse(cur.activityAt || cur.startedAt || cur.createdAt || '');
+    if (Number.isFinite(seen) && atMs <= seen) return null;
+    const at = nowIso(now); const act = nowIso(atMs); const debounce = debounceMsOf(rule);
+    const set = (sql, ...args) => getDb().prepare(`UPDATE automation_events SET ${sql}, updated_at = ? WHERE id = ?`).run(...args, at, cur.id);
+    if (cur.status === 'debouncing') {
+      const due = Math.max(Date.parse(cur.dueAt || '') || 0, atMs + debounce);
+      set('due_at = ?, activity_at = ?', nowIso(due), act);
+      return { kind: 'extended', event: getEvent(cur.id) };
+    }
+    if (cur.status === 'queued') { set('activity_at = ?', act); return { kind: 'queued', event: getEvent(cur.id) }; }
+    if (cur.status === 'starting' || cur.status === 'running') {
+      set('follow_up = 1, activity_at = ?', act);
+      return { kind: 'follow-up', event: getEvent(cur.id) };
+    }
+    if (!ROUND_DONE.has(cur.status)) return null;   // awaiting-approval: the plan waits for /worca approve, not a new round
+    const next = insertRound(rule, cur, { via, author, dueMs: atMs + debounce, activityMs: atMs, now });
+    return next ? { kind: 'round', event: next } : null;
+  });
+}
+
+/** The next round row after `cur` (inside the caller's transaction): waiting for quiet until `dueMs`. INSERT OR IGNORE:
+ *  a round is created once however often it is asked for. */
+function insertRound(rule, cur, { via, author = null, dueMs, activityMs, now }) {
+  const subject = `${baseSubject(cur.subject)}~r${roundOf(cur.subject) + 1}`;
+  const id = `aev_${randomUUID().slice(0, 12)}`; const at = nowIso(now);
+  const r = getDb().prepare(`INSERT OR IGNORE INTO automation_events (id, rule_id, project_key, repo, subject, kind, number, url, title, author,
+      action, via, status, reason, due_at, activity_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'debouncing','comment',?,?,?,?)`)
+    .run(id, cur.ruleId, cur.projectKey, cur.repo, subject, cur.kind, cur.number, cur.url, cur.title || '', author || cur.author || null,
+      rule.action, via, nowIso(dueMs), nowIso(activityMs), at, at);
+  return r.changes === 1 ? getEvent(id) : null;
+}
+
+/** A round that ended with a follow-up owed (a comment came in during its run): the next round, once, waiting for quiet
+ *  from the newest comment. → the new round's event | null. */
+export function settleFollowUp(eventId, { now = Date.now() } = {}) {
+  return tx(() => {
+    const cur = getEvent(eventId);
+    if (!cur || !cur.followUp || !ROUND_DONE.has(cur.status)) return null;
+    getDb().prepare('UPDATE automation_events SET follow_up = 0, updated_at = ? WHERE id = ?').run(nowIso(now), cur.id);
+    const rule = getRule(cur.ruleId);
+    if (!rule || !rule.enabled) return null;
+    const last = Date.parse(cur.activityAt || '') || now;
+    return insertRound(rule, cur, { via: cur.via, dueMs: last + debounceMsOf(rule), activityMs: last, now });
   });
 }
 
@@ -511,24 +637,42 @@ export function memberForEvent(members = [], ev) {
  *   ownLogins  logins that are Worca itself (the credential's account, the App's bot)
  *   isOwnPr    true for a PR a Worca run opened
  *   seen       this rule already has a row for the subject (a skip being looked at again)
+ *   round      a look again before a run this rule already decided to start (a debounced item, a comment's round): the
+ *              item is not news, and a trusted author asked for it, so only closed, own and the label filters count
  */
-export function decide(rule, ev, { now = Date.now(), ownLogins = [], isOwnPr = false, seen = false } = {}) {
+export function decide(rule, ev, { now = Date.now(), ownLogins = [], isOwnPr = false, seen = false, round = false } = {}) {
   const skip = (reason) => ({ act: false, reason, retry: RETRYABLE_SKIPS.has(reason) });
   if (ev.state && ev.state !== 'open') return skip('closed');
   const body = String(ev.body || '');
   const own = new Set(ownLogins.filter(Boolean).map((s) => s.toLowerCase()));
   if (body.includes(AUTOMATION_MARKER) || body.includes(WATCH_MARKER) || isOwnPr || (ev.author && own.has(ev.author.toLowerCase()))) return skip('own');
   const created = Date.parse(ev.createdAt || '');
-  if (Number.isFinite(created) && Date.parse(rule.enabledAt) > created) return skip('before-rule');
+  if (!round && Number.isFinite(created) && Date.parse(rule.enabledAt) > created) return skip('before-rule');
   // Missed counts at first sight only: a maintainer labelling an issue Worca already skipped is a go-ahead, not a backlog.
-  if (!seen && Number.isFinite(created) && now - created > MISSED_GRACE_MS) return skip('missed');
+  if (!seen && !round && Number.isFinite(created) && now - created > MISSED_GRACE_MS) return skip('missed');
   const labels = new Set(ev.labels.map((l) => l.toLowerCase()));
   const f = rule.filter || {};
   if ((f.excludeLabels || []).some((l) => labels.has(l.toLowerCase()))) return skip('filtered');
   if ((f.labels || []).length && !f.labels.some((l) => labels.has(l.toLowerCase()))) return skip('filtered');
   if (ev.kind === 'pr' && ev.draft && rule.action === 'review') return skip('draft');
-  if (!isTrusted(ev, f)) return skip('untrusted-author');
+  if (!round && !isTrusted(ev, f)) return skip('untrusted-author');
   return { act: true };
+}
+
+/**
+ * Does this issue comment start a round of a rule with comment rounds on? A trusted author's (OWNER, MEMBER or
+ * COLLABORATOR, or a login on the rule's allowlist) new comment that is not Worca's own (its marker, Watch PR's, or one
+ * of Worca's logins) and not a `/worca approve` (the approval path reads those). The trigger label does not make a
+ * commenter trusted: it vouches for the issue, not for whoever writes on it.
+ */
+export function isTriggerComment(comment, filter = {}, { ownLogins = [] } = {}) {
+  const body = String(comment?.body || '');
+  if (!body.trim() || body.includes(AUTOMATION_MARKER) || body.includes(WATCH_MARKER) || APPROVE_RE.test(body)) return false;
+  const login = String(comment?.user?.login || '').toLowerCase();
+  if (login && ownLogins.some((l) => l && l.toLowerCase() === login)) return false;
+  if (comment?.user?.type === 'Bot' && !login) return false;
+  if (TRUSTED_ASSOCIATIONS.includes(String(comment?.author_association || '').toUpperCase())) return true;
+  return !!login && (filter.allowLogins || []).some((l) => l.toLowerCase() === login);
 }
 
 /** OWNER, MEMBER or COLLABORATOR (Watch PR's rule), a login on the rule's allowlist, or the trigger label. */
@@ -576,6 +720,8 @@ const SKIP_WORDS = Object.freeze({
   'label-stale': 'a push came after the trigger label was added. A maintainer can add the label again to let the new head start',
   question: 'triage read it as a question. Worca commented and started no run',
   'needs-info': 'triage could not tell a bug from a feature. Worca asked for details and started no run',
+  comment: 'a trusted comment asked for another round. It starts once the issue has been quiet for the rule\'s debounce time',
+  'rule-off': 'the rule was turned off',
 });
 export const skipWords = (reason) => SKIP_WORDS[reason] || reason || 'skipped';
 
@@ -851,7 +997,10 @@ export function createAutomationEngine(deps = {}) {
     catch (err) { out = { status: 500, body: { error: err?.message || String(err) } }; }
     if (out?.status !== 200 || !out.body?.runId) return fail(event, rule, 'start-refused', out?.body?.error || `HTTP ${out?.status}`);
     // A propose run's phase is its triage (bug | feature) until it is approved; the fix run's is `fix`.
-    const next = upd(event.id, { status: 'starting', reason: null, runId: out.body.runId, pipelineId: out.body.pipelineId || null, posted: false, startedAt: nowIso(now()),
+    // A comment from before the start is in the issue the run reads: only a later one owes a follow-up round.
+    const startedAt = nowIso(now());
+    const activityAt = event.activityAt && Date.parse(event.activityAt) > now() ? event.activityAt : startedAt;
+    const next = upd(event.id, { status: 'starting', reason: null, runId: out.body.runId, pipelineId: out.body.pipelineId || null, posted: false, startedAt, activityAt,
       ...(action === 'fix' && rule.action === 'propose' ? { phase: 'fix' } : rule.action === 'propose' ? { phase: triage?.kind || 'bug' } : {}) });
     notify('started', next, rule, `${titles[action]} started (${ev.kind === 'pr' ? 'PR' : 'issue'} #${ev.number}, opened by @${ev.author || 'unknown'}).`);
     changed();
@@ -927,6 +1076,9 @@ export function createAutomationEngine(deps = {}) {
   }
 
   async function handleOne(rule, ev, { via, own, isOwnPr }) {
+    const debounce = ev.kind === 'issue' ? debounceMsOf(rule) : 0;
+    // Once a comment has started a round, comments drive the item: a label or a reopen is not a new first look.
+    if (rule.options?.comments && ev.kind === 'issue' && roundOf(latestRound(rule.id, ev.subject)?.subject) > 0) return null;
     // Triaged as a question or unclear: nothing new until the issue gets a bug or feature label or type.
     if (rule.action === 'propose') {
       const prev = eventOf(getDb().prepare('SELECT * FROM automation_events WHERE rule_id = ? AND subject = ?').get(rule.id, ev.subject));
@@ -952,6 +1104,17 @@ export function createAutomationEngine(deps = {}) {
       if (c && !c.same) { notify('skipped', c.event, rule, `Skipped ${ev.kind === 'pr' ? 'PR' : 'issue'} #${ev.number} · ${skipWords(d.reason)}.`); changed(); }
       return c?.event || null;
     }
+    // A debounce: the item waits until it has been quiet that long (its opening, or the label that let it in, counts as
+    // activity); the limits are checked when it is due (startDue).
+    if (debounce > 0) {
+      const seen = seenBefore(rule.id, ev.subject);
+      const created = Date.parse(ev.createdAt || '');
+      const act = !seen && Number.isFinite(created) ? Math.min(created, now()) : now();
+      const c = claimEvent(rule, ev, { via, status: 'debouncing', reason: null, dueAt: nowIso(act + debounce), activityAt: nowIso(act), now: now() });
+      if (!c) return null;
+      changed();
+      return c.event;
+    }
     const cap = limitDecision(rule, { startedToday: runsStartedSince(rule.id, dayStart()), liveInProject: liveRunsInProject(rule.projectKey) });
     // A limit queues the event; only a full queue (a flood) skips it.
     if (cap && queuedForRule(rule.id) >= MAX_QUEUED_PER_RULE) {
@@ -965,6 +1128,98 @@ export function createAutomationEngine(deps = {}) {
     return start(rule, c.event, ev);
   }
 
+  /**
+   * Items that have been quiet for their rule's debounce time (status debouncing, due_at passed), soonest first. Each is
+   * read again: closed, or a skip label added meanwhile, skips it (skip labels win); else it starts, or waits in the
+   * queue over a limit. The claim is conditional on the due time it read, so a comment that moved it meanwhile wins.
+   */
+  async function startDue() {
+    const due = getDb().prepare("SELECT * FROM automation_events WHERE status = 'debouncing' AND due_at <= ? ORDER BY due_at, rowid LIMIT 200")
+      .all(nowIso(now())).map(eventOf);
+    for (const event of due) {
+      const stored = getRule(event.ruleId);
+      const settle = (status, reason) => getDb().prepare(`UPDATE automation_events SET status = ?, reason = ?, updated_at = ?
+          WHERE id = ? AND status = 'debouncing' AND due_at = ?`).run(status, reason, nowIso(now()), event.id, event.dueAt).changes === 1;
+      if (!stored || !stored.enabled) { settle('skipped', 'rule-off'); changed(); continue; }
+      const rule = await scoped(stored, event.repo);
+      const ev = await readSubject(rule, event);
+      if (!ev) continue;                                     // the host could not be read: the next tick tries again
+      const d = decide(rule, ev, { now: now(), ownLogins: await ownLogins(event.repo), seen: true, round: true });
+      if (!d.act) {
+        if (settle('skipped', d.reason) && d.reason !== 'closed') notify('skipped', getEvent(event.id), rule, `Skipped issue #${event.number} · ${skipWords(d.reason)}.`);
+        changed(); continue;
+      }
+      const cap = limitDecision(rule, { startedToday: runsStartedSince(rule.id, dayStart()), liveInProject: liveRunsInProject(rule.projectKey) });
+      if (cap && queuedForRule(rule.id) >= MAX_QUEUED_PER_RULE) {
+        if (settle('skipped', 'queue-full')) notify('skipped', getEvent(event.id), rule, `Skipped issue #${event.number} · ${skipWords('queue-full')}.`);
+        changed(); continue;
+      }
+      if (!settle(cap ? 'queued' : 'starting', cap ? cap.reason : null)) continue;
+      if (cap) { notify('queued', getEvent(event.id), rule, `Queued issue #${event.number} · ${skipWords(cap.reason)}.`); changed(); continue; }
+      // A comment's round is started by the commenter.
+      await start(rule, getEvent(event.id), ev, { by: event.round > 0 && event.author ? byOf(event.repo, event.author) : null });
+    }
+  }
+
+  /** Rounds that ended with a follow-up owed: the next round, once each. */
+  function settleFollowUps() {
+    const owed = getDb().prepare(`SELECT id FROM automation_events WHERE follow_up = 1 AND status IN ('done','failed','skipped') LIMIT 200`).all();
+    for (const { id } of owed) {
+      const next = settleFollowUp(id, { now: now() });
+      if (next) { notify('queued', next, getRule(next.ruleId), `Another round for issue #${next.number}: a comment came in during the run.`); changed(); }
+    }
+  }
+
+  /**
+   * A new issue comment (webhook or poll) against the rules with comment rounds that cover its repository. Approvals are
+   * read elsewhere; only a trusted author's comment counts (isTriggerComment). → how many rules it moved.
+   */
+  async function handleComment({ repo, number, comment }, { via = 'poll' } = {}) {
+    if (!repo || !Number.isFinite(Number(number)) || !comment) return 0;
+    const ev0 = { kind: 'issue', event: 'issue.opened', repo, number: Number(number), subject: `issue:${repo}#${Number(number)}` };
+    const rules = (await rulesFor(ev0)).filter((x) => x.rule.options?.comments);
+    if (!rules.length) return 0;
+    const own = await ownLogins(repo);
+    const at = Date.parse(comment.created_at || '');
+    let n = 0;
+    for (const { rule, repo: r } of rules) {
+      if (!isTriggerComment(comment, rule.filter, { ownLogins: own })) continue;
+      const res = commentActivity(rule, subjectFor(rule, { ...ev0, repo: r }), Number.isFinite(at) ? at : now(),
+        { via, author: comment.user?.login || null, now: now() });
+      if (!res) continue;
+      n++;
+      if (res.kind === 'round') notify('queued', res.event, rule, `Comment by @${comment.user?.login || 'unknown'} on issue #${ev0.number} · another round once it is quiet.`);
+      changed();
+    }
+    return n;
+  }
+
+  /** Issue numbers a repository's comment rounds can touch: the items its comment rules have rows for (newest first). */
+  function commentNumbers(repo) {
+    const ids = listRules({ enabledOnly: true }).filter((r) => r.options?.comments).map((r) => r.id);
+    if (!ids.length) return [];
+    return getDb().prepare(`SELECT DISTINCT number FROM automation_events WHERE kind = 'issue' AND lower(repo) = lower(?)
+        AND rule_id IN (${ids.map(() => '?').join(',')}) ORDER BY updated_at DESC LIMIT 200`).all(repo, ...ids).map((x) => x.number);
+  }
+
+  /** New comments in one repository for comment rounds, from their own cursor. The first read only stores where it is. */
+  async function scanComments(target) {
+    const numbers = commentNumbers(target.repo);
+    if (!numbers.length) return;
+    const key = target.cursorKey || target.projectKey;
+    const cur = getCursor(key, 'issue-comments');
+    if (!cur?.since) { setCursor(key, 'issue-comments', { since: nowIso(now()) }); return; }
+    const r = await H(target.repo).listComments({ projectDir: target.projectDir, repo: target.repo, since: cur.since, numbers });
+    if (!r?.ok) return;
+    let max = cur.since;
+    for (const c of r.items || []) {
+      if (c.updated_at && Date.parse(c.updated_at) > Date.parse(max)) max = c.updated_at;
+      const number = Number(String(c.issue_url || '').split('/').pop());
+      if (Number.isFinite(number)) await handleComment({ repo: target.repo, number, comment: c }, { via: 'poll' });
+    }
+    setCursor(key, 'issue-comments', { since: max });
+  }
+
   /** Queued events whose limits now allow them, oldest first. Each is read again: it may have been closed meanwhile.
    *  A rule at a limit holds the rest of its queue behind it (first in, first out). */
   async function startQueued() {
@@ -976,7 +1231,7 @@ export function createAutomationEngine(deps = {}) {
       const rule = await scoped(stored, event.repo);
       const cap = limitDecision(rule, { startedToday: runsStartedSince(rule.id, dayStart()), liveInProject: liveRunsInProject(rule.projectKey) });
       if (cap) { held.add(event.ruleId); if (event.reason !== cap.reason) upd(event.id, { reason: cap.reason }); continue; }
-      await startWaiting(rule, event);
+      await startWaiting(rule, event, { by: event.round > 0 && event.author ? byOf(event.repo, event.author) : null });
     }
   }
 
@@ -1195,7 +1450,7 @@ export function createAutomationEngine(deps = {}) {
       if (item.kind === 'event') n += (await handleEvent(item.ev, { via: 'webhook', headOnly: item.headOnly })).length;
       else if (item.kind === 'comment') {
         const own = await ownLogins(item.repo);
-        if (!isApproval(item.comment, { ownLogins: own })) continue;
+        if (!isApproval(item.comment, { ownLogins: own })) { n += await handleComment(item, { via: 'webhook' }); continue; }
         const e = listEvents({ status: 'awaiting-approval', limit: 200 })
           .find((w) => w.repo?.toLowerCase() === item.repo.toLowerCase() && w.number === item.number);
         if (e && (!item.comment.created_at || item.comment.created_at >= e.updatedAt)) {
@@ -1229,15 +1484,17 @@ export function createAutomationEngine(deps = {}) {
     for (const e of listEvents({ status: ['starting', 'running'], limit: 200 })) {
       try { await observe(e); } catch (err) { log(`automations: observe ${e.id}: ${err?.message || err}`); }
     }
+    try { settleFollowUps(); } catch (err) { log(`automations: follow-ups: ${err?.message || err}`); }
     const every = typeof deps.pollEveryMs === 'function' ? deps.pollEveryMs() : (deps.pollEveryMs || 0);
     if (force || now() - lastPoll >= every) {
       lastPoll = now();
       for (const target of await targets()) {
-        try { await poll(target); await scanApprovals(target); } catch (err) { log(`automations: ${target.repo}: ${err?.message || err}`); }
+        try { await poll(target); await scanApprovals(target); await scanComments(target); } catch (err) { log(`automations: ${target.repo}: ${err?.message || err}`); }
       }
     }
+    try { await startDue(); } catch (err) { log(`automations: due: ${err?.message || err}`); }
     try { await startQueued(); } catch (err) { log(`automations: queue: ${err?.message || err}`); }
   }
 
-  return { tick, poll, targets, startNow, removeQueued, handleEvent, handleWebhook, handleItems, approve, observe, runner: createAutomationRunner({ tick, intervalMs: deps.intervalMs, env: deps.env, enabled: deps.enabled }) };
+  return { tick, poll, targets, startNow, removeQueued, handleEvent, handleWebhook, handleItems, handleComment, scanComments, startDue, approve, observe, runner: createAutomationRunner({ tick, intervalMs: deps.intervalMs, env: deps.env, enabled: deps.enabled }) };
 }
