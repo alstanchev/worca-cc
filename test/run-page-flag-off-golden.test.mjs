@@ -42,11 +42,17 @@ useTempHome(after, 'worca-run-page-golden-');
 const CANON_RULES = {
   // `data-sig` values are paint signatures, not DOM shape.
   sig: [/ data-sig="[^"]*"/g, ' data-sig=""'],
+  // The Progress card's numerals (run page restyle run 06) split a value into number and unit spans, which the
+  // duration rule cannot see: a live twin's Time differs when a minute turns between boots. Their data-text stays.
+  numeral: [/(<dd class="rov-num-v[^"]*"[^>]*>)[\s\S]*?<\/dd>/g, '$1</dd>'],
   // Durations and clocks are wall-clock (an elapsed live run).
   duration: [/\d+(\.\d+)?\s?(ms|s|m|h|d)\b/g, 'T'],
   clock: [/\d{1,2}:\d{2}(:\d{2})?/g, 'T'],
   // `gv-moving` is a transient animation class the graph drops on a timer.
   moving: [/ gv-moving(?=[" ])/g, ''],
+  // `is-still` is the run status line's first-paint class (ui/public/run-line.mjs), dropped two 16 ms timers later,
+  // while settle() waits zero-delay ticks: whether it is still there depends on load.
+  still: [/ is-still(?=[" ])/g, ''],
   // The route label counter is module-level in ui/public/run-head.mjs and shared across app.js boots.
   routeLabel: [/rd-route-label-\d+/g, 'rd-route-label-N'],
   // Each live page gets its own pipeline id (app.js caches a pipeline's /slice answer for the life of the shared app).
@@ -230,7 +236,7 @@ test('sensitivity: flag on for a marked run differs from the unmarked twin, live
   differs(ownsOn.facts, twin.facts, 'live · owns on vs twin on (.rd-run-facts)');
   const savedCareOn = await savedPage(RUNS.care, true);
   differs(savedCareOn, await savedTwin(), 'saved · care on vs twin on');
-  assert.match(savedCareOn.overview, /class="rd-run-agents"/, 'sensitivity · saved · care on: the Overview holds .rd-run-agents');
+  assert.match(savedCareOn.overview, /class="rd-run-agents[ "]/, 'sensitivity · saved · care on: the Overview holds .rd-run-agents');
 });
 
 // ── The Runs-list group row ─────────────────────────────────────────────────────────────────────────────────────────
