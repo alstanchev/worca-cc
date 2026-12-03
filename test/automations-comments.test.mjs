@@ -1,0 +1,328 @@
+// test/automations-comments.test.mjs — issue comments as an automation event and the debounce (docs/git-automations.md
+// "Comments and debounce"): a trusted author's new comment starts a new round of a rule that re-runs on comments, an item
+// starts only after it has been quiet for the rule's debounce, a comment during a run owes exactly ONE follow-up round,
+// and neither a webhook plus a poll, nor a restart, nor several comments ever start one item twice.
+import { test, after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { useTempHome } from './helpers/temp-home.mjs';
+import { getDb } from '../src/core/db.mjs';
+import {
+  createRule, updateRule, issueEvent, listEvents, getEvent, normalizeOptions, optionsError, validateRule, debounceMsOf,
+  isTriggerComment, commentActivity, settleFollowUp, latestRound, baseSubject, roundOf, decide, normalizeFilter,
+  createAutomationEngine, AUTOMATION_MARKER, DEFAULT_DEBOUNCE_MINUTES,
+} from '../src/core/automations.mjs';
+import { WATCH_MARKER } from '../src/core/pr-watch.mjs';
+
+useTempHome(after, 'automations-comments-');
+
+const REPO = 'example-org/example-repo';
+const T0 = Date.parse('2026-10-22T10:00:00Z');
+const MIN = 60_000;
+const iso = (ms) => new Date(ms).toISOString();
+
+beforeEach(() => {
+  getDb().exec('DELETE FROM automation_rules; DELETE FROM automation_events; DELETE FROM automation_cursors; DELETE FROM automation_deliveries');
+});
+
+const issue = (n, over = {}) => ({
+  number: n, html_url: `https://github.com/${REPO}/issues/${n}`, title: `Crash ${n}`, body: 'It breaks', state: 'open',
+  user: { login: 'alice', type: 'User' }, author_association: 'COLLABORATOR', labels: [], created_at: iso(T0 + MIN),
+  updated_at: iso(T0 + MIN), ...over,
+});
+const comment = (n, at, over = {}) => ({
+  id: Math.floor(Math.random() * 1e9), body: 'More detail: it also fails on Linux.', user: { login: 'carol', type: 'User' },
+  author_association: 'MEMBER', issue_url: `https://api.github.com/repos/${REPO}/issues/${n}`, created_at: iso(at), updated_at: iso(at), ...over,
+});
+const rule = (over = {}) => createRule({ projectKey: 'proj-1', projectDir: '/repo', repo: REPO, event: 'issue.opened', action: 'run',
+  workflowId: 'wf_default', options: { comments: true }, now: T0, ...over });
+
+/** An in-memory code host and run launcher; `clock.t` is the engine's now. */
+function harness({ clock = { t: T0 + MIN } } = {}) {
+  const gh = { issues: new Map(), comments: [], posted: [] };
+  const runs = new Map();
+  const calls = { start: [], notify: [] };
+  let seq = 0;
+  const deps = {
+    now: () => clock.t,
+    host: {
+      listIssues: async () => ({ ok: true, items: [] }),
+      getIssue: async ({ number }) => (gh.issues.has(number) ? { ok: true, issue: gh.issues.get(number) } : { ok: false }),
+      listComments: async ({ since }) => ({ ok: true, items: gh.comments.filter((c) => Date.parse(c.updated_at) >= Date.parse(since)) }),
+      comment: async (a) => { gh.posted.push(a); return { ok: true }; },
+    },
+    ownLogins: async () => ['worca-bot'],
+    startRun: async (body, opts) => {
+      const runId = `run-${++seq}`;
+      calls.start.push({ body, opts });
+      runs.set(runId, { pipelineId: `pipe-${seq}`, status: 'running', cost: 0 });
+      return { status: 200, body: { runId } };
+    },
+    pipelineOfRun: (runId) => runs.get(runId)?.pipelineId || null,
+    pipelineStatus: (id) => [...runs.values()].find((r) => r.pipelineId === id)?.status || null,
+    pipelineCost: () => 0,
+    notify: (n) => calls.notify.push(n),
+  };
+  const make = () => createAutomationEngine(deps);
+  const engine = make();
+  const finish = (n, status = 'done') => { for (const r of runs.values()) if (r.pipelineId === `pipe-${n}`) r.status = status; };
+  return { engine, make, gh, runs, calls, clock, finish, deps };
+}
+const target = (r) => ({ repo: REPO, projectKey: r.projectKey, projectDir: '/repo' });
+
+test('options: comments only on "Issue opened → run a workflow"; the debounce range; the defaults', () => {
+  assert.deepEqual(normalizeOptions(), { comments: false, debounceMinutes: null });
+  assert.deepEqual(normalizeOptions({ comments: true, debounceMinutes: '5' }), { comments: true, debounceMinutes: 5 });
+  assert.equal(normalizeOptions({ debounceMinutes: 999 }).debounceMinutes, null);
+  assert.equal(optionsError({ comments: true }, { event: 'issue.opened', action: 'run' }), null);
+  assert.match(optionsError({ comments: true }, { event: 'issue.opened', action: 'propose' }), /run a workflow/);
+  assert.match(optionsError({ comments: true }, { event: 'pr.opened', action: 'run' }), /run a workflow/);
+  assert.match(optionsError({ debounceMinutes: 61 }, { event: 'issue.opened', action: 'run' }), /between 0 and 60/);
+  assert.match(optionsError({ comments: 'yes' }, { event: 'issue.opened', action: 'run' }), /true or false/);
+  assert.match(optionsError([], {}), /object/);
+  assert.match(validateRule({ event: 'issue.opened', action: 'fix', options: { comments: true } }).error, /run a workflow/);
+  assert.deepEqual(validateRule({ event: 'issue.opened', action: 'run', workflowId: 'wf_x', options: { comments: true } }).rule.options,
+    { comments: true, debounceMinutes: null });
+  // A rule that re-runs on comments waits 3 minutes by default; any rule can set its own; others start at once.
+  assert.equal(DEFAULT_DEBOUNCE_MINUTES, 3);
+  assert.equal(debounceMsOf({ event: 'issue.opened', options: { comments: true, debounceMinutes: null } }), 3 * MIN);
+  assert.equal(debounceMsOf({ event: 'issue.opened', options: { comments: true, debounceMinutes: 0 } }), 0);
+  assert.equal(debounceMsOf({ event: 'issue.opened', options: { comments: false, debounceMinutes: 2 } }), 2 * MIN);
+  assert.equal(debounceMsOf({ event: 'issue.opened', options: {} }), 0);
+  assert.equal(debounceMsOf({ event: 'pr.opened', options: { debounceMinutes: 5 } }), 0);
+  // Stored and patched: a patch merges into the rule's options.
+  const r = rule();
+  assert.deepEqual(r.options, { comments: true, debounceMinutes: null });
+  assert.deepEqual(updateRule(r.id, { options: { debounceMinutes: 7 } }).options, { comments: true, debounceMinutes: 7 });
+});
+
+test('isTriggerComment: a trusted author\'s comment; never Worca\'s own, an outsider\'s or an approval', () => {
+  const own = { ownLogins: ['worca-bot'] };
+  assert.equal(isTriggerComment(comment(1, T0), {}, own), true);
+  assert.equal(isTriggerComment(comment(1, T0, { author_association: 'OWNER' }), {}, own), true);
+  assert.equal(isTriggerComment(comment(1, T0, { author_association: 'CONTRIBUTOR' }), {}, own), false);
+  assert.equal(isTriggerComment(comment(1, T0, { author_association: 'NONE', user: { login: 'dave' } }), normalizeFilter({ allowLogins: ['@Dave'] }), own), true);
+  assert.equal(isTriggerComment(comment(1, T0, { body: `${AUTOMATION_MARKER}\nA plan` }), {}, own), false);
+  assert.equal(isTriggerComment(comment(1, T0, { body: `x ${WATCH_MARKER}` }), {}, own), false);
+  assert.equal(isTriggerComment(comment(1, T0, { user: { login: 'Worca-Bot' } }), {}, own), false);
+  assert.equal(isTriggerComment(comment(1, T0, { body: '/worca approve' }), {}, own), false);
+  assert.equal(isTriggerComment(comment(1, T0, { body: '   ' }), {}, own), false);
+});
+
+test('decide in round mode: closed, own and the label filters still count; the author and the age do not', () => {
+  const r = { enabledAt: iso(T0 + 10 * MIN), filter: normalizeFilter({ excludeLabels: ['status: in progress'] }), action: 'run' };
+  const ev = issueEvent(REPO, issue(1, { author_association: 'NONE', created_at: iso(T0) }));
+  assert.equal(decide(r, ev, { now: T0 + 999 * MIN }).act, false);
+  assert.deepEqual(decide(r, ev, { now: T0 + 999 * MIN, round: true }), { act: true });
+  assert.equal(decide(r, { ...ev, labels: ['Status: In progress'] }, { round: true }).reason, 'filtered');
+  assert.equal(decide(r, { ...ev, state: 'closed' }, { round: true }).reason, 'closed');
+  assert.equal(baseSubject(`issue:${REPO}#4~r12`), `issue:${REPO}#4`);
+  assert.equal(roundOf(`issue:${REPO}#4~r12`), 12);
+  assert.equal(roundOf(`issue:${REPO}#4`), 0);
+});
+
+test('debounce: a new issue starts only after it has been quiet for the rule\'s time', async () => {
+  const h = harness();
+  rule();
+  h.gh.issues.set(1, issue(1));
+  const [ev] = await h.engine.handleEvent(issueEvent(REPO, issue(1)), { via: 'webhook' });
+  assert.equal(ev.status, 'debouncing');
+  assert.equal(ev.dueAt, iso(T0 + MIN + 3 * MIN));
+  h.clock.t = T0 + 3 * MIN;
+  await h.engine.tick();
+  assert.equal(h.calls.start.length, 0, 'not quiet long enough');
+  h.clock.t = T0 + 4 * MIN;
+  await h.engine.tick();
+  await h.engine.tick();
+  assert.equal(h.calls.start.length, 1, 'exactly one run');
+  assert.equal(getEvent(ev.id).status, 'running');
+  // The same issue delivered again (poll, webhook redelivery) starts nothing more.
+  await h.engine.handleEvent(issueEvent(REPO, issue(1)), { via: 'poll' });
+  await h.engine.tick();
+  assert.equal(h.calls.start.length, 1);
+});
+
+test('debounce: a trusted comment while waiting pushes the start back; an outsider\'s or Worca\'s own does not', async () => {
+  const h = harness();
+  rule();
+  h.gh.issues.set(2, issue(2));
+  const [ev] = await h.engine.handleEvent(issueEvent(REPO, issue(2)));
+  const item = (c) => ({ kind: 'comment', repo: REPO, number: 2, comment: c });
+  h.clock.t = T0 + 3 * MIN;
+  assert.equal(await h.engine.handleItems([item(comment(2, T0 + 3 * MIN, { author_association: 'NONE', user: { login: 'mallory' } }))]), 0);
+  assert.equal(await h.engine.handleItems([item(comment(2, T0 + 3 * MIN, { body: `${AUTOMATION_MARKER} hi` }))]), 0);
+  assert.equal(getEvent(ev.id).dueAt, iso(T0 + 4 * MIN));
+  assert.equal(await h.engine.handleItems([item(comment(2, T0 + 3 * MIN))]), 1);
+  assert.equal(getEvent(ev.id).dueAt, iso(T0 + 6 * MIN));
+  h.clock.t = T0 + 5 * MIN;
+  await h.engine.tick();
+  assert.equal(h.calls.start.length, 0);
+  h.clock.t = T0 + 6 * MIN;
+  await h.engine.tick();
+  assert.equal(h.calls.start.length, 1);
+});
+
+test('a comment after the run ends starts a new round, after the debounce, started by the commenter', async () => {
+  const h = harness();
+  rule();
+  h.gh.issues.set(3, issue(3));
+  await h.engine.handleEvent(issueEvent(REPO, issue(3)));
+  h.clock.t = T0 + 4 * MIN;
+  await h.engine.tick();
+  h.finish(1);
+  h.clock.t = T0 + 10 * MIN;
+  await h.engine.tick();
+  assert.equal(listEvents()[0].status, 'done');
+  // A comment from before the run started is in the issue the run read: no round.
+  assert.equal(await h.engine.handleComment({ repo: REPO, number: 3, comment: comment(3, T0 + 2 * MIN) }), 0);
+  h.clock.t = T0 + 20 * MIN;
+  assert.equal(await h.engine.handleComment({ repo: REPO, number: 3, comment: comment(3, T0 + 20 * MIN) }, { via: 'webhook' }), 1);
+  const round = latestRound(listEvents()[0].ruleId, `issue:${REPO}#3`);
+  assert.equal(round.subject, `issue:${REPO}#3~r1`);
+  assert.equal(round.status, 'debouncing');
+  assert.equal(round.reason, 'comment');
+  h.clock.t = T0 + 22 * MIN;
+  await h.engine.tick();
+  assert.equal(h.calls.start.length, 1);
+  h.clock.t = T0 + 23 * MIN;
+  await h.engine.tick();
+  assert.equal(h.calls.start.length, 2);
+  assert.equal(h.calls.start[1].opts.startedBy, 'github:carol');
+  assert.equal(listEvents().length, 2, 'each round is its own row in Activity');
+  assert.equal(listEvents()[0].round, 1);
+});
+
+test('several comments during a run owe exactly ONE follow-up round, never a parallel run', async () => {
+  const h = harness();
+  const r = rule();
+  h.gh.issues.set(4, issue(4));
+  await h.engine.handleEvent(issueEvent(REPO, issue(4)));
+  h.clock.t = T0 + 4 * MIN;
+  await h.engine.tick();
+  assert.equal(h.calls.start.length, 1);
+  for (const m of [5, 6, 7]) {
+    h.clock.t = T0 + m * MIN;
+    const c = comment(4, h.clock.t);
+    await h.engine.handleComment({ repo: REPO, number: 4, comment: c }, { via: 'webhook' });
+    await h.engine.handleComment({ repo: REPO, number: 4, comment: c }, { via: 'poll' });   // the poll sees it too
+    await h.engine.tick();
+  }
+  assert.equal(h.calls.start.length, 1, 'no second run while one is in progress');
+  const first = latestRound(r.id, `issue:${REPO}#4`);
+  assert.equal(first.followUp, true);
+  h.finish(1);
+  h.clock.t = T0 + 8 * MIN;
+  await h.engine.tick();
+  await h.engine.tick();
+  const rounds = listEvents().filter((e) => e.number === 4);
+  assert.equal(rounds.length, 2, 'one follow-up round');
+  const next = latestRound(r.id, `issue:${REPO}#4`);
+  assert.equal(next.round, 1);
+  assert.equal(next.dueAt, iso(T0 + 10 * MIN), 'quiet from the last comment');
+  assert.equal(getEvent(first.id).followUp, false);
+  assert.equal(settleFollowUp(first.id), null, 'settled once');
+  h.clock.t = T0 + 10 * MIN;
+  await h.engine.tick();
+  await h.engine.tick();
+  assert.equal(h.calls.start.length, 2);
+});
+
+test('a skip label added before a round is due wins: no run', async () => {
+  const h = harness();
+  rule({ filter: normalizeFilter({ excludeLabels: ['status: in progress'] }) });
+  h.gh.issues.set(5, issue(5));
+  await h.engine.handleEvent(issueEvent(REPO, issue(5)));
+  h.gh.issues.set(5, issue(5, { labels: [{ name: 'status: in progress' }] }));
+  h.clock.t = T0 + 4 * MIN;
+  await h.engine.tick();
+  assert.equal(h.calls.start.length, 0);
+  assert.equal(listEvents()[0].status, 'skipped');
+  assert.equal(listEvents()[0].reason, 'filtered');
+  // Closed while waiting: skipped too, and nothing posted.
+  h.gh.issues.set(6, issue(6));
+  await h.engine.handleEvent(issueEvent(REPO, issue(6, { created_at: iso(T0 + 4 * MIN) })));
+  h.gh.issues.set(6, issue(6, { state: 'closed' }));
+  h.clock.t = T0 + 8 * MIN;
+  await h.engine.tick();
+  assert.equal(h.calls.start.length, 0);
+  assert.equal(listEvents().find((e) => e.number === 6).reason, 'closed');
+});
+
+test('a restart mid-wait or mid-run starts nothing twice: the state is in the store', async () => {
+  const h = harness();
+  const r = rule();
+  h.gh.issues.set(7, issue(7));
+  await h.engine.handleEvent(issueEvent(REPO, issue(7)));
+  // Two engines (a restart while the old one still ticks) over one store.
+  const second = h.make();
+  h.clock.t = T0 + 4 * MIN;
+  await Promise.all([h.engine.tick(), second.tick()]);
+  await second.tick();
+  assert.equal(h.calls.start.length, 1);
+  h.clock.t = T0 + 5 * MIN;
+  await second.handleComment({ repo: REPO, number: 7, comment: comment(7, h.clock.t) });
+  const third = h.make();
+  await third.handleComment({ repo: REPO, number: 7, comment: comment(7, h.clock.t - 1000) });   // older, out of order
+  h.finish(1);
+  h.clock.t = T0 + 6 * MIN;
+  await Promise.all([third.tick(), second.tick()]);
+  await third.tick();
+  assert.equal(listEvents().filter((e) => e.number === 7).length, 2, 'one follow-up round');
+  h.clock.t = T0 + 9 * MIN;
+  await Promise.all([third.tick(), second.tick(), h.engine.tick()]);
+  assert.equal(h.calls.start.length, 2);
+  assert.equal(latestRound(r.id, `issue:${REPO}#7`).status, 'starting');
+});
+
+test('polling: comments are read from their own cursor (none replayed at first), a missed poll catches up once', async () => {
+  const h = harness();
+  const r = rule();
+  h.gh.issues.set(8, issue(8));
+  await h.engine.handleEvent(issueEvent(REPO, issue(8)));
+  h.gh.comments.push(comment(8, T0 + MIN));                 // before the first read: never replayed
+  await h.engine.scanComments(target(r));
+  h.clock.t = T0 + 4 * MIN;
+  await h.engine.tick();
+  h.finish(1);
+  h.clock.t = T0 + 5 * MIN;
+  await h.engine.tick();
+  assert.equal(listEvents().length, 1);
+  // Two polls missed: both comments arrive in one read, one round from the newest.
+  h.gh.comments.push(comment(8, T0 + 6 * MIN), comment(8, T0 + 7 * MIN));
+  h.clock.t = T0 + 9 * MIN;
+  await h.engine.scanComments(target(r));
+  await h.engine.scanComments(target(r));
+  const round = latestRound(r.id, `issue:${REPO}#8`);
+  assert.equal(round.round, 1);
+  assert.equal(round.dueAt, iso(T0 + 10 * MIN));
+  assert.equal(listEvents().length, 2);
+  // A webhook of the same comment changes nothing.
+  assert.equal(await h.engine.handleItems([{ kind: 'comment', repo: REPO, number: 8, comment: h.gh.comments.at(-1) }]), 0);
+});
+
+test('comments do nothing for a rule without comment rounds, or for an issue the rule never handled', async () => {
+  const h = harness();
+  const plain = rule({ options: {} });
+  h.gh.issues.set(9, issue(9));
+  await h.engine.handleEvent(issueEvent(REPO, issue(9)));
+  assert.equal(h.calls.start.length, 1, 'no debounce: starts at once, as before');
+  h.finish(1);
+  h.clock.t = T0 + 5 * MIN;
+  await h.engine.tick();
+  assert.equal(await h.engine.handleComment({ repo: REPO, number: 9, comment: comment(9, h.clock.t) }), 0);
+  updateRule(plain.id, { enabled: false });
+  rule();
+  assert.equal(await h.engine.handleComment({ repo: REPO, number: 42, comment: comment(42, h.clock.t) }), 0);
+  assert.equal(commentActivity({ id: 'nope', options: { comments: true }, event: 'issue.opened' }, `issue:${REPO}#42`, h.clock.t), null);
+});
+
+test('a rule turned off while an item waits skips it', async () => {
+  const h = harness();
+  const r = rule();
+  h.gh.issues.set(10, issue(10));
+  await h.engine.handleEvent(issueEvent(REPO, issue(10)));
+  updateRule(r.id, { enabled: false });
+  h.clock.t = T0 + 5 * MIN;
+  await h.engine.tick();
+  assert.equal(h.calls.start.length, 0);
+  assert.equal(listEvents()[0].reason, 'rule-off');
+});
