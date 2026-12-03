@@ -104,8 +104,10 @@ A rule that is turned off and on again does not pick up what was opened while it
 A rule that re-runs on comments treats the conversation on an issue as part of the issue:
 
 - **What counts.** A new comment by a trusted author: OWNER, MEMBER or COLLABORATOR, or a login on the rule's
-  **Also trust these logins**. Worca's own comments (they carry its marker, or come from its own login), comments by
-  anyone else, and `/worca approve` never count. The trigger label vouches for the issue, not for whoever comments on
+  **Also trust these logins**. Worca's own comments (written by Worca's own login), comments by anyone else, and
+  `/worca approve` never count. Whose comment it is comes from its author, never from its text: a person who pastes
+  Worca's marker into a comment is still that person. Only when Worca cannot tell its own login (a GitHub App
+  credential) does a comment carrying the marker start nothing, so a reply of Worca's never starts the next round. The trigger label vouches for the issue, not for whoever comments on
   it. On Azure DevOps every commenter is a project member.
 - **Which issues.** Only an issue the rule has already **run** (or has let in and is still waiting on). A comment never
   turns an issue the rule skipped before any run into a run: one from an author who is not trusted, one opened before
@@ -122,7 +124,9 @@ A rule that re-runs on comments treats the conversation on an issue as part of t
   the newest of them. A comment written before the run started is already in what the run read and owes nothing.
 - **The run reads the conversation.** Worca reads the issue's newest comments (up to 30, each cut at 3,000 characters,
   about 20,000 in all) and puts them in the task, oldest first, quoted as untrusted text with who wrote them. Worca's own
-  answers from earlier rounds are named as such. Agents still never get a GitHub credential.
+  answers from earlier rounds (comments by Worca's own login) are named as such; every other comment shows its real
+  author and association, an author the rule does not trust is called an untrusted commenter, and a marker pasted into
+  a comment shows as `[marker removed]`. Agents still never get a GitHub credential.
 - **Each round is its own row** in Activity ("round 2", "round 3"), counts toward the rule's runs per day, and names the
   commenter as who started it.
 
