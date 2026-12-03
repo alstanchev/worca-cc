@@ -159,6 +159,7 @@
     "settings/away-screensaver.css",
     "chat/chat-moments.css",
     "design/design.css",
+    "refinery/refinery.css",
     "chat/composer-bar.css",
     "chat/card-nesting.css"
   ],
@@ -166,6 +167,7 @@
     "shell/sidebar.html",
     "shell/main-column.html",
     "chat/chat.html",
+    "refinery/refinery.html",
     "design/design.html",
     "new-run/new.html",
     "getting-started/getting-started.html",

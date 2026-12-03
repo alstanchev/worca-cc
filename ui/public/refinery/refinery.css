@@ -1,0 +1,97 @@
+
+/* ---------- Refinery (proof of concept): the requirements board. Tokens only. ---------- */
+body.view-refinery .main{display:flex;flex-direction:column;overflow:hidden;padding:0;}
+.view[data-view="refinery"]{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;}
+#refinery-host{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;}
+.rf-head{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:16px 24px 12px;}
+.rf-intro{flex:1 1 320px;margin:0;color:var(--ink-2);font-size:var(--fs-body);line-height:var(--lh-body);}
+.rf-mode{display:inline-flex;border:1px solid var(--line-2);border-radius:var(--r-ctrl);overflow:hidden;}
+.rf-mode button{height:28px;padding:0 12px;border:0;background:transparent;color:var(--ink-2);font:inherit;font-size:var(--fs-meta);cursor:pointer;}
+.rf-mode button[aria-pressed="true"]{background:var(--ink);color:var(--on-ink);font-weight:600;}
+.rf-mode button:focus-visible{outline:2px solid var(--ink);outline-offset:-2px;}
+.rf-msg{margin:0 24px;color:var(--red-ink-strong);font-size:var(--fs-meta);}
+.rf-msg:empty{display:none;}
+.rf-body{flex:1 1 auto;min-height:0;display:flex;}
+
+/* The board: one column per stage; a column whose turn is the other mode's is quieter. */
+.rf-board{flex:1 1 auto;min-width:0;display:flex;gap:12px;overflow:auto;padding:4px 24px 24px;align-items:flex-start;}
+.rf-col{flex:0 0 224px;display:flex;flex-direction:column;gap:8px;}
+.rf-colh{display:flex;align-items:baseline;gap:6px;padding:4px 2px;font-size:var(--fs-meta);font-weight:600;color:var(--ink);}
+.rf-colh .n{color:var(--ink-3);font-weight:500;font-variant-numeric:tabular-nums;}
+.rf-colh .who{margin-left:auto;color:var(--ink-3);font-weight:500;font-size:var(--fs-caption);}
+.rf-col.rf-quiet .rf-colh,.rf-col.rf-quiet .rf-card{color:var(--ink-2);}
+.rf-col.rf-quiet .rf-card{background:var(--canvas-2);}
+.rf-none{margin:0;padding:8px 2px;color:var(--ink-3);font-size:var(--fs-meta);}
+.rf-card{display:flex;flex-direction:column;gap:8px;width:100%;text-align:left;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-card);padding:12px;margin:0;color:var(--ink);font:inherit;cursor:pointer;}
+.rf-card:hover{border-color:var(--hover-outline);}
+.rf-card:focus-visible{outline:2px solid var(--ink);outline-offset:2px;}
+.rf-card[aria-current="true"]{border-color:var(--ink);}
+.rf-card-t{font-size:var(--fs-body);font-weight:500;line-height:var(--lh-title);overflow-wrap:anywhere;}
+.rf-card-n{font-family:var(--mono);font-size:var(--fs-caption);color:var(--ink-3);}
+.rf-chips{display:flex;flex-wrap:wrap;gap:4px;}
+.rf-chip{display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radius:var(--r-xs);background:var(--field);color:var(--ink-2);font-size:var(--fs-caption);white-space:nowrap;}
+.rf-chip.warn{background:var(--amber-bg);color:var(--amber-ink-strong);}
+.rf-chip.ok{background:var(--green-bg);color:var(--green-ink-strong);}
+.rf-chip.turn{background:var(--blue-bg);color:var(--blue-ink-strong);}
+
+/* The opened card: a side panel with tabs, a scrolling body and the gate at its foot. */
+.rf-panel{flex:0 0 560px;max-width:62vw;min-height:0;display:flex;flex-direction:column;background:var(--panel);border-left:1px solid var(--line);}
+.rf-panel-head{display:flex;align-items:flex-start;gap:12px;padding:16px 20px 8px;}
+.rf-panel-head h2{flex:1 1 auto;margin:0;font-size:var(--fs-section);line-height:var(--lh-title);font-weight:600;overflow-wrap:anywhere;}
+.rf-panel-meta{display:block;margin-bottom:2px;color:var(--ink-2);font-size:var(--fs-meta);font-weight:400;}
+.rf-panel-head,.rf-tabs,.rf-panel-foot,.rf-reopened{flex:0 0 auto;}
+.rf-reopened{margin:0;padding:0 20px 8px;color:var(--amber-ink-strong);font-size:var(--fs-meta);line-height:var(--lh-body);overflow-wrap:anywhere;}
+.rf-tabs{display:flex;gap:16px;padding:0 20px;border-bottom:1px solid var(--line);overflow-x:auto;}
+.rf-tabs button{height:32px;padding:0;border:0;border-bottom:2px solid transparent;background:none;color:var(--ink-2);font:inherit;font-size:var(--fs-body);white-space:nowrap;cursor:pointer;}
+.rf-tabs button[aria-selected="true"]{color:var(--ink);border-bottom-color:var(--ink);font-weight:600;}
+.rf-tabs button:focus-visible{outline:2px solid var(--ink);outline-offset:-2px;}
+.rf-panel-body{flex:1 1 auto;min-height:0;overflow:auto;padding:16px 20px;}
+.rf-panel-foot{display:flex;flex-direction:column;gap:8px;padding:12px 20px 16px;border-top:1px solid var(--line);}
+.rf-foot-row{display:flex;align-items:center;gap:12px;}
+.rf-note{margin:0;color:var(--ink-2);font-size:var(--fs-meta);line-height:var(--lh-body);}
+.rf-h{margin:16px 0 4px;font-size:var(--fs-meta);font-weight:600;color:var(--ink-2);}
+.rf-h:first-child{margin-top:0;}
+.rf-text{margin:0;font-size:var(--fs-body);line-height:var(--lh-body);white-space:pre-wrap;overflow-wrap:anywhere;}
+
+/* A requirement or a task: a divided row that opens in place. Never a card inside the panel. */
+.rf-rows{display:flex;flex-direction:column;}
+.rf-row{border-bottom:1px solid var(--line);}
+.rf-row:last-child{border-bottom:0;}
+.rf-row-head{display:grid;grid-template-columns:84px minmax(0,1fr) auto;align-items:baseline;gap:12px;width:100%;padding:10px 0;border:0;background:none;color:var(--ink);font:inherit;text-align:left;cursor:pointer;}
+.rf-row-head:focus-visible{outline:2px solid var(--ink);outline-offset:2px;}
+.rf-row-head.rf-static{cursor:default;}
+.rf-id{font-family:var(--mono);font-size:var(--fs-meta);color:var(--ink-2);}
+.rf-row-open{padding:0 0 16px;}
+.rf-form{display:grid;grid-template-columns:1fr 1fr;gap:10px 12px;}
+.rf-field{display:flex;flex-direction:column;gap:4px;min-width:0;font-size:var(--fs-meta);color:var(--ink-2);}
+.rf-field.wide{grid-column:1 / -1;}
+.rf-field :is(input[type="text"],select,textarea){width:100%;box-sizing:border-box;background:var(--field);border:1px solid var(--field-line);border-radius:var(--r-ctrl);color:var(--ink);font:inherit;font-size:var(--fs-body);}
+.rf-field :is(input[type="text"],select){height:32px;padding:0 8px;}
+.rf-field textarea{min-height:64px;padding:6px 8px;line-height:var(--lh-body);resize:vertical;}
+.rf-field :is(input,select,textarea):focus-visible{outline:2px solid var(--ink);outline-offset:1px;background:var(--field-focus);}
+.rf-picks{display:flex;flex-wrap:wrap;gap:4px 12px;}
+.rf-picks label{display:inline-flex;align-items:center;gap:6px;color:var(--ink);font-size:var(--fs-meta);}
+.rf-actions{grid-column:1 / -1;display:flex;gap:8px;}
+.rf-form .rf-wide{grid-column:1 / -1;}
+.rf-note + .rf-form{margin-top:12px;}
+.rf-row-end{display:inline-flex;align-items:center;gap:8px;}
+.rf-actions{align-items:center;flex-wrap:wrap;}
+.rf-panel [hidden]{display:none;}
+.rf-facts{display:grid;grid-template-columns:140px minmax(0,1fr);gap:4px 12px;margin:0;font-size:var(--fs-meta);}
+.rf-facts dt{color:var(--ink-2);}
+.rf-facts dd{margin:0;color:var(--ink);overflow-wrap:anywhere;}
+.rf-checks{list-style:none;margin:12px 0 0;padding:0;display:flex;flex-direction:column;gap:4px;font-size:var(--fs-meta);}
+.rf-checks li{display:grid;grid-template-columns:16px 108px minmax(0,1fr);gap:6px;align-items:baseline;color:var(--ink-2);}
+.rf-checks .ok{color:var(--green-ink-strong);}
+.rf-checks .no{color:var(--red-ink-strong);}
+.rf-checks .who{color:var(--ink-3);}
+.rf-checks b{font-weight:500;color:var(--ink);}
+.rf-trace{width:100%;border-collapse:collapse;font-size:var(--fs-meta);}
+.rf-trace :is(th,td){padding:8px 12px 8px 0;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;}
+.rf-trace th{color:var(--ink-2);font-weight:600;}
+.rf-trace .gap{color:var(--red-ink-strong);}
+.rf-doc{margin:12px 0 0;padding:0;font-family:var(--mono);font-size:var(--fs-meta);line-height:var(--lh-body);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink);}
+@media (max-width:900px){
+  .rf-panel{position:absolute;inset:0;max-width:none;flex-basis:auto;border-left:0;}
+  .rf-body{position:relative;}
+}

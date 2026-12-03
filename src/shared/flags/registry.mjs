@@ -136,6 +136,18 @@ export const FLAGS = Object.freeze([
     docs: 'docs/ticket-updates.md',
   }),
   entry({
+    key: 'refinery',
+    title: 'Refinery',
+    description: 'A Refinery page (proof of concept): a board where a Product Owner writes a feature\'s stakeholder requirements and a developer derives the software requirements and the tasks, with the checks and specifications of ISO/IEC/IEEE 29148. Off: the page is hidden and /api/refinery answers 404.',
+    stage: 'experimental',
+    default: false,
+    owner: 'alstanchev',
+    since: '1.21.0',
+    added: '2026-12-01',
+    reviewBy: '2027-02-28',
+    docs: 'docs/feature-flags.md',
+  }),
+  entry({
     key: 'design',
     title: 'Design',
     description: 'A Design page: describe a web page, a deck or an HTML video in its own chat and real agents build it in front of you, one cursor per running agent. Its spend counts toward your limits and shows in Statistics. Off: the page is hidden and /api/design answers 404.',

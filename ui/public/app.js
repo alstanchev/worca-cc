@@ -365,6 +365,7 @@ import { describeRun, describeNewRun, describeAwayRow } from '../../src/shared/a
 import { createSchedulesView } from './schedules-view.mjs';
 import { createRunPrFields, mountWorkspacePrSetting, knownPrExempt, loadRunPrAuto, knownPrAuto, prAutoOutcome } from './pr-auto-view.mjs';
 import { createRequirementsView } from './requirements-view.mjs';
+import { mountRefineryView } from './refinery/view.mjs';
 import { mountDesignView, pushDesignFrame, designHello, designNavCount, paintDesignNav } from './design/view.mjs';
 import { createDesignChat } from './design/chat.mjs';
 import { registerDesignChatCards } from './design/chat-cards.mjs';
@@ -2229,6 +2230,11 @@ function handleServerMessage(msg) {
   }
   // Requirements: a feature changed (a round finished, an edit, another tab), or a Product brief (`brief`:
   // '<scopeType>:<scopeKey>', A7 §5). Only the open page repaints, and only when the frame concerns it.
+  // Refinery (proof of concept): any write to the board; the open page reads it again.
+  if (msg.type === 'refinery-changed') {
+    if (currentView() === 'refinery') void refineryView.changed();
+    return;
+  }
   if (msg.type === 'requirements-changed') {
     if (currentView() === 'requirements') void requirementsView.changed(msg.seq, msg.brief);
     return;
@@ -36976,6 +36982,14 @@ const requirementsView = createRequirementsView({
 // Turning the flag off while the page is open leaves it for Chat (a hidden page must not stay up).
 onFlagChange('requirements', (on) => { if (!on && currentView() === 'requirements') showView('chat', ''); });
 
+// Refinery (proof of concept, behind the refinery flag): the page module owns its host; app.js routes and relays the frame.
+const refineryView = mountRefineryView({
+  doc: document,
+  host: $('#refinery-host'),
+  route: (p) => { location.hash = p ? `#refinery/${p}` : '#refinery'; },
+});
+onFlagChange('refinery', (on) => { if (!on && currentView() === 'refinery') showView('chat', ''); });
+
 // Design (behind the design flag): the page module owns the nav row's live count and `#design/<id>`; `#design` itself is
 // the design start with every design shown (#chat/new/design/all, showView). app.js routes and relays the design-*
 // frames and hello's design list. A design opens as its chat (docs/design.md, "In the chat"): the Chat page's design
@@ -43564,7 +43578,7 @@ const navLinks = $$('.nav button[data-nav], #acct-settings');
 // guardrails LEFT this array: it is a Settings tab now, reached as #settings/guardrails
 // (old addresses redirect — see MOVED_ROUTES). The Add-ons pages went the other way:
 // Settings tabs once, pages of their own now (Providers then became a tab of Models).
-const VIEW_NAMES = ['chat', 'design', 'new', 'getting-started', 'runs', 'running', 'schedules', 'history', 'stats', 'team-metrics', 'team-policy', 'workflows', 'requirements', 'workspaces', 'workspace-create', 'projects', 'settings', 'marketplace', 'connectors', 'models', 'profile', 'feature', 'group'];
+const VIEW_NAMES = ['chat', 'refinery', 'design', 'new', 'getting-started', 'runs', 'running', 'schedules', 'history', 'stats', 'team-metrics', 'team-policy', 'workflows', 'requirements', 'workspaces', 'workspace-create', 'projects', 'settings', 'marketplace', 'connectors', 'models', 'profile', 'feature', 'group'];
 // One Runs page, five route names: the bare list (#runs), the two run routes every deep link already uses
 // (#running/<id>…, #history/<projectKey>/<id>…) and the group page's two (#feature/<id>…, #group/<id>…, run 3 D1).
 // All five render the `data-view="runs"` section and light the one Runs nav button.
@@ -43750,6 +43764,8 @@ function showView(name, param = '') {
   }
   // Requirements is behind its flag (docs/feature-flags.md): a deep link while it is off lands on Chat.
   if (name === 'requirements' && !flagOn('requirements')) return showView('chat', '');
+  // Refinery too: a deep link while the refinery flag is off lands on Chat.
+  if (name === 'refinery' && !flagOn('refinery')) return showView('chat', '');
   // Design too: a deep link while the design flag is off lands on Chat.
   if (name === 'design' && !flagOn('design')) return showView('chat', '');
   // A bare #design is the design start with every design shown. The address is swapped, as #running's below, so Back
@@ -43905,6 +43921,7 @@ function showView(name, param = '') {
   document.body.classList.toggle('view-workflows', name === 'workflows');
   document.body.classList.toggle('view-chat', name === 'chat');   // worca Chat: the page fills the column (style.css)
   document.body.classList.toggle('view-design', name === 'design');   // Design: full-bleed, the stage fills the column
+  document.body.classList.toggle('view-refinery', name === 'refinery');   // Refinery: full-bleed, the board scrolls sideways
   if (RUNS_VIEWS.has(name)) {
     const entering = !RUNS_VIEWS.has(prevView);
     // The section is visible now (the toggle above): measure before anything opens, so the
@@ -43945,6 +43962,8 @@ function showView(name, param = '') {
   if (name === 'stats') loadStatsView();
   if (name === 'requirements') void requirementsView.show(param);
   else requirementsView.leave();   // the Feature chat phone sheet and an export dialog make the page inert; leaving the view puts it back
+  if (name === 'refinery') void refineryView.show(param);
+  else refineryView.leave();
   if (name === 'design') void designView.show(param);
   else designView.leave();
   if (name === 'schedules') { schedulesView.showTab(param); void withWorkspaces().then(() => schedulesView.load()); }

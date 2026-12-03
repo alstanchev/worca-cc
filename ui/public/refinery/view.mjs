@@ -1,0 +1,388 @@
+// ui/public/refinery/view.mjs — the Refinery page (proof of concept, behind the refinery flag): a board of feature
+// cards, one column per stage of the requirements process, and the opened card as a side panel. A PO mode and a
+// Developer mode show the same data; the mode decides whose turn a column is and what can be edited. Every write
+// answers with the whole board, so the page repaints from one shape. Nothing here runs at load time.
+
+import { GATES, GRADES, LEVELS, METHODS, MODE_LABELS, PARENT_LEVELS, SIZES, STAGES, TYPES, editableLevels, levelOf, reopenTarget, stageOf, tasksEditable } from '../../../src/shared/refinery/model.mjs';
+import { checkGate, checkRequirement, failing, summarize } from '../../../src/shared/refinery/checks.mjs';
+import { OUTLINES, renderDocument } from '../../../src/shared/refinery/documents.mjs';
+
+const MODE_KEY = 'worca.refinery.mode';
+const DRAFTS_KEY = 'worca.refinery.drafts';
+const TABS = Object.freeze([['need', 'Need'], ['stakeholder', 'Stakeholder'], ['software', 'Software'], ['plan', 'Plan'], ['traces', 'Traces'], ['documents', 'Documents']]);
+const TAB_LEVELS = Object.freeze({ stakeholder: ['business', 'stakeholder'], software: ['system', 'software'] });
+const INTRO = 'Refine a feature from a need to agreed requirements and tasks. The PO writes what stakeholders need; the developer derives what the software shall do.';
+
+/**
+ * Mount the page into `host`. `route(p)` moves the hash ('' is #refinery, '12' opens feature 12).
+ * @param {{doc: Document, host: Element|null, route?: (p: string) => void, fetchImpl?: typeof fetch, storage?: Storage}} deps
+ */
+export function mountRefineryView(deps = {}) {
+  const { doc, host, route } = deps;
+  const fetchImpl = deps.fetchImpl || ((...a) => fetch(...a));
+  const storage = deps.storage || (typeof localStorage !== 'undefined' ? localStorage : null);
+  const s = { shown: false, features: null, error: '', msg: '', mode: 'po', open: null, creating: false, tab: 'need', row: null, doc: 'StRS' };
+  try { if (storage && storage.getItem(MODE_KEY) === 'dev') s.mode = 'dev'; } catch { /* storage refused */ }
+
+  // h('div', { class, text, onclick, … }, ...children): attributes by name, listeners by on*, text as textContent.
+  const h = (tag, attrs = {}, ...kids) => {
+    const el = doc.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v === null || v === undefined || v === false) continue;
+      if (k === 'class') el.className = v;
+      else if (k === 'text') el.textContent = v;
+      else if (k === 'value') continue;
+      else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+      else el.setAttribute(k, v === true ? '' : String(v));
+    }
+    for (const kid of kids.flat(3)) if (kid !== null && kid !== undefined && kid !== false) el.append(kid);
+    if (attrs && attrs.value !== undefined && attrs.value !== null) el.value = attrs.value;   // after the options exist
+    return el;
+  };
+
+  async function api(method, path, body) {
+    const res = await fetchImpl(path, { method, headers: { 'Content-Type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  }
+  /** A write: the answer is the new board. A refusal shows its reason above the board and changes nothing. */
+  async function write(method, path, body = {}, after) {
+    let ok = true;
+    try {
+      const data = await api(method, path, { ...body, mode: s.mode });
+      s.features = data.features;
+      s.msg = '';
+      after?.();
+    } catch (err) {
+      ok = false;
+      s.msg = err && err.message ? err.message : String(err);
+    }
+    paint();
+    return ok;
+  }
+
+  // ---- unsaved typing ----
+  // What is typed into a form and not yet saved is kept per form, here and in the browser's storage, so opening
+  // another row, another tab of the card, another card, or a repaint after somebody else's write does not lose it.
+  // A draft goes away when the form is saved, when it is typed back to what is saved, or when it is discarded.
+  let drafts = {};
+  try { drafts = JSON.parse((storage && storage.getItem(DRAFTS_KEY)) || '{}') || {}; } catch { drafts = {}; }
+  const storeDrafts = () => { try { storage?.setItem(DRAFTS_KEY, JSON.stringify(drafts)); } catch { /* storage refused */ } };
+  const hasDraft = (key) => Object.hasOwn(drafts, key);
+  const dropDraft = (key) => { if (hasDraft(key)) { delete drafts[key]; storeDrafts(); } };
+  const snapshot = (form) => {
+    const out = {};
+    for (const el of form.elements) {
+      if (!el.name) continue;
+      if (el.type === 'checkbox') { out[el.name] ||= []; if (el.checked) out[el.name].push(el.value); } else out[el.name] = el.value;
+    }
+    return out;
+  };
+  /** Fill `form` from its draft and keep the draft in step with the typing. `onChange(dirty)` follows each keystroke. */
+  function remember(form, key, onChange) {
+    const saved = JSON.stringify(snapshot(form));
+    const d = drafts[key];
+    if (d) for (const el of form.elements) {
+      if (!el.name || !Object.hasOwn(d, el.name)) continue;
+      if (el.type === 'checkbox') el.checked = Array.isArray(d[el.name]) && d[el.name].includes(el.value); else el.value = d[el.name];
+    }
+    form.addEventListener('input', () => {
+      const now = snapshot(form);
+      if (JSON.stringify(now) === saved) dropDraft(key); else { drafts[key] = now; storeDrafts(); }
+      onChange?.(hasDraft(key));
+    });
+    onChange?.(hasDraft(key));
+  }
+  async function load() {
+    try {
+      const data = await api('GET', '/api/refinery');
+      if (JSON.stringify(data.features) === JSON.stringify(s.features)) return;   // our own write's echo: nothing to repaint
+      s.features = data.features;
+      s.error = '';
+    } catch (err) {
+      s.error = err && err.message ? err.message : String(err);
+    }
+    if (s.shown) paint();
+  }
+
+  const current = () => (s.features || []).find((f) => f.n === s.open) || null;
+  const other = (mode) => (mode === 'po' ? 'dev' : 'po');
+  const field = (label, control, wide) => h('label', { class: `rf-field${wide ? ' wide' : ''}` }, h('span', { text: label }), control);
+  const select = (name, options, value, blank) => h('select', { name, value: value || '' }, blank ? h('option', { value: '', text: '–' }) : null, options.map((o) => h('option', { value: o, text: o })));
+
+  // ---- the board ----
+  function card(f) {
+    const sum = summarize(f);
+    const stage = stageOf(f.stage);
+    return h('button', { type: 'button', class: 'rf-card', 'aria-current': s.open === f.n ? 'true' : null, onclick: () => route?.(String(f.n)) },
+      h('span', { class: 'rf-card-n', text: `#${f.n}` }),
+      h('span', { class: 'rf-card-t', text: f.title }),
+      h('span', { class: 'rf-chips' },
+        sum.stakeholder ? h('span', { class: 'rf-chip', text: `STR ${sum.stakeholder}` }) : null,
+        sum.software ? h('span', { class: 'rf-chip', text: `SWR ${sum.software}` }) : null,
+        sum.tasks ? h('span', { class: 'rf-chip', text: `Tasks ${sum.tasks}` }) : null,
+        sum.toFix ? h('span', { class: 'rf-chip warn', text: `${sum.toFix} to fix` }) : null,
+        sum.suspect ? h('span', { class: 'rf-chip warn', text: `${sum.suspect} suspect` }) : null,
+        f.reopened ? h('span', { class: 'rf-chip warn', text: 'Reopened' }) : null,
+        stage.turn === s.mode ? h('span', { class: 'rf-chip turn', text: 'Your turn' }) : null,
+        f.stage === 'done' ? h('span', { class: 'rf-chip ok', text: 'Accepted' }) : null));
+  }
+  function board() {
+    return h('div', { class: 'rf-board' }, STAGES.map((st) => {
+      const cards = (s.features || []).filter((f) => f.stage === st.key);
+      return h('section', { class: `rf-col${st.turn && st.turn !== s.mode ? ' rf-quiet' : ''}`, 'aria-label': st.label },
+        h('div', { class: 'rf-colh' }, h('span', { text: st.label }), h('span', { class: 'n', text: String(cards.length) }), st.turn ? h('span', { class: 'who', text: MODE_LABELS[st.turn] }) : null),
+        cards.length ? cards.map(card) : h('p', { class: 'rf-none', text: 'Nothing here' }));
+    }));
+  }
+
+  // ---- a requirement row ----
+  function checksList(rows) {
+    return h('ul', { class: 'rf-checks' }, rows.map((c) => h('li', {},
+      h('span', { class: c.byPerson ? 'who' : c.ok ? 'ok' : 'no', text: c.byPerson ? '·' : c.ok ? '✓' : '✗', 'aria-hidden': 'true' }),
+      h('b', { text: c.label }),
+      h('span', { text: c.byPerson ? c.detail : c.ok ? 'Passes' : c.detail }))));
+  }
+  function requirementForm(f, r) {
+    const dev = levelOf(r.level).mode === 'dev';
+    const parents = f.requirements.filter((p) => (PARENT_LEVELS[r.level] || []).includes(p.level) && p.status !== 'dropped');
+    const key = `req:${f.n}:${r.id}`;
+    const unsaved = h('span', { class: 'rf-note', text: 'Not saved yet. Kept here until you save or discard.' });
+    const discard = h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Discard changes', onclick: () => { dropDraft(key); paint(); } });
+    const form = h('form', { class: 'rf-form', onsubmit: (e) => { e.preventDefault(); void write('PATCH', `/api/refinery/features/${f.n}/requirements/${r.id}`, collect(), () => dropDraft(key)); } },
+      field('Statement', h('textarea', { name: 'statement', value: r.statement, placeholder: 'The <subject> shall <action> …' }), true),
+      field('Type', select('type', TYPES, r.type)),
+      field('Stakeholder priority', select('priority', GRADES, r.priority)),
+      field('Owner', h('input', { type: 'text', name: 'owner', value: r.owner })),
+      field('Source', h('input', { type: 'text', name: 'source', value: r.source })),
+      field('Rationale', h('textarea', { name: 'rationale', value: r.rationale }), true),
+      field('Risk', select('risk', GRADES, r.risk, true)),
+      dev ? field('Difficulty', select('difficulty', GRADES, r.difficulty, true)) : null,
+      parents.length ? field('Derives from', h('span', { class: 'rf-picks' }, parents.map((p) => h('label', { title: p.statement },
+        h('input', { type: 'checkbox', name: 'derivesFrom', value: p.id, checked: (r.derivesFrom || []).includes(p.id) }), p.id))), true) : null,
+      r.level === 'stakeholder' ? field('Acceptance criterion', h('textarea', { name: 'acceptance', value: r.acceptance, placeholder: 'How you will accept it' }), true) : null,
+      dev ? field('Verification method', select('method', METHODS, r.method, true)) : null,
+      dev ? field('Passes when', h('textarea', { name: 'criterion', value: r.criterion }), true) : null,
+      h('div', { class: 'rf-actions' },
+        h('button', { type: 'submit', class: 'btn btn-sm btn-primary', text: 'Save' }),
+        r.suspect ? h('button', { type: 'button', class: 'btn btn-sm', text: 'Still holds', title: 'Its parent changed and this one needs no change',
+          onclick: () => void write('PATCH', `/api/refinery/features/${f.n}/requirements/${r.id}`, { confirm: true }) }) : null,
+        wasAgreed(r) ? null : h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Remove', onclick: () => { s.row = null; void write('DELETE', `/api/refinery/features/${f.n}/requirements/${r.id}`, {}, () => dropDraft(key)); } }),
+        discard, unsaved),
+      r.suspect ? h('p', { class: 'rf-note rf-wide', text: `Suspect: ${suspectWhy(f, r)} Edit this one to match, or confirm it still holds.` }) : null,
+      r.status !== 'draft' ? h('p', { class: 'rf-note rf-wide', text: `Agreed as version ${r.version}. Saving a change makes it version ${r.version + 1}, in draft until the next agreement.` }) : null);
+    const collect = () => {
+      const data = new FormData(form);
+      const out = { derivesFrom: data.getAll('derivesFrom').map(String) };
+      for (const k of ['statement', 'type', 'priority', 'owner', 'source', 'rationale', 'risk', 'difficulty', 'acceptance', 'method', 'criterion']) if (data.has(k)) out[k] = String(data.get(k));
+      if (!parents.length) delete out.derivesFrom;
+      return out;
+    };
+    // The checks follow what is typed, before anything is saved; so does the row's own mark.
+    const live = h('div', {});
+    remember(form, key, (dirty) => {
+      discard.hidden = !dirty; unsaved.hidden = !dirty;
+      live.replaceChildren(checksList(checkRequirement({ ...r, ...collect() }, f.requirements)));
+      const chip = form.closest('.rf-row')?.querySelector('.rf-row-head .rf-unsaved');
+      if (chip) chip.hidden = !dirty;
+    });
+    return h('div', { class: 'rf-row-open' }, form, live);
+  }
+  const wasAgreed = (r) => r.status !== 'draft' || r.agreedVersion !== undefined;
+  // Why a requirement is suspect: the parents that are in draft again, or were changed since it was written.
+  function suspectWhy(f, r) {
+    const changed = (r.derivesFrom || []).filter((id) => { const p = f.requirements.find((x) => x.id === id); return p && p.version > 1; });
+    return changed.length ? `${changed.join(', ')} changed after this was written.` : 'a requirement it derives from changed.';
+  }
+  function requirementFacts(f, r) {
+    const dev = levelOf(r.level).mode === 'dev';
+    const facts = [['Type', r.type], ['Version', String(r.version)], ['Owner', r.owner], ['Source', r.source], ['Stakeholder priority', r.priority], ['Rationale', r.rationale], ['Risk', r.risk],
+      ...(dev ? [['Difficulty', r.difficulty], ['Verification method', r.method], ['Passes when', r.criterion]] : []),
+      ...(r.level === 'stakeholder' ? [['Acceptance criterion', r.acceptance]] : []),
+      ['Derives from', (r.derivesFrom || []).join(', ')]];
+    return h('div', { class: 'rf-row-open' },
+      h('dl', { class: 'rf-facts' }, facts.map(([k, v]) => [h('dt', { text: k }), h('dd', { text: v || '–' })])),
+      r.suspect ? h('p', { class: 'rf-note', text: `Suspect: ${suspectWhy(f, r)}` }) : null,
+      checksList(checkRequirement(r, f.requirements)));
+  }
+  function requirementRow(f, r, editable) {
+    const open = s.row === r.id;
+    const bad = failing(checkRequirement(r, f.requirements)).length;
+    const v = r.version > 1 ? ` · v${r.version}` : '';
+    const mark = r.suspect ? h('span', { class: 'rf-chip warn', text: `Suspect${v}` })
+      : r.status !== 'draft' ? h('span', { class: 'rf-chip ok', text: r.status[0].toUpperCase() + r.status.slice(1) + v })
+        : bad ? h('span', { class: 'rf-chip warn', text: `${bad} to fix${v}` }) : h('span', { class: 'rf-chip', text: `${wasAgreed(r) ? 'Changed' : 'Passes'}${v}` });
+    return h('div', { class: 'rf-row' },
+      h('button', { type: 'button', class: 'rf-row-head', 'aria-expanded': open ? 'true' : 'false', onclick: () => { s.row = open ? null : r.id; paint(); } },
+        h('span', { class: 'rf-id', text: r.id }), h('span', { text: r.statement || 'No statement yet' }),
+        h('span', { class: 'rf-row-end' }, h('span', { class: 'rf-chip warn rf-unsaved', text: 'Unsaved', hidden: !hasDraft(`req:${f.n}:${r.id}`) }), mark)),
+      open ? (editable ? requirementForm(f, r) : requirementFacts(f, r)) : null);
+  }
+  function levelsTab(f, levels) {
+    const can = editableLevels(s.mode, f.stage);
+    const out = [];
+    for (const key of levels) {
+      const level = levelOf(key);
+      const rows = f.requirements.filter((r) => r.level === key && r.status !== 'dropped');
+      const editable = can.includes(key);
+      if (!rows.length && !editable && key !== levels[levels.length - 1]) continue;
+      out.push(h('h3', { class: 'rf-h', text: `${level.label}s` }),
+        rows.length ? h('div', { class: 'rf-rows' }, rows.map((r) => requirementRow(f, r, editable))) : h('p', { class: 'rf-note', text: 'None yet.' }),
+        editable ? h('p', {}, h('button', { type: 'button', class: 'btn btn-sm', text: `Add a ${level.label.toLowerCase()}`,
+          onclick: async () => { const before = new Set(f.requirements.map((r) => r.id)); await write('POST', `/api/refinery/features/${f.n}/requirements`, { level: key });
+            const added = (current()?.requirements || []).find((r) => !before.has(r.id)); if (added) { s.row = added.id; paint(); } } })) : null);
+    }
+    if (!can.some((k) => levels.includes(k))) {
+      const owner = levelOf(levels[0]).mode;
+      const target = owner === s.mode ? reopenTarget(s.mode, f.stage) : null;
+      const name = `${levelOf(levels[levels.length - 1]).label.toLowerCase()}s`;
+      out.push(h('p', { class: 'rf-note', text: owner !== s.mode ? `Read only: these belong to the ${MODE_LABELS[owner]}.`
+        : target ? `Agreed. To change one or add more, reopen the ${name}: the card moves back to ${stageOf(target).label}, and everything already written is kept.`
+          : f.stage === 'done' ? 'Accepted. A change to an accepted feature is a new need.' : 'Not open at this stage.' }));
+      if (target) {
+        const form = h('form', { class: 'rf-form', onsubmit: (e) => { e.preventDefault(); void write('POST', `/api/refinery/features/${f.n}/reopen`, { why: String(new FormData(form).get('why')) }, () => dropDraft(`reopen:${f.n}:${target}`)); } },
+          field('Why it is reopened', h('input', { type: 'text', name: 'why', required: true, placeholder: 'What changed or is missing' }), true),
+          h('div', { class: 'rf-actions' }, h('button', { type: 'submit', class: 'btn btn-sm', text: `Reopen ${name}` })));
+        remember(form, `reopen:${f.n}:${target}`);
+        out.push(form);
+      }
+    }
+    return out;
+  }
+
+  // ---- the other tabs ----
+  function needTab(f) {
+    if (!editableLevels(s.mode, f.stage).includes('business')) return [h('h3', { class: 'rf-h', text: 'The need' }), h('p', { class: 'rf-text', text: f.need || 'Not written yet.' })];
+    const form = h('form', { class: 'rf-form', onsubmit: (e) => { e.preventDefault(); const d = new FormData(form); void write('PATCH', `/api/refinery/features/${f.n}`, { title: String(d.get('title')), need: String(d.get('need')) }, () => dropDraft(`need:${f.n}`)); } },
+      field('Title', h('input', { type: 'text', name: 'title', value: f.title }), true),
+      field('The need, in your words', h('textarea', { name: 'need', value: f.need }), true),
+      h('div', { class: 'rf-actions' }, h('button', { type: 'submit', class: 'btn btn-sm btn-primary', text: 'Save' })));
+    remember(form, `need:${f.n}`);
+    return [form];
+  }
+  function planTab(f) {
+    const sw = f.requirements.filter((r) => r.level === 'software' && r.status !== 'dropped');
+    const can = tasksEditable(s.mode, f.stage);
+    const rows = f.tasks.map((t) => h('div', { class: 'rf-row' }, h('div', { class: 'rf-row-head rf-static' },
+      h('span', { class: 'rf-id', text: t.id }),
+      h('span', {}, t.title, h('span', { class: 'rf-note', text: `  ${t.size} · satisfies ${(t.satisfies || []).join(', ') || 'nothing'}` })),
+      h('span', { class: 'rf-row-end' },
+        t.suspect ? h('span', { class: 'rf-chip warn', title: 'A requirement it satisfies changed', text: 'Suspect' }) : null,
+        can && t.suspect ? h('button', { type: 'button', class: 'btn btn-sm', text: 'Still holds', onclick: () => void write('PATCH', `/api/refinery/features/${f.n}/tasks/${t.id}`, { confirm: true }) }) : null,
+        can ? h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Remove', onclick: () => void write('PATCH', `/api/refinery/features/${f.n}/tasks/${t.id}`, { remove: true }) }) : null))));
+    const out = [h('h3', { class: 'rf-h', text: 'Tasks' }), rows.length ? h('div', { class: 'rf-rows' }, rows) : h('p', { class: 'rf-note', text: 'No tasks yet.' })];
+    if (can) {
+      const form = h('form', { class: 'rf-form', onsubmit: (e) => { e.preventDefault(); const d = new FormData(form);
+        void write('POST', `/api/refinery/features/${f.n}/tasks`, { title: String(d.get('title')), size: String(d.get('size')), satisfies: d.getAll('satisfies').map(String) }, () => dropDraft(`task:${f.n}`)); } },
+        field('New task', h('input', { type: 'text', name: 'title', placeholder: 'What gets built' })),
+        field('Size', select('size', SIZES, 'M')),
+        field('Satisfies', h('span', { class: 'rf-picks' }, sw.map((r) => h('label', { title: r.statement }, h('input', { type: 'checkbox', name: 'satisfies', value: r.id }), r.id))), true),
+        h('div', { class: 'rf-actions' }, h('button', { type: 'submit', class: 'btn btn-sm', text: 'Add task' })));
+      remember(form, `task:${f.n}`);
+      out.push(h('h3', { class: 'rf-h', text: 'Add a task' }), form);
+    } else if (STAGES.findIndex((x) => x.key === f.stage) < STAGES.findIndex((x) => x.key === 'plan')) {
+      out.push(h('p', { class: 'rf-note', text: 'Tasks are written once the software requirements are agreed.' }));
+    }
+    return out;
+  }
+  function tracesTab(f) {
+    const live = f.requirements.filter((r) => r.status !== 'dropped');
+    const str = live.filter((r) => r.level === 'stakeholder');
+    if (!str.length) return [h('p', { class: 'rf-note', text: 'No stakeholder requirements yet.' })];
+    const line = (items, gap) => (items.length ? h('td', { text: items.join(', ') }) : h('td', { class: 'gap', text: gap }));
+    return [h('table', { class: 'rf-trace' },
+      h('thead', {}, h('tr', {}, ['Stakeholder requirement', 'Software requirements', 'Tasks'].map((t) => h('th', { text: t })))),
+      h('tbody', {}, str.map((r) => {
+        const kids = live.filter((k) => (k.level === 'software' || k.level === 'system') && (k.derivesFrom || []).includes(r.id));
+        const ids = kids.map((k) => k.id);
+        const tasks = f.tasks.filter((t) => (t.satisfies || []).some((id) => ids.includes(id)));
+        const tag = (x) => (x.suspect ? `${x.id} (suspect)` : x.id);
+        return h('tr', {}, h('td', { title: r.statement, text: tag(r) }), line(kids.map(tag), 'Nothing derives from it'), line(tasks.map(tag), kids.length ? 'No task' : '–'));
+      })))];
+  }
+  function documentsTab(f) {
+    return [
+      h('div', { class: 'rf-mode', role: 'group', 'aria-label': 'Specification' }, Object.keys(OUTLINES).map((k) => h('button', { type: 'button', 'aria-pressed': s.doc === k ? 'true' : 'false', text: k, onclick: () => { s.doc = k; paint(); } }))),
+      h('pre', { class: 'rf-doc', text: renderDocument(s.doc, f) }),
+    ];
+  }
+
+  // ---- the opened card ----
+  function foot(f) {
+    const entry = Object.entries(GATES).find(([, g]) => g.from.includes(f.stage));
+    if (!entry) return h('div', { class: 'rf-panel-foot' }, h('p', { class: 'rf-note', text: f.stage === 'done' ? 'Accepted.' : 'Start work, verification and acceptance are not in the proof of concept.' }));
+    const [key, g] = entry;
+    if (g.mode !== s.mode) return h('div', { class: 'rf-panel-foot' }, h('p', { class: 'rf-note', text: `Waiting for the ${MODE_LABELS[g.mode]}: ${g.label.toLowerCase()}.` }));
+    const open = checkGate(key, f).filter((c) => !c.ok);
+    return h('div', { class: 'rf-panel-foot' },
+      open.length ? h('ul', { class: 'rf-checks' }, open.map((c) => h('li', {}, h('span', { class: 'no', text: '✗', 'aria-hidden': 'true' }), h('b', { text: 'Not yet' }), h('span', { text: `${c.label}. ${c.detail}` })))) : null,
+      h('div', { class: 'rf-foot-row' },
+        h('button', { type: 'button', class: `btn ${open.length ? '' : 'btn-primary'}`, disabled: open.length > 0, text: g.label, onclick: () => { s.row = null; void write('POST', `/api/refinery/features/${f.n}/gates/${key}`); } }),
+        open.length ? h('span', { class: 'rf-note', text: `${open.length} check${open.length === 1 ? '' : 's'} to pass first` }) : null));
+  }
+  function panel(f) {
+    const body = s.tab === 'need' ? needTab(f) : TAB_LEVELS[s.tab] ? levelsTab(f, TAB_LEVELS[s.tab]) : s.tab === 'plan' ? planTab(f) : s.tab === 'traces' ? tracesTab(f) : documentsTab(f);
+    return h('aside', { class: 'rf-panel', 'aria-label': `Feature ${f.n}` },
+      h('div', { class: 'rf-panel-head' },
+        h('h2', {}, h('span', { class: 'rf-panel-meta', text: `#${f.n} · ${stageOf(f.stage).label}${f.devOwner ? ` · ${f.devOwner}` : ''}` }), f.title),
+        h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Close', onclick: () => route?.('') })),
+      f.reopened ? h('p', { class: 'rf-reopened', text: `Reopened${f.reopened.who ? ` by ${f.reopened.who}` : ''} from ${stageOf(f.reopened.from).label}: ${f.reopened.why}` }) : null,
+      h('div', { class: 'rf-tabs', role: 'tablist' }, TABS.map(([key, label]) => h('button', { type: 'button', role: 'tab', 'aria-selected': s.tab === key ? 'true' : 'false', text: label, onclick: () => { s.tab = key; s.row = null; paint(); } }))),
+      h('div', { class: 'rf-panel-body', role: 'tabpanel' }, body),
+      foot(f));
+  }
+  function createPanel() {
+    const form = h('form', { class: 'rf-form', onsubmit: async (e) => { e.preventDefault(); const d = new FormData(form); const before = new Set((s.features || []).map((f) => f.n));
+      await write('POST', '/api/refinery/features', { title: String(d.get('title')), need: String(d.get('need')) }, () => dropDraft('new'));
+      const added = (s.features || []).find((f) => !before.has(f.n)); if (added) { s.creating = false; route?.(String(added.n)); } } },
+      field('Title', h('input', { type: 'text', name: 'title', placeholder: 'A short name for the need' }), true),
+      field('The need, in your words', h('textarea', { name: 'need', placeholder: 'Who needs what, and why' }), true),
+      h('div', { class: 'rf-actions' }, h('button', { type: 'submit', class: 'btn btn-sm btn-primary', text: 'Add the need' })));
+    remember(form, 'new');
+    return h('aside', { class: 'rf-panel', 'aria-label': 'New need' },
+      h('div', { class: 'rf-panel-head' }, h('h2', { text: 'New need' }), h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Close', onclick: () => { s.creating = false; paint(); } })),
+      h('div', { class: 'rf-panel-body' }, form));
+  }
+
+  function setMode(mode) {
+    s.mode = mode;
+    try { storage?.setItem(MODE_KEY, mode); } catch { /* storage refused */ }
+    const f = current();
+    if (f) s.tab = mode === 'dev' ? 'software' : 'stakeholder';
+    s.row = null;
+    paint();
+  }
+  function paint() {
+    if (!host) return;
+    const f = current();
+    const head = h('div', { class: 'rf-head' },
+      h('p', { class: 'rf-intro', text: INTRO }),
+      h('div', { class: 'rf-mode', role: 'group', 'aria-label': 'Mode' }, ['po', 'dev'].map((m) => h('button', { type: 'button', 'aria-pressed': s.mode === m ? 'true' : 'false', text: MODE_LABELS[m], onclick: () => setMode(m) }))),
+      h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Reset sample', onclick: () => { route?.(''); void write('POST', '/api/refinery/reset', {}, () => { drafts = {}; storeDrafts(); }); } }),
+      h('button', { type: 'button', class: 'btn btn-sm btn-primary', text: 'New need', disabled: s.mode !== 'po', title: s.mode !== 'po' ? `Needs are added in ${MODE_LABELS[other(s.mode)]} mode` : null,
+        onclick: () => { s.creating = true; route?.(''); paint(); } }));
+    if (s.error || !s.features) {
+      host.replaceChildren(head, h('p', { class: 'empty-line', text: s.error ? `Refinery could not load: ${s.error}` : 'Loading…' }));
+      return;
+    }
+    host.replaceChildren(head, h('p', { class: 'rf-msg', 'aria-live': 'polite', text: s.msg }), h('div', { class: 'rf-body' }, board(), f ? panel(f) : s.creating ? createPanel() : null));
+  }
+
+  const view = {
+    /** `#refinery` is the board; `#refinery/<n>` opens that feature's card on the tab its mode works in. */
+    async show(param = '') {
+      const n = /^\d+$/.test(String(param)) ? Number(param) : null;
+      if (n !== s.open) { s.open = n; s.row = null; s.msg = ''; if (n !== null) { s.creating = false; s.tab = s.mode === 'dev' ? 'software' : 'stakeholder'; } }
+      s.shown = true;
+      paint();
+      await load();
+      if (s.shown && s.open !== null && s.features && !current()) route?.('');   // a number that is no feature
+    },
+    leave() { s.shown = false; },
+    /** Another tab (or this one) wrote to the board. */
+    async changed() { if (s.shown) await load(); },
+    destroy() { s.shown = false; host?.replaceChildren(); },
+  };
+  return view;
+}
