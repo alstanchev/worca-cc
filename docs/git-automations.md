@@ -14,6 +14,7 @@ Two events are supported today:
 |---|---|
 | Issue opened | A new issue is opened. If Worca skipped it because its author is not a collaborator, it looks again when a label is added (see [Who can start a run](#who-can-start-a-run)). |
 | PR created or ready | A pull request is created, or a draft is marked ready for review. A review rule also looks at every new head commit pushed to the PR. |
+| Issue comment | A trusted author comments on an issue a rule that **re-runs on comments** has already handled: another round of that rule (see [Comments and debounce](#comments-and-debounce)). |
 
 Editing an issue or a PR never starts a run. Neither do Worca's own comments or Worca's own PRs.
 
@@ -72,6 +73,10 @@ workflow), and optionally:
 - **Also trust these logins** — people who are not collaborators but may start runs.
 - **Limits** — runs per day (default 10), a cost cap per run (default $5) and how many event runs may
   run at once in the project (default 1).
+- **Re-run on comments** (`options.comments`, "Issue opened" rules that run a workflow) — a trusted author's new comment
+  starts another round. See [Comments and debounce](#comments-and-debounce).
+- **Wait for quiet** (`options.debounceMinutes`, 0 to 60) — an issue starts only after that many minutes without new
+  activity. The default is 3 minutes for a rule that re-runs on comments and none for any other rule.
 
 Each switch and each rule shows its limits on a line of their own. **Edit limits** changes them: on every rule, and
 on a switch once it has been turned on (before that it shows the defaults it starts with). Runs per day accepts 1 to
@@ -93,6 +98,34 @@ skipped as "too many waiting". Waiting items are kept by the automation, not as 
 when they start, with the issue or PR read fresh.
 
 A rule that is turned off and on again does not pick up what was opened while it was off.
+
+### Comments and debounce
+
+A rule that re-runs on comments treats the conversation on an issue as part of the issue:
+
+- **What counts.** A new comment by a trusted author: OWNER, MEMBER or COLLABORATOR, or a login on the rule's
+  **Also trust these logins**. Worca's own comments (they carry its marker, or come from its own login), comments by
+  anyone else, and `/worca approve` never count. The trigger label vouches for the issue, not for whoever comments on
+  it. On Azure DevOps every commenter is a project member.
+- **Which issues.** Only an issue the rule has already handled: one it ran, queued, skipped or is waiting on. A comment
+  on an issue the rule never saw (opened before the rule, or in another repository) starts nothing.
+- **Wait for quiet.** A new issue, and the round a comment asks for, start only once the issue has had no new activity
+  (the issue opened, or a trusted comment) for the rule's debounce time, 3 minutes by default. Each trusted comment in
+  that time moves the start back. Activity shows the item as **Waiting for quiet** meanwhile. When it is due, Worca
+  reads the issue again: a closed issue, or one that now carries a skip label (**Only with these labels** /
+  `excludeLabels`), is skipped, so a skip label always wins. Then the rule's limits apply as for any event.
+- **One run at a time, one follow-up.** A comment while the issue's run is in progress never starts a second run. It
+  owes exactly **one** follow-up round, however many comments arrive during the run; the follow-up waits for quiet from
+  the newest of them. A comment written before the run started is already in what the run read and owes nothing.
+- **Each round is its own row** in Activity ("round 2", "round 3"), counts toward the rule's runs per day, and names the
+  commenter as who started it.
+
+Once a comment has started a round, comments drive the issue: a label added or a reopen does not start a first look
+again. A rule with a debounce but without comment rounds only waits for quiet before its first run.
+
+Restarts and missed polls start nothing twice: the waiting time, the newest activity each row accounts for and the
+owed follow-up are stored with the item, a comment no newer than that activity is ignored (so a webhook and a poll
+that both see it change nothing), and every start claims its row on the exact due time it read.
 
 ## Workspaces
 
@@ -142,7 +175,8 @@ None of them has a Clarify step: nobody is watching an event run.
 ## Delivery
 
 - **Local install (polling).** Worca checks each repository that has an enabled rule once a minute, using
-  conditional requests and a stored cursor; a workspace rule adds every member's repository, each with its own
+  conditional requests and a stored cursor (and, for rules that re-run on comments, the repository's new issue
+  comments from a cursor of their own, which also starts where it is: old comments are never replayed); a workspace rule adds every member's repository, each with its own
   cursor, and a repository is read once however many rules watch it. A project with no rules polls nothing.
 - **Hosted (webhooks).** Set `WORCA_GH_WEBHOOK_SECRET` and point a GitHub webhook at
   `https://<your worca>/api/ingress/github` with the same secret (content type `application/json`;
@@ -167,7 +201,7 @@ gets 404, and a notification sent again (same `id`) is dropped.
 
 ### Nothing twice, no backlog
 
-Each rule records one decision per issue or PR (per head commit for a review). A restart, a missed poll,
+Each rule records one decision per issue or PR (per head commit for a review, per round for a comment). A restart, a missed poll,
 or a webhook and a poll seeing the same issue never start it twice. The first poll of a repository only
 stores where it is; an item opened before its rule was turned on, or more than 6 hours before Worca first
 saw it (Worca was not running), is never replayed: the same rule missed schedule slots follow.
@@ -227,7 +261,8 @@ GitHub App). Per-project GitHub identities (#705) will be used once they exist.
 
 - GitHub Enterprise Server and Azure DevOps Server (on-premises).
 - More events: label added as its own event, `/worca` comment commands besides `approve`, PR review
-  comments, pushes to a branch, and CI failing on the default branch.
+  comments, pushes to a branch, and CI failing on the default branch. Comment rounds work on "run a workflow" rules
+  only, not on triage and propose, full fix or reviews.
 - An Automations step in Add project (use the project page's **Automations** tab).
 - Assignee filters (start only for issues assigned to someone).
 - Cross-linking the PRs of a workspace fix on Azure DevOps (their descriptions do not list each other yet).
@@ -242,8 +277,8 @@ All routes need the flag; they answer 404 while it is off.
 | `GET /api/automations?projectDir=` | `{ scope: 'project', rules, events, queue, autoHandle, repo, forge, overriddenBy, switches, templates, defaultLimits, webhook, azureWebhook, polling }`; `overriddenBy` is `[{ workspaceId, name, events }]`, the workspaces whose rules take this repository's events over |
 | `GET /api/automations?workspaceId=` | `{ scope: 'workspace', workspaceId, name, repos: [{ name, projectKey, repo, forge }], rules, events, autoHandle, … }` |
 | `GET /api/automations` | Every rule and the latest events (the overview); a workspace's are keyed `workspaces/<id>` |
-| `POST /api/automations/rules` | `{ projectDir \| workspaceId, event, action, workflowId?, filter?, limits?, guardrailsId?, enabled? }` → 201 `{ rule }` (`rule.scope` is `project` or `workspace`) |
-| `PATCH /api/automations/rules/:id` | `{ enabled?, filter?, limits?, workflowId?, guardrailsId? }` (an Auto-handle switch's rule too); a limit outside its range → 400 |
+| `POST /api/automations/rules` | `{ projectDir \| workspaceId, event, action, workflowId?, filter?, limits?, options?, guardrailsId?, enabled? }` → 201 `{ rule }` (`rule.scope` is `project` or `workspace`); `options` is `{ comments?, debounceMinutes? }` |
+| `PATCH /api/automations/rules/:id` | `{ enabled?, filter?, limits?, options?, workflowId?, guardrailsId? }` (an Auto-handle switch's rule too); a limit or option outside its range → 400; `options` merge into the rule's |
 | `DELETE /api/automations/rules/:id` | |
 | `PUT /api/automations/auto-handle` | `{ projectDir \| workspaceId, key: propose \| fix \| review, on }` → `{ autoHandle }` |
 | `POST /api/automations/events/:id/approve` | Start the fix of a proposed plan |
