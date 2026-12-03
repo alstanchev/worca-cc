@@ -401,12 +401,12 @@ test('security: a trusted comment on an item that ran opens a round; an untruste
   assert.equal(latestRound(r.id, `issue:${REPO}#24`).round, 1);
   // A round row that somehow exists for an item never run is skipped when due, never started.
   getDb().prepare(`INSERT INTO automation_events (id, rule_id, project_key, repo, subject, kind, number, url, title, author, action, via, status,
-      reason, due_at, activity_at, created_at, updated_at) VALUES ('aev_forged', ?, ?, ?, ?, 'issue', 25, '', '', 'mallory', 'run', 'poll',
+      reason, due_at, activity_at, created_at, updated_at) VALUES ('aev_planted', ?, ?, ?, ?, 'issue', 25, '', '', 'mallory', 'run', 'poll',
       'debouncing', 'comment', ?, ?, ?, ?)`).run(r.id, r.projectKey, REPO, `issue:${REPO}#25~r1`, iso(T0), iso(T0), iso(T0), iso(T0));
   h.gh.issues.set(25, issue(25));
   h.clock.t = T0 + 20 * MIN;
   await h.engine.tick();
-  assert.equal(getEvent('aev_forged').status, 'skipped');
+  assert.equal(getEvent('aev_planted').status, 'skipped');
   assert.equal(h.calls.start.filter((c) => c.body.source.number === 25).length, 0);
 });
 
