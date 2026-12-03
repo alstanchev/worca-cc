@@ -15,18 +15,23 @@ const ROLES = Object.freeze(['read', 'write']);
 
 /**
  * A resolver (repo) → { logins, complete }.
- *   mode()               'app' | 'single' | 'split' | 'none' (none: the gh login, the same account for both roles)
- *   userLogin(role, repo) → the login behind that role's credential, or null (throws or null: unresolved)
+ *   source()             { mode: 'app'|'single'|'split'|'none', asPerson: boolean, id: string } — the credentials Worca
+ *                        writes with right now; `id` changes when a credential does, so the cache never outlives one
+ *   userLogin(role, repo) → the login behind that role's OWN Worca credential (never a person's), or null
  *   appLogin()           → the App's `<slug>[bot]` login, or null
+ * With "push as me" on, Worca may write AS a person: who wrote a comment no longer tells whether Worca did, so the set is
+ * never complete (a marked comment never starts a round) and that person is never taken for Worca.
  */
-export function createOwnIdentityResolver({ mode, userLogin, appLogin, now = Date.now, ttlMs = OWN_IDENTITY_TTL_MS, retryMs = OWN_IDENTITY_RETRY_MS } = {}) {
+export function createOwnIdentityResolver({ source, userLogin, appLogin, now = Date.now, ttlMs = OWN_IDENTITY_TTL_MS, retryMs = OWN_IDENTITY_RETRY_MS } = {}) {
   const cache = new Map();
   const safe = async (fn) => { try { const v = await fn(); return typeof v === 'string' && v.trim() ? v.trim() : null; } catch { return null; } };
   return async function resolve(repo) {
-    const key = `${(() => { try { return mode(); } catch { return 'none'; } })()}|${String(repo || '').toLowerCase()}`;
+    let src;
+    try { src = source() || {}; } catch { src = {}; }
+    const m = src.mode || 'none';
+    const key = `${m}|${src.asPerson ? 'person' : 'own'}|${src.id || ''}|${String(repo || '').toLowerCase()}`;
     const hit = cache.get(key);
     if (hit && now() < hit.until) return hit.value;
-    const m = key.split('|')[0];
     const logins = new Set(); let complete = true;
     if (m === 'app') {
       const l = await safe(() => appLogin?.());
@@ -37,6 +42,7 @@ export function createOwnIdentityResolver({ mode, userLogin, appLogin, now = Dat
         if (l) logins.add(l); else complete = false;
       }
     }
+    if (src.asPerson) complete = false;
     const value = { logins: [...logins], complete: complete && logins.size > 0 };
     cache.set(key, { value, until: now() + (value.complete ? ttlMs : retryMs) });
     return value;

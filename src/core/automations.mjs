@@ -786,7 +786,7 @@ export function conversationText(comments = [], { ownLogins = [], filter = {} } 
     const assoc = String(c.author_association || 'none').toLowerCase();
     const marked = !worca && (body.includes(AUTOMATION_MARKER) || body.includes(WATCH_MARKER));
     const who = worca ? 'Worca (an earlier round)'
-      : `@${login} (${assoc}${isTrustedCommenter(c, filter) ? '' : ', untrusted commenter'}${marked ? ', carries Worca\'s marker but is not written by Worca' : ''})`;
+      : `@${login} (${assoc}${isTrustedCommenter(c, filter) ? '' : ', untrusted commenter'}${marked ? ', carries Worca\'s marker, not confirmed as written by Worca' : ''})`;
     const part = `${who}, ${c.created_at || 'unknown time'}:\n${quote(text)}`;
     if (total + part.length > CONVERSATION_LIMITS.total) break;
     total += part.length; parts.push(part);

@@ -109,8 +109,11 @@ A rule that re-runs on comments treats the conversation on an issue as part of t
   author, never from its text: a person who pastes Worca's marker into a comment is still that person. Worca knows its
   own identities per repository: the login behind each credential it uses (the read and the write token, or the `gh`
   login), or its GitHub App's `<slug>[bot]`; on Azure DevOps the Code and the Boards token's accounts. They are looked
-  up once an hour (every five minutes while one of them could not be read). A comment carrying Worca's marker starts a
-  round only while every one of those identities is known, so a reply of Worca's can never start the next round. The trigger label vouches for the issue, not for whoever comments on
+  up with Worca's own credentials only, never a person's, once an hour per repository (every five minutes while one of
+  them could not be read, and at once after a credential changes). A comment carrying Worca's marker starts a round
+  only while every one of those identities is known, so a reply of Worca's can never start the next round. With
+  **push as me** on, Worca may write as a person, so a comment carrying the marker never starts a round; that person's
+  own comments still count as theirs. The trigger label vouches for the issue, not for whoever comments on
   it. On Azure DevOps every commenter is a project member.
 - **Which issues.** Only an issue the rule has already **run** (or has let in and is still waiting on). A comment never
   turns an issue the rule skipped before any run into a run: one from an author who is not trusted, one opened before
@@ -129,7 +132,7 @@ A rule that re-runs on comments treats the conversation on an issue as part of t
   about 20,000 in all) and puts them in the task, oldest first, quoted as untrusted text with who wrote them. Worca's own
   answers from earlier rounds (comments by Worca's own login) are named as such; every other comment shows its real
   author and association, an author the rule does not trust is called an untrusted commenter, and a marker pasted into
-  a comment shows as `[marker removed]`, the comment named as carrying Worca's marker but not written by Worca. Agents still never get a GitHub credential.
+  a comment shows as `[marker removed]`, the comment named as carrying Worca's marker but not confirmed as written by Worca. Agents still never get a GitHub credential.
 - **Each round is its own row** in Activity ("round 2", "round 3"), counts toward the rule's runs per day, and names the
   commenter as who started it.
 
