@@ -1,10 +1,11 @@
 // src/core/ask/refinery-tools.mjs
 // The chat's Refinery tools (docs/refinery.md "With Chat"), a tool family tools.mjs adds to its own (deps.toolFamilies):
-// three readers and one card.
+// three readers, one card and one question.
 //   list_refinery_features      every card of the board with its counts
 //   get_refinery_feature        one card: failing checks, the open gate, trace gaps, what each mode may edit
 //   check_refinery_requirement  the checks on a drafted text, as if it were added
 //   propose_refinery_changes    a card the user applies; a proposal that fails a check is refused back to the model
+//   ask_refinery_question       one question to the person, shown as Chat's question card
 // Pure: everything comes in through deps (refinery-deps.mjs binds the real ones). Nothing here writes, passes a gate,
 // reopens or removes.
 
@@ -55,6 +56,11 @@ export function refineryToolFamily({ deps, SCHEMA, str, AskToolError }) {
       description: 'Propose changes to a Refinery card (1–20, applied in order, all or nothing). Every added or edited requirement and task must pass the card\'s checks, and its level must be open at the card\'s stage; otherwise the answer is an error listing every problem, one per line: fix those and propose again. It never changes the card itself: the user sees a card in the chat and presses Apply or Dismiss. Never claim anything was added or changed.',
       inputSchema: SCHEMA.obj({ feature: FEATURE, summary: SCHEMA.s('one line shown on the card (≤ 200 chars)'),
         changes: { type: 'array', minItems: 1, maxItems: 20, items: CHANGE } }, ['summary', 'changes']) },
+    { name: 'ask_refinery_question',
+      description: 'Ask the person ONE question about the Refinery card. The chat shows it as a card they answer with a click (answer "choice": 2–25 options, each {id, label, description?}, the last one "Something else") or a short text (answer "text", no options). Stop after calling it and wait for the answer. It writes nothing.',
+      inputSchema: SCHEMA.obj({ feature: FEATURE, answer: SCHEMA.s('"choice" | "text"'), question: SCHEMA.s('one line (≤ 300 chars)'),
+        options: { type: 'array', maxItems: 25, items: { type: 'object', properties: { id: { type: 'string' }, label: { type: 'string' }, description: { type: 'string' } }, required: ['id', 'label'] }, description: 'choice only: 2–25 options' },
+        placeholder: SCHEMA.s('text only: hint shown in the answer box') }, ['answer', 'question']) },
   ];
 
   const handlers = {
@@ -97,6 +103,13 @@ export function refineryToolFamily({ deps, SCHEMA, str, AskToolError }) {
       const result = rf.validate(f, { ...input, feature: f.n });
       if (!result.ok) throw new AskToolError(result.errors.join('\n'));
       return { ok: true, card: rf.preview(f, result) };
+    },
+    async ask_refinery_question(input = {}) {
+      on();
+      const f = cardOf(input);
+      const r = rf.validateQuestion(input);
+      if (!r.ok) throw new AskToolError(r.errors.join('\n'));
+      return { ok: true, card: { ...r.card, refinery: { n: f.n } } };
     },
   };
   return { defs, handlers };

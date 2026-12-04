@@ -429,7 +429,10 @@ async function askCardHandler(req, res) {
         const block = flipCard(id, cardId, { state: 'answered', card: ans.patch });
         if (!block) return res.status(409).json({ error: 'card vanished' });
         const text = questionEventPrompt({ cardId, card: found.block.card, answerText: ans.answerText, choice: ans.patch.choice ?? null });
-        const turn = await startScopeEventTurn(id, { scope: null, text, notice: questionNoticeText({ card: found.block.card, answerText: ans.answerText }),
+        // A Refinery question: the turn after its answer runs on that card, whatever page the person is on.
+        const n = found.block.card.refinery?.n;
+        const ctx = Number.isSafeInteger(n) && n > 0 && flagEnabled('refinery') ? { view: 'refinery', rfFeature: n } : null;
+        const turn = await startScopeEventTurn(id, { scope: null, text, ctx, notice: questionNoticeText({ card: found.block.card, answerText: ans.answerText }),
           onDeferredStart: (r) => {
             if (askDeferredReplies.size >= ASK_DEFERRED_REPLIES_MAX) askDeferredReplies.delete(askDeferredReplies.keys().next().value);
             askDeferredReplies.set(cardId, r && r.ok ? { assistantMessageId: r.assistantMessageId } : { error: (r && r.error) || 'unknown error' });

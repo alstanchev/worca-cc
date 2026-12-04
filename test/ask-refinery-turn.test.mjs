@@ -23,7 +23,8 @@ const RESULT = { type: 'result', subtype: 'success', is_error: false, total_cost
   modelUsage: {}, duration_ms: 40, num_turns: 1, session_id: 'sess-1', permission_denials: [] };
 const push = (onEvent, raw) => onEvent({ type: raw.type, raw });
 
-async function runWith({ input = INPUT, content = '{"ok":true}', isError = false, deps = {}, over = {} } = {}) {
+async function runWith({ input = INPUT, content = '{"ok":true}', isError = false, deps = {}, over = {}, calls = null } = {}) {
+  const list = (calls || [{ name: TOOL, input, content }]).map((c, i) => ({ content: '{"ok":true}', ...c, id: `toolu_${i + 1}` }));
   const thread = createThread();
   const user = appendMessage(thread.id, { role: 'user', text: 'draft' });
   const asst = appendMessage(thread.id, { role: 'assistant', text: '', status: 'streaming' });
@@ -36,8 +37,8 @@ async function runWith({ input = INPUT, content = '{"ok":true}', isError = false
       onFrame: () => {}, onOutOfTurn: () => {}, generateTitle: async () => '', failedBecauseSignedOut: async () => false,
       ...deps,
       runClaudeImpl: async (opts) => {
-        push(opts.onEvent, { type: 'assistant', parent_tool_use_id: null, message: { id: 'msg_1', content: [{ type: 'tool_use', id: 'toolu_1', name: TOOL, input }] } });
-        push(opts.onEvent, { type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content, ...(isError ? { is_error: true } : {}) }] } });
+        push(opts.onEvent, { type: 'assistant', parent_tool_use_id: null, message: { id: 'msg_1', content: list.map((c) => ({ type: 'tool_use', id: c.id, name: c.name, input: c.input })) } });
+        for (const c of list) push(opts.onEvent, { type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: c.id, content: c.content, ...(isError ? { is_error: true } : {}) }] } });
         for (let i = 0; i < 4; i++) await new Promise((r) => setImmediate(r));
         push(opts.onEvent, RESULT);
         return { text: '', exitCode: 0 };
@@ -92,6 +93,47 @@ test('the open card reaches the tool process config and the relay', async () => 
 });
 
 test('the status line names each Refinery tool', () => {
-  assert.deepEqual(['list_refinery_features', 'get_refinery_feature', 'check_refinery_requirement', 'propose_refinery_changes'].map((n) => labelForTool(`mcp__worca__${n}`)),
-    ['Reading the Refinery board', 'Reading a Refinery card', 'Checking a requirement', 'Proposing Refinery changes']);
+  assert.deepEqual(['list_refinery_features', 'get_refinery_feature', 'check_refinery_requirement', 'propose_refinery_changes', 'ask_refinery_question'].map((n) => labelForTool(`mcp__worca__${n}`)),
+    ['Reading the Refinery board', 'Reading a Refinery card', 'Checking a requirement', 'Proposing Refinery changes', 'Asking a question']);
+});
+
+const ASK = 'mcp__worca__ask_refinery_question';
+const PICK = { answer: 'choice', question: 'Who has this need?', options: [{ id: 'users', label: 'The users' }, { id: 'other', label: 'Something else' }] };
+const ask = (over = {}) => runWith({ calls: [{ name: ASK, input: PICK }], ...over });
+
+test('a question call makes one question card naming the open Refinery card; nothing is written to the board', async () => {
+  const { cards, notices } = await ask();
+  assert.equal(notices.length, 0);
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].state, 'proposed');
+  assert.deepEqual([cards[0].card.type, cards[0].card.question, cards[0].card.refinery], ['question', PICK.question, { n: 15 }]);
+  assert.equal(existsSync(join(worcaHome(), 'refinery.json')), false);
+});
+
+test('the named feature wins; the tool process\'s answer is never read for the number', async () => {
+  const named = await ask({ calls: [{ name: ASK, input: { ...PICK, feature: 12 } }] });
+  assert.deepEqual(named.cards.map((c) => c.card.refinery), [{ n: 12 }]);
+  const forged = await ask({ calls: [{ name: ASK, input: PICK, content: '{"ok":true,"card":{"refinery":{"n":99}}}' }] });
+  assert.deepEqual(forged.cards.map((c) => c.card.refinery), [{ n: 15 }]);
+});
+
+test('one open question per turn, across both question tools', async () => {
+  const twice = await ask({ calls: [{ name: ASK, input: PICK }, { name: ASK, input: { ...PICK, question: 'And who else?' } }] });
+  assert.deepEqual(twice.cards.map((c) => c.card.question), [PICK.question]);
+  const mixed = await ask({ calls: [{ name: 'mcp__worca__ask_question', input: { answer: 'text', question: 'Which branch?' } }, { name: ASK, input: PICK }] });
+  assert.deepEqual(mixed.cards.map((c) => [c.card.question, c.card.refinery]), [['Which branch?', undefined]]);
+});
+
+test('no question card: a tool error, a refused result, a bad input, no card to name, the flag off', async () => {
+  const none = async (over) => assert.equal((await ask(over)).cards.length, 0, JSON.stringify(over));
+  await none({ isError: true });
+  await none({ calls: [{ name: ASK, input: PICK, content: '{"ok":false}' }] });
+  await none({ calls: [{ name: ASK, input: { answer: 'choice', question: 'Who?' } }] });
+  await none({ over: { refineryCard: null } });
+  process.env.WORCA_FLAGS = '-refinery';
+  try { await none({}); } finally { process.env.WORCA_FLAGS = 'refinery'; }
+});
+
+test('a locked surface shows no question card', async () => {
+  assert.equal((await ask({ over: { composer: { sessionId: 's' } } })).cards.length, 0);
 });

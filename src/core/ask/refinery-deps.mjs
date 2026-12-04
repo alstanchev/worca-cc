@@ -3,6 +3,7 @@
 // Nothing here writes. While the refinery flag is off there are no tools at all.
 
 import { flagEnabled } from '../flags.mjs';
+import { validateQuestion } from './question-card.mjs';
 import { listFeatures } from '../refinery/store.mjs';
 import { traceGaps } from '../refinery/chat-prompt.mjs';
 import { GATES, LEVELS, editableLevels, stageOf, tasksEditable } from '../../shared/refinery/model.mjs';
@@ -24,6 +25,7 @@ export function defaultRefineryDeps({ env = process.env } = {}) {
       openCard,
       listFeatures,
       validate: (feature, input) => validateProposal(feature, input),
+      validateQuestion,
       preview: previewProposal,
       checkRequirement,
       checkGate,

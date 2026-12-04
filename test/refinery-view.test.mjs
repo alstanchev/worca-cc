@@ -6,7 +6,7 @@ import { mountRefineryView } from '../ui/public/refinery/view.mjs';
 import { seedFeatures } from '../src/core/refinery/seed.mjs';
 import { DOORS, DRAFT_TEXT } from '../src/shared/refinery/chat-texts.mjs';
 
-async function mount(n, { door = true, mode = 'po', features = seedFeatures() } = {}) {
+async function mount(n, { door = true, mode = 'po', features = seedFeatures(), fetchImpl = null, route = () => {} } = {}) {
   const { window } = new JSDOM('<!doctype html><body><div id="h"></div></body>');
   const doc = window.document;
   const map = new Map([['worca.refinery.mode', mode]]);
@@ -14,8 +14,9 @@ async function mount(n, { door = true, mode = 'po', features = seedFeatures() } 
   const board = { features };
   const opened = [];
   globalThis.FormData = window.FormData;
-  const view = mountRefineryView({ doc, host: doc.getElementById('h'), storage, route: () => {},
-    fetchImpl: async () => ({ ok: true, json: async () => structuredClone(board) }), ...(door ? { openChat: (o) => opened.push(o) } : {}) });
+  const answerBoard = async () => ({ ok: true, json: async () => structuredClone(board) });
+  const view = mountRefineryView({ doc, host: doc.getElementById('h'), storage, route,
+    fetchImpl: fetchImpl ? (url, opts) => fetchImpl(url, opts, board) ?? answerBoard() : answerBoard, ...(door ? { openChat: (o) => opened.push(o) } : {}) });
   await view.show(String(n));
   const buttons = () => [...doc.querySelectorAll('button')];
   const button = (text) => buttons().find((b) => b.textContent === text && !b.hidden);
@@ -71,7 +72,71 @@ test('Draft with Chat appears once per tab, on the empty stakeholder, software a
 
 test('without openChat there is no door', async () => {
   const p = await mount(15, { door: false });
-  for (const text of ['Ask Chat', 'Draft with Chat', 'Ask Chat what is missing']) assert.equal(p.count(text), 0, text);
+  for (const text of ['Ask Chat', 'Draft with Chat', 'Ask Chat what is missing', 'Interview me']) assert.equal(p.count(text), 0, text);
+});
+
+test('without openChat the new-need panel only adds', async () => {
+  const p = await mount('', { door: false });
+  p.click('New need');
+  assert.deepEqual([p.count('Add the need'), p.count('Add and interview')], [1, 0]);
+});
+
+const ticks = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0)); };
+/** Opens the new-need panel, fills it, presses `button`; the first `refuse` adds fail. */
+async function addNeed(button, { refuse = 0 } = {}) {
+  const routed = [];
+  let refusals = refuse;
+  const fetchImpl = (url, opts, board) => {
+    if (opts?.method !== 'POST' || !String(url).endsWith('/api/refinery/features')) return null;
+    if (refusals-- > 0) return Promise.resolve({ ok: false, status: 400, json: async () => ({ error: 'no' }) });
+    board.features.push({ ...structuredClone(board.features.find((f) => f.n === 15)), n: 99, title: 'Faster builds', need: 'Builds take too long.', stage: 'need', requirements: [], tasks: [] });
+    return null;
+  };
+  const p = await mount('', { fetchImpl, route: (x) => routed.push(x) });
+  p.click('New need');
+  p.type('title', 'Faster builds');
+  p.type('need', 'Builds take too long.');
+  p.click(button);
+  await ticks();
+  return { ...p, routed };
+}
+
+test('Add and interview: the need is added and opened, then Chat\'s composer is filled; Add the need only adds', async () => {
+  const interview = await addNeed('Add and interview');
+  assert.equal(interview.routed.at(-1), '99');
+  assert.deepEqual(interview.opened, [{ text: DOORS.interview }]);
+  const plain = await addNeed('Add the need');
+  assert.equal(plain.routed.at(-1), '99');
+  assert.deepEqual(plain.opened, []);
+});
+
+test('Add and interview: a failed add opens nothing, and the next plain add does not inherit the interview', async () => {
+  const p = await addNeed('Add and interview', { refuse: 1 });
+  assert.deepEqual([p.opened, p.routed.filter(Boolean)], [[], []]);
+  p.click('Add the need');
+  await ticks();
+  assert.deepEqual([p.opened, p.routed.at(-1)], [[], '99']);
+});
+
+test('Interview me: on Need and Stakeholder, for the PO, while there is no live stakeholder requirement', async () => {
+  const p = await mount(15);
+  assert.deepEqual([p.count('Interview me'), p.count('Draft with Chat')], [1, 1]);
+  p.click('Need');
+  assert.equal(p.count('Interview me'), 1);
+  p.click('Interview me');
+  assert.deepEqual(p.opened, [{ text: DOORS.interview }]);
+  const dev = await mount(15, { mode: 'dev' });
+  for (const tab of ['Stakeholder', 'Need']) { dev.click(tab); assert.equal(dev.count('Interview me'), 0, tab); }
+  const features = seedFeatures();
+  const requirement = { ...structuredClone(features.flatMap((f) => f.requirements).find((r) => r.level === 'stakeholder')), id: 'STR-15-1', status: 'draft', derivesFrom: [] };
+  features.find((f) => f.n === 15).requirements = [requirement];
+  for (const [status, shown] of [['draft', 0], ['dropped', 1]]) {
+    requirement.status = status;
+    const q = await mount(15, { features });
+    assert.equal(q.count('Interview me'), shown, `Stakeholder, ${status}`);
+    q.click('Need');
+    assert.equal(q.count('Interview me'), shown, `Need, ${status}`);
+  }
 });
 
 test('typing is kept when the saved value changes under it, with a note naming the fields', async () => {

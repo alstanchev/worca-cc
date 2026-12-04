@@ -9974,7 +9974,7 @@ async function startMetricsEventTurn(threadId, block) {
 
 /** P4 (CONTRACT §4): switch the chat (when `scope` is given) and start the event turn that continues the user's message —
  *  or queue both while a reply runs (PD5/PD26). The switch, `beforeStart` (run as the turn starts) and the reservation have no I/O between them. */
-async function startScopeEventTurn(threadId, { scope = null, text, notice, onDeferredStart = null, beforeStart = null }) {
+async function startScopeEventTurn(threadId, { scope = null, text, notice, onDeferredStart = null, beforeStart = null, ctx = null }) {
   const thread = askGetThread(threadId);
   if (!thread) return null;
   const mv = await askEventPick(threadId, thread);
@@ -9988,7 +9988,7 @@ async function startScopeEventTurn(threadId, { scope = null, text, notice, onDef
     if (!mv) return { ok: false, status: 503, error: 'no model available' };
     beforeStart?.();
     const t = askGetThread(threadId) || thread;
-    return startAskTurn({ threadId, thread: t, ctx: t.context || {}, model: mv.model, effort: mv.effort, text, synthetic: { notice, quiet: true } });
+    return startAskTurn({ threadId, thread: t, ctx: ctx ? { ...(t.context || {}), rfTab: null, rfRow: null, ...ctx } : (t.context || {}), model: mv.model, effort: mv.effort, text, synthetic: { notice, quiet: true } });
   };
   if (askInFlight(threadId)) {
     if (!askDeferred.has(threadId)) askDeferred.set(threadId, []);

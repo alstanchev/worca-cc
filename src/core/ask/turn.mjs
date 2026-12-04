@@ -868,7 +868,7 @@ class AskTurn extends EventEmitter {
 
   /** ask_question RESULT (freeform chat D5): the child validated for the model; the parent re-validates the same INPUT
    *  and mints the card. One open question per turn: a second call in the same message adds nothing. */
-  async _onQuestion(input, text, isError) {
+  async _onQuestion(input, text, isError, extra = null) {
     if (isError) return;
     let out = null;
     try { out = JSON.parse(text); } catch { out = null; }
@@ -877,8 +877,18 @@ class AskTurn extends EventEmitter {
     if (!r.ok) return;
     const snap = this.reducer.snapshot();
     if ((snap.blocks || []).some((b) => b && b.kind === 'card' && b.card && b.card.type === 'question' && b.state === 'proposed')) return;
-    this.reducer.addBlock({ kind: 'card', id: this.deps.newAskId('card'), state: 'proposed', card: r.card });
+    this.reducer.addBlock({ kind: 'card', id: this.deps.newAskId('card'), state: 'proposed', card: extra ? { ...r.card, ...extra } : r.card });
     this._persistBlocks();
+  }
+
+  /** ask_refinery_question RESULT: the same question card, plus the Refinery card its answer returns to. The number
+   *  comes from the INPUT or the turn's open card, never from the child's answer. */
+  async _onRefineryQuestion(input, text, isError) {
+    if (!flagEnabled('refinery')) return;
+    const raw = input && typeof input === 'object' ? input : {};
+    const n = raw.feature ?? this.refineryCard;
+    if (!Number.isSafeInteger(n) || n <= 0) return;
+    return this._onQuestion(raw, text, isError, { refinery: { n } });
   }
 
   /**
@@ -1201,6 +1211,7 @@ class AskTurn extends EventEmitter {
       onScriptApproval: ({ name, input }) => this._onScriptApproval(name, input),
       onScopeSwitch: this.surfaceLocked ? null : ({ input, text, isError }) => this._onScopeSwitch(input, text, isError),
       onQuestion: this.surfaceLocked ? null : ({ input, text, isError }) => this._onQuestion(input, text, isError),
+      onRefineryQuestion: this.surfaceLocked ? null : ({ input, text, isError }) => this._onRefineryQuestion(input, text, isError),
       onDesignAction: this.design ? ({ name, text, isError }) => this._onDesignAction(name, text, isError) : null,
       // pause / resume / skip / mark-read in the child → the server's schedules-changed frames.
       onScheduleMutation: (e) => { try { this.deps.onScheduleMutation(e); } catch { /* a broken sink never breaks the turn */ } },

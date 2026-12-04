@@ -53,6 +53,7 @@ const WORKTREE_TOOLS = new Set(['mcp__worca__open_worktree', 'mcp__worca__remove
 const ENV_PROPOSAL_NAMES = new Set(['mcp__worca__propose_environment_spec_change', 'mcp__worca__propose_environment_build']);
 // The Refinery card's tool (refinery-tools.mjs).
 const REFINERY_PROPOSAL_NAMES = new Set(['mcp__worca__propose_refinery_changes']);
+const REFINERY_QUESTION_NAMES = new Set(['mcp__worca__ask_refinery_question']);
 const GIT_NAV_SUBCOMMANDS = new Set(['checkout', 'switch', 'fetch']);
 // The memory writers (agent-memory-design.md §9.1): a successful remember/forget in the CHILD
 // becomes the same `memory-changed` broadcast the REST routes emit (ui/server.mjs emitMemoryChanged).
@@ -294,6 +295,7 @@ export function labelForTool(name, input = {}, attachmentNames = {}) {
     case 'web_search': return 'Searching the web';
     case 'propose_web_access': return 'Asking to read a new site';
     case 'propose_scope_switch': return 'Asking which project';
+    case 'ask_refinery_question':
     case 'ask_question': return 'Asking a question';
     case 'Skill': return typeof input?.skill === 'string' && input.skill ? `Using ${input.skill.slice(0, 80)}` : 'Using a skill';   // skills registry §4.4
     default: return `Using ${n}`;
@@ -392,6 +394,7 @@ export function createTurnReducer({
   onProxyFlagProposal = null,    // propose_corporate_proxy_on RESULT (proxy flag card; same split)
   onEnvProposal = null,          // propose_environment_spec_change / propose_environment_build RESULT (environment card; same split)
   onRefineryProposal = null,     // propose_refinery_changes RESULT (Refinery card; same split)
+  onRefineryQuestion = null,     // ask_refinery_question RESULT (question card naming its Refinery card)
   onCommentMutation = null,
   onWorktreeMutation = null,
   onMemoryMutation = null,
@@ -994,6 +997,12 @@ export function createTurnReducer({
         // The parent re-validates the INPUT against the Refinery card as it is now (proposal.mjs).
         try {
           const ret = onRefineryProposal({ toolUseId: b.id, name: b.name.slice('mcp__worca__'.length), input: fullInputs.get(b.id) ?? {}, text, isError: !!c.is_error });
+          if (ret && typeof ret.then === 'function') pendingHooks.push(ret.then(() => {}, () => { reducerErrors += 1; }));
+        } catch { reducerErrors += 1; }
+      }
+      if (REFINERY_QUESTION_NAMES.has(b.name) && typeof onRefineryQuestion === 'function') {
+        try {
+          const ret = onRefineryQuestion({ toolUseId: b.id, input: fullInputs.get(b.id) ?? {}, text, isError: !!c.is_error });
           if (ret && typeof ret.then === 'function') pendingHooks.push(ret.then(() => {}, () => { reducerErrors += 1; }));
         } catch { reducerErrors += 1; }
       }

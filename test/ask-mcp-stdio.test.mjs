@@ -190,7 +190,7 @@ test('real child: the Refinery tools are listed only with the refinery flag on',
     { env: { WORCA_FLAGS: 'refinery', WORCA_ASK_WEB: '', WORCA_ASK_COMMANDS: '', ASK_COMMAND_TOKEN: '', WORCA_ASK_TABS: '', ASK_TABS_TOKEN: '' } });
   assert.equal(r.code, 0, `exit 0 (stderr: ${r.err})`);
   const names = JSON.parse(r.out.split('\n').filter(Boolean)[0]).result.tools.map((t) => t.name);
-  assert.deepEqual(names, [...PINNED_TOOLS, 'list_refinery_features', 'get_refinery_feature', 'check_refinery_requirement', 'propose_refinery_changes']);
+  assert.deepEqual(names, [...PINNED_TOOLS, 'list_refinery_features', 'get_refinery_feature', 'check_refinery_requirement', 'propose_refinery_changes', 'ask_refinery_question']);
 });
 
 test('real child: the env-only form works too, and another thread cannot read the attachment', async () => {

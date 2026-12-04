@@ -8,6 +8,7 @@ import { ASK_LIMITS } from '../src/core/ask/limits.mjs';
 import { createAskTools } from '../src/core/ask/tools.mjs';
 import { refineryToolFamily } from '../src/core/ask/refinery-tools.mjs';
 import { defaultRefineryDeps } from '../src/core/ask/refinery-deps.mjs';
+import { validateQuestion } from '../src/core/ask/question-card.mjs';
 import { defaultSecurityDeps } from '../src/core/ask/security-deps.mjs';
 import { mergeToolFamilies } from '../src/core/ask/mcp-stdio.mjs';
 import { worcaHome } from '../src/core/projects.mjs';
@@ -17,13 +18,13 @@ const prevFlags = process.env.WORCA_FLAGS;
 beforeEach(() => { process.env.WORCA_FLAGS = 'refinery'; });
 after(() => { if (prevFlags === undefined) delete process.env.WORCA_FLAGS; else process.env.WORCA_FLAGS = prevFlags; });
 
-const NAMES = ['list_refinery_features', 'get_refinery_feature', 'check_refinery_requirement', 'propose_refinery_changes'];
+const NAMES = ['list_refinery_features', 'get_refinery_feature', 'check_refinery_requirement', 'propose_refinery_changes', 'ask_refinery_question'];
 const make = (refinery) => createAskTools({ limits: ASK_LIMITS, redact: (s) => s, ...(refinery ? { refinery } : {}), toolFamilies: [refineryToolFamily] });
 const mine = (tools) => tools.list().map((t) => t.name).filter((n) => n.includes('refinery'));
 const real = (over = {}) => ({ ...defaultRefineryDeps({ env: {} }).refinery, ...over });
 const BR = { op: 'add_requirement', level: 'business', statement: 'The organisation shall see every waiting review.', rationale: 'Waiting reviews block releases.', source: 'Retrospective' };
 
-test('exactly four tools: none passes a gate, reopens or removes; no bundle, no tools', () => {
+test('exactly five tools: none passes a gate, reopens or removes; no bundle, no tools', () => {
   assert.deepEqual(mine(make(real())), NAMES);
   assert.deepEqual(mine(make(null)), []);
 });
@@ -96,4 +97,42 @@ test('the merged families keep the security tools', () => {
   for (const n of ['get_security_posture', ...NAMES]) assert.ok(names.includes(n), n);
   const src = readFileSync(new URL('../src/core/ask/refinery-deps.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /\b(INSERT|UPDATE|DELETE)\b/);
+});
+
+const PICK = { answer: 'choice', question: 'Who has this need?', options: [{ id: 'users', label: 'The users' }, { id: 'other', label: 'Something else' }] };
+const TEXT = { answer: 'text', question: 'What goes wrong today?' };
+
+test('ask: a valid pick and a valid text become a question card naming the Refinery card; the open card is the default', async () => {
+  const tools = make(real({ openCard: 15 }));
+  for (const input of [PICK, TEXT]) {
+    const out = await tools.call('ask_refinery_question', input);
+    assert.equal(out.ok, true);
+    assert.deepEqual([out.card.type, out.card.answer, out.card.question, out.card.refinery], ['question', input.answer, input.question, { n: 15 }]);
+  }
+  assert.equal((await tools.call('ask_refinery_question', { ...PICK, feature: 12 })).card.refinery.n, 12);
+  assert.equal(existsSync(join(worcaHome(), 'refinery.json')), false);
+});
+
+test('ask: every refusal of the question reaches the model as the tool error', async () => {
+  const tools = make(real({ openCard: 15 }));
+  for (const input of [
+    { answer: 'choice', question: 'Who?' },
+    { ...TEXT, options: PICK.options },
+    { ...PICK, options: [{ id: 'Not an id!', label: 'A' }, PICK.options[1]] },
+    { ...TEXT, question: 'x'.repeat(301) },
+  ]) {
+    const expected = validateQuestion(input);
+    assert.equal(expected.ok, false, JSON.stringify(input));
+    await assert.rejects(tools.call('ask_refinery_question', input), (err) => {
+      assert.deepEqual([err.name, err.message], ['AskToolError', expected.errors.join('\n')]);
+      return true;
+    });
+  }
+});
+
+test('ask: no card to name, or an unknown one, is refused', async () => {
+  const tools = make(real());
+  await assert.rejects(tools.call('ask_refinery_question', TEXT), /Name the card: no Refinery card is open\./);
+  assert.equal((await tools.call('ask_refinery_question', { ...TEXT, feature: 15 })).card.refinery.n, 15);
+  await assert.rejects(tools.call('ask_refinery_question', { ...TEXT, feature: 999 }), /No such Refinery card: #999\./);
 });

@@ -50,11 +50,11 @@ test('everything else, and no context: Ask worca', () => {
 test('Refinery: the board, then the open card by its tab', () => {
   const at = (rfTab) => sideSuggestions({ view: 'refinery', rfFeature: 12, rfTab, rfMode: 'po' });
   assert.deepEqual(sideSuggestions({ view: 'refinery', rfMode: 'po' }), { heading: 'Ask about this board', items: ['What should I work on next?', 'Which cards are stuck, and why?'] });
-  assert.deepEqual(at('need'), { heading: 'Ask about this need', items: ['Help me sharpen this need', 'What would the stakeholder requirements be?'] });
-  assert.deepEqual(at('stakeholder'), { heading: 'Ask about these requirements', items: ['Draft the stakeholder requirements from the need', 'What is missing here?', 'Fix the requirements that fail'] });
+  assert.deepEqual(at('need'), { heading: 'Ask about this need', items: ['Interview me about this need', 'Help me sharpen this need', 'What would the stakeholder requirements be?'] });
+  assert.deepEqual(at('stakeholder'), { heading: 'Ask about these requirements', items: ['Draft the stakeholder requirements from the need', 'Interview me about this need', 'What is missing here?', 'Fix the requirements that fail'] });
   assert.deepEqual(at('software'), { heading: 'Ask about these requirements', items: ['Derive the software requirements', 'What is missing here?', 'Fix the requirements that fail'] });
   assert.deepEqual(at('plan'), { heading: 'Ask about this plan', items: ['Draft the tasks', 'Is every requirement covered?'] });
   for (const tab of ['traces', 'documents']) assert.deepEqual(at(tab), { heading: 'Ask about this card', items: ['Where are the gaps in this card?'] });
   at('need').items.push('x');
-  assert.equal(at('need').items.length, 2, 'a fresh copy');
+  assert.equal(at('need').items.length, 3, 'a fresh copy');
 });

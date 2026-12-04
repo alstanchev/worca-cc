@@ -12,6 +12,7 @@ import { useTempHome } from './helpers/temp-home.mjs';
 import { _resetForTests as closeDbForTests } from '../src/core/db.mjs';
 import { seedFeatures } from '../src/core/refinery/seed.mjs';
 import { previewProposal, validateProposal } from '../src/shared/refinery/proposal.mjs';
+import { DOORS } from '../src/shared/refinery/chat-texts.mjs';
 
 useTempHome(after);
 
@@ -195,3 +196,63 @@ test('offline mode: asking for a draft on an open card yields a card, and applyi
   assert.deepEqual([f.stage, f.requirements.length], ['stakeholder', 3]);
 });
 
+
+// ---- the interview: a question card that names its Refinery card -------------------------------------------------
+
+const QUESTION = { type: 'question', answer: 'choice', question: 'Who has this need?', options: [{ id: 'users', label: 'The users' }, { id: 'other', label: 'Something else' }] };
+const answer = ({ threadId, cardId }, choice = 'users') => post(`/api/ask/threads/${threadId}/cards/${cardId}`, { choice });
+const doneMessage = (threadId, id) => waitFor(async () => (await snapshot(threadId)).messages.find((m) => m.id === id && m.status === 'done'));
+const cardsOf = (message, type) => (message.blocks || []).filter((b) => b.kind === 'card' && b.card.type === type);
+/** Answers a question card and waits for the reply it starts. */
+async function answered(at) {
+  const res = await answer(at);
+  const body = await res.json();
+  assert.equal(res.status, 200, JSON.stringify(body));
+  assert.deepEqual([body.block.state, typeof body.turn.assistantMessageId], ['answered', 'string']);
+  return doneMessage(at.threadId, body.turn.assistantMessageId);
+}
+async function seedQuestion(context, card = QUESTION) {
+  const at = await seedCard(card);
+  store.updateThread(at.threadId, { context });
+  return at;
+}
+
+test('offline interview: a question on the card, and its answer returns to that card from any page; nothing is written before Apply', async () => {
+  const thread = await newThread();
+  assert.equal(existsSync(boardFile), false);
+  const sent = await post(`/api/ask/threads/${thread.id}/messages`, { text: DOORS.interview, model: 'claude-opus-5-5', effort: 'high',
+    context: { view: 'refinery', rfFeature: 15, rfTab: 'need', rfMode: 'po' } });
+  assert.ok(sent.ok, await sent.clone().text());
+  const asked = await waitFor(async () => (await snapshot(thread.id)).messages.find((m) => m.role === 'assistant' && m.status === 'done'));
+  const questions = cardsOf(asked, 'question');
+  assert.deepEqual(questions.map((b) => b.card.refinery), [{ n: 15 }], JSON.stringify(asked.blocks));
+  assert.equal(cardsOf(asked, 'refinery-change').length, 0);
+  assert.equal(existsSync(boardFile), false, 'a question writes nothing');
+  store.updateThread(thread.id, { context: { view: 'runs' } });   // the person moved to another page
+  const reply = await answered({ threadId: thread.id, cardId: questions[0].id });
+  assert.deepEqual(cardsOf(reply, 'refinery-change').map((b) => b.card.feature), [15], JSON.stringify(reply.blocks));
+  assert.equal(existsSync(boardFile), false, 'an answer and a proposal write nothing');
+});
+
+test('a question card without a Refinery card continues on the chat\'s own context', async () => {
+  const at = await seedQuestion({});
+  const reply = await answered(at);
+  assert.match(reply.text, /^Got it: /);
+  assert.equal(cardsOf(reply, 'refinery-change').length, 0);
+  assert.notEqual(store.getThread(at.threadId).context?.view, 'refinery');
+});
+
+test('flag off: the answer turn gets no Refinery context', async () => {
+  const at = await seedQuestion({}, { ...QUESTION, refinery: { n: 15 } });
+  process.env.WORCA_FLAGS = '-refinery';
+  const reply = await answered(at);
+  assert.equal(cardsOf(reply, 'refinery-change').length, 0);
+  assert.notEqual(store.getThread(at.threadId).context?.view, 'refinery');
+});
+
+test('the answer turn drops the other card\'s tab and row, and keeps the mode', async () => {
+  const at = await seedQuestion({ view: 'refinery', rfFeature: 12, rfTab: 'software', rfRow: 'SW-12-1', rfMode: 'po' }, { ...QUESTION, refinery: { n: 15 } });
+  await answered(at);
+  const ctx = store.getThread(at.threadId).context;
+  assert.deepEqual([ctx.rfFeature, ctx.rfTab ?? null, ctx.rfRow ?? null, ctx.rfMode], [15, null, null, 'po']);
+});

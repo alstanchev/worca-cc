@@ -270,7 +270,8 @@ export function mountRefineryView(deps = {}) {
         editable ? h('p', { class: 'rf-add' }, h('button', { type: 'button', class: 'btn btn-sm', text: `Add a ${level.label.toLowerCase()}`,
           onclick: async () => { const before = new Set(f.requirements.map((r) => r.id)); await write('POST', `/api/refinery/features/${f.n}/requirements`, { level: key });
             const added = (current()?.requirements || []).find((r) => !before.has(r.id)); if (added) { s.row = added.id; paint(); } } }),
-          !rows.length && DRAFT_TEXT[key] ? door('Draft with Chat', () => ({ text: DRAFT_TEXT[key] })) : null) : null);
+          !rows.length && DRAFT_TEXT[key] ? door('Draft with Chat', () => ({ text: DRAFT_TEXT[key] })) : null,
+          !rows.length && key === 'stakeholder' ? door('Interview me', () => ({ text: DOORS.interview })) : null) : null);
     }
     if (!can.some((k) => levels.includes(k))) {
       const owner = levelOf(levels[0]).mode;
@@ -299,7 +300,8 @@ export function mountRefineryView(deps = {}) {
       field('The need, in your words', h('textarea', { name: 'need', value: f.need }), true),
       h('div', { class: 'rf-actions' }, h('button', { type: 'submit', class: 'btn btn-sm btn-primary', text: 'Save' }), discard));
     remember(form, `need:${f.n}`, (dirty) => { discard.hidden = !dirty; });
-    return [form];
+    const bare = !f.requirements.some((r) => r.level === 'stakeholder' && r.status !== 'dropped');
+    return [form, bare && openChat ? h('p', { class: 'rf-add' }, door('Interview me', () => ({ text: DOORS.interview }))) : null];
   }
   function planTab(f) {
     const sw = f.requirements.filter((r) => r.level === 'software' && r.status !== 'dropped');
@@ -376,12 +378,14 @@ export function mountRefineryView(deps = {}) {
       foot(f));
   }
   function createPanel() {
-    const form = h('form', { class: 'rf-form', onsubmit: async (e) => { e.preventDefault(); const d = new FormData(form); const before = new Set((s.features || []).map((f) => f.n));
+    let interview = false;   // set by "Add and interview" only; Enter in a field adds without it
+    const form = h('form', { class: 'rf-form', onsubmit: async (e) => { const wantsInterview = interview; interview = false; e.preventDefault(); const d = new FormData(form); const before = new Set((s.features || []).map((f) => f.n));
       await write('POST', '/api/refinery/features', { title: String(d.get('title')), need: String(d.get('need')) }, () => dropDraft('new'));
-      const added = (s.features || []).find((f) => !before.has(f.n)); if (added) { s.creating = false; route?.(String(added.n)); } } },
+      const added = (s.features || []).find((f) => !before.has(f.n)); if (added) { s.creating = false; route?.(String(added.n)); if (wantsInterview) openChat({ text: DOORS.interview }); } } },
       field('Title', h('input', { type: 'text', name: 'title', placeholder: 'A short name for the need' }), true),
       field('The need, in your words', h('textarea', { name: 'need', placeholder: 'Who needs what, and why' }), true),
-      h('div', { class: 'rf-actions' }, h('button', { type: 'submit', class: 'btn btn-sm btn-primary', text: 'Add the need' })));
+      h('div', { class: 'rf-actions' }, h('button', { type: 'submit', class: 'btn btn-sm btn-primary', text: 'Add the need' }),
+        openChat ? h('button', { type: 'submit', class: 'btn btn-sm', text: 'Add and interview', onclick: () => { interview = true; } }) : null));
     remember(form, 'new');
     return h('aside', { class: 'rf-panel', 'aria-label': 'New need' },
       h('div', { class: 'rf-panel-head' }, h('h2', { text: 'New need' }), h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Close', onclick: () => { s.creating = false; paint(); } })),
