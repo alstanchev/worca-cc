@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Requirements, editing by hand</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap">
+<style>
+body{margin:0;background:#F1F1EF}
+a{color:#2B6A8C}a:hover{color:#19191B}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+button:disabled{cursor:not-allowed;opacity:.45}
+button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid #19191B;outline-offset:2px}
+.btn{background:#FFFFFF}.btn:hover{background:#EEEEED}
+.primary{background:#19191B}.primary:hover:not(:disabled){background:#2B2B2D}
+.row{background:transparent}.row:hover{background:#EBEBE8}
+.qopt{background:transparent}.qopt:hover{background:#EBEBE8}
+</style>
+</helmet>
+<div style="min-height: 100vh; box-sizing: border-box; display: flex; flex-wrap: wrap; background: #F1F1EF; color: #19191B; font-family: Poppins, system-ui, -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; line-height: 1.5; -webkit-font-smoothing: antialiased">
+
+<main style="flex: 999 1 560px; min-width: 0; box-sizing: border-box; padding: 24px">
+<div style="max-width: 880px; margin: 0 auto; display: flex; flex-direction: column; gap: 24px">
+
+<nav aria-label="Stage" style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px">
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 4px; flex: 1 1 420px">
+<sc-for list="{{ stages }}" as="st" hint-placeholder-count="9">
+<span style="display: inline-flex; align-items: center; height: 20px; padding: 0 6px; border-radius: 4px; font-size: 12px; font-weight: {{st.w}}; background: {{st.bg}}; color: {{st.fg}}">{{st.label}}</span>
+</sc-for>
+</div>
+<span style="display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 4px; font-size: 11px; font-weight: 500; white-space: nowrap; background: #DEEFF7; color: #2B6A8C">Your turn</span>
+<div role="group" aria-label="Mode" style="display: inline-flex; border: 1px solid #E3E3E0; border-radius: 6px; overflow: hidden; background: #FFFFFF">
+<a href="Main.dc.html" aria-current="page" style="display: inline-flex; align-items: center; height: 28px; padding: 0 12px; background: #19191B; color: #FFFFFF; font-size: 12px; font-weight: 600; text-decoration: none">PO</a>
+<a href="Developer.dc.html" style="display: inline-flex; align-items: center; height: 28px; padding: 0 12px; color: #5C5C63; font-size: 12px; text-decoration: none">Developer</a>
+</div>
+</nav>
+
+<header style="display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 24px">
+<div style="flex: 1 1 420px; min-width: 0; display: flex; flex-direction: column; gap: 4px">
+<span style="display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; font-size: 12px; color: #5C5C63"><a href="Board.dc.html" aria-label="Back to all features" style="display: inline-flex; align-items: center; gap: 4px; min-height: 24px; color: #5C5C63; text-decoration: none"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 2.5L4 6l3.5 3.5"/></svg><span style="text-decoration: underline; text-underline-offset: 2px">Requirements</span></a><span>· #8</span><span style="flex: 0 0 6px"></span><a href="Documents.dc.html" style="display: inline-flex; align-items: center; min-height: 24px; color: #5C5C63; text-decoration: underline; text-underline-offset: 2px">Documents</a><a href="History.dc.html" style="display: inline-flex; align-items: center; min-height: 24px; color: #5C5C63; text-decoration: underline; text-underline-offset: 2px">History</a></span>
+<h1 style="margin: 0; font-size: 22px; line-height: 1.25; font-weight: 700; letter-spacing: -0.02em">Notify owners when a snapshot fails</h1>
+<p style="margin: 0; font-size: 13px; color: #5C5C63; max-width: 72ch">When a configuration snapshot fails, nobody finds out until a test run breaks the next morning.</p>
+</div>
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px">
+<span style="font-size: 12px; color: #5C5C63">{{summary}}</span>
+<sc-if value="{{ gateWaiting }}" hint-placeholder-val="{{ true }}">
+<button class="primary" disabled style="height: 32px; padding: 0 12px; border: 1px solid #19191B; border-radius: 6px; color: #FFFFFF; font-size: 13px; font-weight: 600; white-space: nowrap">Agree requirements</button>
+</sc-if>
+<sc-if value="{{ gateOpen }}" hint-placeholder-val="{{ false }}">
+<button class="primary" onClick="{{ finish }}" style="height: 32px; padding: 0 12px; border: 1px solid #19191B; border-radius: 6px; color: #FFFFFF; font-size: 13px; font-weight: 600; white-space: nowrap">Agree requirements</button>
+</sc-if>
+<sc-if value="{{ finished }}" hint-placeholder-val="{{ false }}">
+<span style="display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 4px; font-size: 11px; font-weight: 500; white-space: nowrap; gap: 4px; background: #E2F3DF; color: #2C7535">
+<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>
+Agreed
+</span>
+</sc-if>
+</div>
+</header>
+
+<section style="display: flex; flex-direction: column; gap: 4px">
+<div style="display: flex; align-items: baseline; gap: 8px">
+<h2 style="margin: 0; font-size: 12px; font-weight: 600; color: #5C5C63">Stakeholder</h2>
+<span style="font-size: 12px; color: #5C5C63">Open a row to edit it · the checks run as you type</span>
+</div>
+<div style="background: #FFFFFF; border: 1px solid #ECECEA; border-radius: 8px; overflow: hidden">
+<sc-for list="{{ rows }}" as="r" hint-placeholder-count="3">
+<div style="box-shadow: 0 -1px 0 #ECECEA">
+<sc-if value="{{ r.closed }}" hint-placeholder-val="{{ true }}">
+<button class="row" onClick="{{ r.edit }}" style="appearance: none; border: 0; width: 100%; box-sizing: border-box; text-align: left; min-height: 40px; padding: 8px 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: 13px">
+<span style="flex: 0 0 72px; font-size: 12px; color: #5C5C63; font-variant-numeric: tabular-nums">{{r.id}}</span>
+<span style="flex: 1 1 260px; min-width: 0; color: {{r.textFg}}">{{r.text}}</span>
+<span aria-hidden="true" style="display: flex; gap: 3px">
+<sc-for list="{{ r.dots }}" as="d" hint-placeholder-count="6">
+<span style="width: 6px; height: 6px; box-sizing: border-box; border-radius: 50%; border: 1.5px solid {{d.bd}}; background: {{d.bg}}"></span>
+</sc-for>
+</span>
+<span style="display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 4px; font-size: 11px; font-weight: 500; white-space: nowrap; background: {{r.chipBg}}; color: {{r.chipFg}}">{{r.chip}}</span>
+</button>
+</sc-if>
+<sc-if value="{{ r.editing }}" hint-placeholder-val="{{ false }}">
+<form onSubmit="{{ save }}" style="margin: 0; padding: 12px 16px 16px; display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; align-items: center; gap: 12px">
+<span style="flex: 0 0 72px; font-size: 12px; color: #5C5C63; font-variant-numeric: tabular-nums">{{r.id}}</span>
+<span style="font-weight: 600">Editing</span>
+</div>
+<label style="display: flex; flex-direction: column; gap: 4px">
+<span style="font-size: 12px; color: #5C5C63">Statement</span>
+<input value="{{ draftText }}" onChange="{{ onText }}" placeholder="The … shall …" style="width: 100%; height: 36px; box-sizing: border-box; padding: 0 12px; border: 1px solid #E3E3E0; border-radius: 6px; background: #F6F6F4; font-size: 13px">
+</label>
+<div style="display: flex; flex-wrap: wrap; gap: 4px">
+<sc-for list="{{ checks }}" as="c" hint-placeholder-count="6">
+<span style="display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 6px; border-radius: 4px; font-size: 11px; font-weight: 500; white-space: nowrap; background: {{c.bg}}; color: {{c.fg}}">
+<sc-if value="{{ c.ok }}" hint-placeholder-val="{{ true }}"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="#2C7535" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Passes"><path d="M3.5 8.5l3 3 6-7"/></svg></sc-if>
+<sc-if value="{{ c.bad }}" hint-placeholder-val="{{ false }}"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" role="img" aria-label="Not yet"><path d="M4 4l8 8M12 4l-8 8"/></svg></sc-if>
+<span>{{c.label}}</span>
+<sc-if value="{{ c.bad }}" hint-placeholder-val="{{ false }}"><span style="font-weight: 400">{{c.note}}</span></sc-if>
+</span>
+</sc-for>
+</div>
+<label style="display: flex; flex-direction: column; gap: 4px">
+<span style="font-size: 12px; color: #5C5C63">Accepted when</span>
+<input value="{{ draftAcc }}" onChange="{{ onAcc }}" placeholder="What you will see when it works" style="width: 100%; height: 36px; box-sizing: border-box; padding: 0 12px; border: 1px solid #E3E3E0; border-radius: 6px; background: #F6F6F4; font-size: 13px">
+</label>
+<div style="display: flex; flex-direction: column; gap: 4px; align-items: flex-start">
+<span style="font-size: 12px; color: #5C5C63">Priority</span>
+<div role="group" aria-label="Priority" style="display: inline-flex; border: 1px solid #E3E3E0; border-radius: 6px; overflow: hidden; background: #FFFFFF">
+<button onClick="{{ setHigh }}" aria-pressed="{{ pHigh }}" style="height: 28px; padding: 0 12px; border: 0; background: {{pHighBg}}; color: {{pHighFg}}; font-size: 12px; font-weight: {{pHighW}}">High</button>
+<button onClick="{{ setMedium }}" aria-pressed="{{ pMedium }}" style="height: 28px; padding: 0 12px; border: 0; background: {{pMediumBg}}; color: {{pMediumFg}}; font-size: 12px; font-weight: {{pMediumW}}">Medium</button>
+<button onClick="{{ setLow }}" aria-pressed="{{ pLow }}" style="height: 28px; padding: 0 12px; border: 0; background: {{pLowBg}}; color: {{pLowFg}}; font-size: 12px; font-weight: {{pLowW}}">Low</button>
+</div>
+</div>
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px">
+<sc-if value="{{ canSave }}" hint-placeholder-val="{{ true }}">
+<button class="primary" type="submit" style="height: 28px; padding: 0 10px; border: 1px solid #19191B; border-radius: 6px; color: #FFFFFF; font-size: 12px; font-weight: 600">Save</button>
+</sc-if>
+<sc-if value="{{ cannotSave }}" hint-placeholder-val="{{ false }}">
+<button class="primary" type="button" disabled style="height: 28px; padding: 0 10px; border: 1px solid #19191B; border-radius: 6px; color: #FFFFFF; font-size: 12px; font-weight: 600">Save</button>
+</sc-if>
+<button class="btn" type="button" onClick="{{ cancel }}" style="height: 28px; padding: 0 10px; border: 1px solid #E3E3E0; border-radius: 6px; font-size: 12px; font-weight: 500">Cancel</button>
+<span style="font-size: 12px; color: #5C5C63">{{saveNote}}</span>
+</div>
+</form>
+</sc-if>
+</div>
+</sc-for>
+<sc-if value="{{ canAdd }}" hint-placeholder-val="{{ true }}">
+<button class="row" onClick="{{ add }}" style="appearance: none; border: 0; width: 100%; box-sizing: border-box; text-align: left; min-height: 40px; padding: 8px 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: 13px; box-shadow: 0 -1px 0 #ECECEA; color: #5C5C63">
+<span style="flex: 0 0 72px; font-size: 12px; color: #5C5C63; font-variant-numeric: tabular-nums"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M6 2v8M2 6h8"/></svg></span>
+<span>Add a requirement</span>
+</button>
+</sc-if>
+</div>
+</section>
+
+</div>
+</main>
+
+<aside id="interview" aria-label="Chat" style="flex: 1 1 440px; min-width: 0; box-sizing: border-box; display: flex; flex-direction: column; position: sticky; top: 0; align-self: flex-start; height: 100vh; min-height: 520px; background: #FFFFFF; border-left: 1px solid #ECECEA">
+
+<div style="padding: 8px 16px; min-height: 48px; box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid #ECECEA">
+<div style="display: flex; align-items: center; gap: 8px; min-width: 0">
+<span style="font-size: 13px; font-weight: 600">Interview</span>
+<span style="display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 4px; font-size: 11px; font-weight: 500; white-space: nowrap; background: #F6F6F4; color: #5C5C63">Refinery · #8</span>
+</div>
+<span aria-label="Progress" role="img" style="display: flex; gap: 3px">
+<sc-for list="{{ progress }}" as="pg" hint-placeholder-count="0">
+<span style="width: 16px; height: 2px; background: {{pg.bg}}"></span>
+</sc-for>
+</span>
+</div>
+
+<div style="flex: 1; min-height: 0; overflow-y: auto; padding: 12px 16px 16px; display: flex; flex-direction: column; gap: 16px">
+
+<span style="font-size: 12px; color: #5C5C63">{{chatNote}}</span>
+
+<sc-if value="{{ canSuggest }}" hint-placeholder-val="{{ true }}">
+<div style="display: flex; flex-direction: column; align-items: flex-start; gap: 6px">
+<button class="btn" onClick="{{ suggest }}" style="min-height: 32px; padding: 5px 12px; border: 1px solid #ECECEA; border-radius: 8px; font-size: 13px; text-align: left">Suggest a wording</button>
+</div>
+</sc-if>
+
+<sc-if value="{{ suggested }}" hint-placeholder-val="{{ false }}">
+<span style="align-self: flex-end; max-width: 78%; padding: 10px 14px; border-radius: 8px 8px 6px 8px; background: #F6F6F4; line-height: 1.6; overflow-wrap: anywhere">Suggest a wording</span>
+</sc-if>
+
+<sc-if value="{{ suggested }}" hint-placeholder-val="{{ false }}">
+<div style="border: 1px solid #ECECEA; border-radius: 8px; padding: 12px 16px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px">
+<span style="display: inline-flex; align-items: center; gap: 8px"><span style="display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 4px; font-size: 11px; font-weight: 500; white-space: nowrap; gap: 4px; background: #DEEFF7; color: #2B6A8C">In the editor</span><span>Nothing is saved until you save.</span></span>
+
+</div>
+</sc-if>
+
+</div>
+
+<form onSubmit="{{ noSubmit }}" style="padding: 10px 16px 14px">
+<div style="display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid #E3E3E0; border-radius: 12px; background: #FFFFFF">
+<input aria-label="Message" placeholder="Ask about #8" style="flex: 1; min-width: 0; height: 28px; box-sizing: border-box; padding: 0 4px; border: 0; background: transparent; font-size: 13px">
+<button class="primary" type="submit" aria-label="Send" style="flex: 0 0 28px; height: 28px; padding: 0; border: 1px solid #19191B; border-radius: 6px; color: #FFFFFF; display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 12.5v-9M4.2 7.2L8 3.4l3.8 3.8"/></svg></button>
+</div>
+</form>
+
+</aside>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":880}}'>
+class Component extends DCLogic {
+  // reqs: what is saved. editing: the id of the open row. draft: what is typed and not saved yet.
+  state = {
+    reqs: [
+      { id: 'STR-8-1', text: 'The team on duty shall receive a notification when a configuration snapshot fails.',
+        acc: 'A failed snapshot in the test environment produces one notification to the on-call list.', prio: 'High' },
+      { id: 'STR-8-2', text: 'The notification shall name the environment and the failed step.',
+        acc: 'The notification text contains the environment name and the step name.', prio: 'High' },
+      { id: 'STR-8-3', text: 'The notification shall arrive quickly.', acc: '', prio: 'Medium' },
+    ],
+    editing: 'STR-8-3', draft: { text: 'The notification shall arrive quickly.', acc: '', prio: 'Medium' }, isNew: false, suggested: false, agreed: false,
+  };
+
+  renderVals() {
+    const s = this.state;
+    const set = (o) => this.setState(o);
+
+    const stagesAt = (current) => ['Need', 'Stakeholder', 'Ready', 'Software', 'Plan', 'Build', 'Verify', 'Validate', 'Done'].map((label, i) => ({
+      label,
+      w: i === current ? 600 : 400,
+      bg: i === current ? '#19191B' : 'transparent',
+      fg: i === current ? '#FFFFFF' : i < current ? '#19191B' : '#5C5C63',
+    }));
+
+    // The three style values of a switch button, on or off.
+    const seg = (name, on) => ({ [name]: on, [name + 'Bg']: on ? '#19191B' : 'transparent', [name + 'Fg']: on ? '#FFFFFF' : '#5C5C63', [name + 'W']: on ? 600 : 400 });
+
+    const NAMES = ['Necessary', 'Unambiguous', 'Complete', 'Singular', 'Verifiable', 'Correct'];
+    const VAGUE = ['quickly', 'fast', 'soon', 'timely', 'easy', 'easily', 'simple', 'user-friendly', 'appropriate', 'adequate', 'sufficient', 'reasonable', 'as needed', 'if possible', 'etc'];
+    // The checks a machine can make on the words. Necessary and Correct are a person's call and pass here.
+    const lint = (text, acc) => {
+      const t = text.trim().toLowerCase();
+      const fails = {};
+      if (!t) {
+        fails.Complete = 'nothing written yet';
+      } else {
+        const vague = VAGUE.find((w) => new RegExp('\\b' + w + '\\b').test(t));
+        if (vague) fails.Unambiguous = '“' + vague + '” is vague';
+        if (!/\bshall\b/.test(t)) fails.Complete = 'no “shall”';
+        if ((t.match(/\bshall\b/g) || []).length > 1 || /;| as well as /.test(t)) fails.Singular = 'two things in one';
+      }
+      if (!acc.trim()) fails.Verifiable = 'no acceptance yet';
+      return fails;
+    };
+    const chipsOf = (fails) => NAMES.map((n) => {
+      const bad = n in fails;
+      return { label: n, ok: !bad, bad, note: fails[n] || '', bg: bad ? '#FCE8C8' : '#F6F6F4', fg: bad ? '#8E550B' : '#5C5C63' };
+    });
+    const dotsOf = (fails) => NAMES.map((n) => (n in fails ? { bg: 'transparent', bd: '#E6962A' } : { bg: '#5BAE5B', bd: '#5BAE5B' }));
+
+    const failing = s.reqs.filter((r) => Object.keys(lint(r.text, r.acc)).length).length;
+    const rows = s.reqs.map((r) => {
+      const fails = lint(r.text, r.acc);
+      const n = Object.keys(fails).length;
+      const tone = s.agreed ? ['#E8ECF0', '#4A5661', 'Agreed'] : n ? ['#FCE8C8', '#8E550B', n + ' to fix'] : ['#E2F3DF', '#2C7535', 'Passes'];
+      const editing = s.editing === r.id;
+      return {
+        id: r.id, text: r.text || 'Not written yet', textFg: r.text ? '#19191B' : '#5C5C63', dots: dotsOf(fails),
+        chip: tone[2], chipBg: tone[0], chipFg: tone[1], editing, closed: !editing,
+        edit: () => { if (!s.agreed) set({ editing: r.id, draft: { text: r.text, acc: r.acc, prio: r.prio }, isNew: false, suggested: false }); },
+      };
+    });
+
+    const d = s.draft;
+    const draftFails = lint(d.text, d.acc);
+    const left = Object.keys(draftFails).length;
+    const patch = (o) => set({ draft: Object.assign({}, d, o) });
+    const close = { editing: '', isNew: false, suggested: false };
+    const canSave = !!d.text.trim();
+
+    return Object.assign({
+      rows, checks: chipsOf(draftFails),
+      draftText: d.text, draftAcc: d.acc,
+      onText: (e) => patch({ text: e.target.value }),
+      onAcc: (e) => patch({ acc: e.target.value }),
+      setHigh: () => patch({ prio: 'High' }), setMedium: () => patch({ prio: 'Medium' }), setLow: () => patch({ prio: 'Low' }),
+      canSave, cannotSave: !canSave,
+      saveNote: !canSave ? 'Write the statement first' : left ? 'Saves as a draft · ' + left + ' to fix' : 'Passes every check',
+      save: (e) => {
+        e.preventDefault();
+        if (!canSave) return;
+        set(Object.assign({ reqs: s.reqs.map((r) => (r.id === s.editing ? Object.assign({}, r, d) : r)) }, close));
+      },
+      cancel: () => set(Object.assign({ reqs: s.isNew ? s.reqs.filter((r) => r.id !== s.editing) : s.reqs }, close)),
+      canAdd: !s.editing && !s.agreed,
+      add: () => {
+        const id = 'STR-8-' + (s.reqs.length + 1);
+        set({ reqs: s.reqs.concat([{ id, text: '', acc: '', prio: 'Medium' }]), editing: id, draft: { text: '', acc: '', prio: 'Medium' }, isNew: true, suggested: false });
+      },
+      chatNote: s.editing ? 'You are editing ' + s.editing + ' by hand' : 'Nothing is being edited',
+      canSuggest: !!s.editing && !s.suggested, suggested: s.suggested,
+      suggest: () => set({
+        suggested: true,
+        draft: Object.assign({}, d, {
+          text: 'The notification shall reach the team on duty within 15 minutes of the failure.',
+          acc: 'A failed snapshot in the test environment notifies the on-call list within 15 minutes.',
+        }),
+      }),
+      stages: stagesAt(s.agreed ? 2 : 1),
+      progress: [],
+      gateWaiting: !s.agreed && (failing > 0 || !!s.editing), gateOpen: !s.agreed && failing === 0 && !s.editing, finished: s.agreed,
+      summary: s.agreed ? 'Handed to the developer' : s.editing ? 'Save or cancel first' : failing ? failing + ' to fix' : s.reqs.length + ' of ' + s.reqs.length + ' pass',
+      finish: () => set({ agreed: true }),
+      noSubmit: (e) => e.preventDefault(),
+    }, seg('pHigh', d.prio === 'High'), seg('pMedium', d.prio === 'Medium'), seg('pLow', d.prio === 'Low'));
+  }
+}
+</script>
+</body>
+</html>

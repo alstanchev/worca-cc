@@ -1,0 +1,433 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Requirements, a new need</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap">
+<style>
+body{margin:0;background:#F1F1EF}
+a{color:#2B6A8C}a:hover{color:#19191B}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+button:disabled{cursor:not-allowed;opacity:.45}
+button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid #19191B;outline-offset:2px}
+.btn{background:#FFFFFF}.btn:hover{background:#EEEEED}
+.primary{background:#19191B}.primary:hover:not(:disabled){background:#2B2B2D}
+.row{background:transparent}.row:hover{background:#EBEBE8}
+.qopt{background:transparent}.qopt:hover{background:#EBEBE8}
+</style>
+</helmet>
+<div style="min-height: 100vh; box-sizing: border-box; display: flex; flex-wrap: wrap; background: #F1F1EF; color: #19191B; font-family: Poppins, system-ui, -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; line-height: 1.5; -webkit-font-smoothing: antialiased">
+
+<main style="flex: 999 1 560px; min-width: 0; box-sizing: border-box; padding: 24px">
+<div style="max-width: 880px; margin: 0 auto; display: flex; flex-direction: column; gap: 24px">
+
+<nav aria-label="Stage" style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px">
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 4px; flex: 1 1 420px">
+<sc-for list="{{ stages }}" as="st" hint-placeholder-count="9">
+<span style="display: inline-flex; align-items: center; height: 20px; padding: 0 6px; border-radius: 4px; font-size: 12px; font-weight: {{st.w}}; background: {{st.bg}}; color: {{st.fg}}">{{st.label}}</span>
+</sc-for>
+</div>
+<span style="display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 4px; font-size: 11px; font-weight: 500; background: #DEEFF7; color: #2B6A8C">Your turn</span>
+<div role="group" aria-label="Mode" style="display: inline-flex; border: 1px solid #E3E3E0; border-radius: 6px; overflow: hidden; background: #FFFFFF">
+<a href="Main.dc.html" aria-current="page" style="display: inline-flex; align-items: center; height: 28px; padding: 0 12px; background: #19191B; color: #FFFFFF; font-size: 12px; font-weight: 600; text-decoration: none">PO</a>
+<a href="Developer.dc.html" style="display: inline-flex; align-items: center; height: 28px; padding: 0 12px; color: #5C5C63; font-size: 12px; text-decoration: none">Developer</a>
+</div>
+</nav>
+
+<header style="display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 24px">
+<div style="flex: 1 1 420px; min-width: 0; display: flex; flex-direction: column; gap: 4px">
+<span style="display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; font-size: 12px; color: #5C5C63"><a href="Board.dc.html" aria-label="Back to all features" style="display: inline-flex; align-items: center; gap: 4px; min-height: 24px; color: #5C5C63; text-decoration: none"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 2.5L4 6l3.5 3.5"/></svg><span style="text-decoration: underline; text-underline-offset: 2px">Requirements</span></a><span>· #9</span><span style="flex: 0 0 6px"></span><a href="Documents.dc.html" style="display: inline-flex; align-items: center; min-height: 24px; color: #5C5C63; text-decoration: underline; text-underline-offset: 2px">Documents</a><a href="History.dc.html" style="display: inline-flex; align-items: center; min-height: 24px; color: #5C5C63; text-decoration: underline; text-underline-offset: 2px">History</a></span>
+<h1 style="margin: 0; font-size: 22px; line-height: 1.25; font-weight: 700; letter-spacing: -0.02em">Export the audit log as CSV</h1>
+<p style="margin: 0; font-size: 13px; color: #5C5C63; max-width: 72ch">Auditors ask for the audit log every quarter. Today somebody copies it out of the database by hand.</p>
+</div>
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px">
+<span style="font-size: 12px; color: #5C5C63">{{summary}}</span>
+<sc-if value="{{ gateWaiting }}" hint-placeholder-val="{{ true }}">
+<button class="primary" disabled style="height: 32px; padding: 0 12px; border: 1px solid #19191B; border-radius: 6px; color: #FFFFFF; font-size: 13px; font-weight: 600; white-space: nowrap">Agree requirements</button>
+</sc-if>
+<sc-if value="{{ gateOpen }}" hint-placeholder-val="{{ false }}">
+<button class="primary" onClick="{{ agree }}" style="height: 32px; padding: 0 12px; border: 1px solid #19191B; border-radius: 6px; color: #FFFFFF; font-size: 13px; font-weight: 600; white-space: nowrap">Agree requirements</button>
+</sc-if>
+<sc-if value="{{ agreed }}" hint-placeholder-val="{{ false }}">
+<span style="display: inline-flex; align-items: center; gap: 4px; height: 18px; padding: 0 6px; border-radius: 4px; background: #E2F3DF; color: #2C7535; font-size: 11px; font-weight: 500">
+<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>
+Agreed
+</span>
+<a class="btn" href="Ready.dc.html" style="display: inline-flex; align-items: center; height: 32px; box-sizing: border-box; padding: 0 12px; border: 1px solid #E3E3E0; border-radius: 6px; color: #19191B; font-size: 13px; font-weight: 500; text-decoration: none; white-space: nowrap">Open as Developer</a>
+</sc-if>
+</div>
+</header>
+
+<div style="display: flex; flex-direction: column; gap: 16px">
+<sc-if value="{{ empty }}" hint-placeholder-val="{{ true }}">
+<div style="min-height: 40px; box-sizing: border-box; padding: 8px 16px; border-radius: 8px; border: 1px solid #ECECEA; background: #FFFFFF; display: flex; align-items: center; color: #5C5C63">No requirements yet. Answer the interview and they appear here.</div>
+</sc-if>
+<sc-for list="{{ levels }}" as="lv" hint-placeholder-count="0">
+<section style="display: flex; flex-direction: column; gap: 4px">
+<h2 style="margin: 0; font-size: 12px; font-weight: 600; color: #5C5C63">{{lv.name}}</h2>
+<div style="background: #FFFFFF; border: 1px solid #ECECEA; border-radius: 8px; overflow: hidden">
+<sc-for list="{{ lv.rows }}" as="r" hint-placeholder-count="3">
+<div style="box-shadow: 0 -1px 0 #ECECEA; background: {{r.bg}}">
+<button class="row" onClick="{{ r.toggle }}" aria-expanded="{{ r.open }}" style="appearance: none; border: 0; width: 100%; box-sizing: border-box; text-align: left; min-height: 40px; padding: 8px 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: 13px">
+<span style="flex: 0 0 72px; font-size: 12px; color: #5C5C63; font-variant-numeric: tabular-nums">{{r.id}}</span>
+<span style="flex: 1 1 260px; min-width: 0">{{r.short}}</span>
+<span aria-hidden="true" style="display: flex; gap: 3px">
+<sc-for list="{{ r.dots }}" as="d" hint-placeholder-count="6">
+<span style="width: 6px; height: 6px; box-sizing: border-box; border-radius: 50%; border: 1.5px solid {{d.bd}}; background: {{d.bg}}"></span>
+</sc-for>
+</span>
+<span style="display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 4px; font-size: 11px; font-weight: 500; white-space: nowrap; background: {{r.chipBg}}; color: {{r.chipFg}}">{{r.chip}}</span>
+</button>
+<sc-if value="{{ r.open }}" hint-placeholder-val="{{ false }}">
+<div style="padding: 0 16px 16px clamp(16px, 11.4%, 100px); display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; flex-direction: column; gap: 4px">
+<p style="margin: 0; font-size: 18px; line-height: 1.35; font-weight: 500; letter-spacing: -0.01em; white-space: pre-wrap; max-width: 640px"><sc-for list="{{ r.parts }}" as="p" hint-placeholder-count="1"><sc-if value="{{ p.mark }}" hint-placeholder-val="{{ false }}"><span style="background: #FCE8C8; color: #8E550B; border-radius: 4px; padding: 0 3px">{{p.t}}</span></sc-if><sc-if value="{{ p.plain }}" hint-placeholder-val="{{ true }}"><span>{{p.t}}</span></sc-if></sc-for></p>
+<sc-if value="{{ r.hasWas }}" hint-placeholder-val="{{ false }}">
+<p style="margin: 0; font-size: 12px; color: #5C5C63; text-decoration: line-through">{{r.was}}</p>
+</sc-if>
+</div>
+<div style="display: flex; flex-wrap: wrap; gap: 4px">
+<sc-for list="{{ r.checks }}" as="c" hint-placeholder-count="6">
+<span style="display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 6px; border-radius: 4px; font-size: 11px; font-weight: 500; white-space: nowrap; background: {{c.bg}}; color: {{c.fg}}">
+<sc-if value="{{ c.ok }}" hint-placeholder-val="{{ true }}"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="#2C7535" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Passes"><path d="M3.5 8.5l3 3 6-7"/></svg></sc-if>
+<sc-if value="{{ c.bad }}" hint-placeholder-val="{{ false }}"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" role="img" aria-label="Not yet"><path d="M4 4l8 8M12 4l-8 8"/></svg></sc-if>
+<span>{{c.label}}</span>
+<sc-if value="{{ c.bad }}" hint-placeholder-val="{{ false }}"><span style="font-weight: 400">{{c.note}}</span></sc-if>
+</span>
+</sc-for>
+</div>
+<sc-if value="{{ r.hasAcc }}" hint-placeholder-val="{{ false }}">
+<div style="display: flex; flex-direction: column; max-width: 640px">
+<span style="font-size: 12px; color: #5C5C63">Accepted when</span>
+<span style="font-size: 13px; color: {{r.accFg}}">{{r.acceptance}}</span>
+</div>
+</sc-if>
+<div style="display: flex; flex-direction: column; max-width: 640px">
+<span style="font-size: 12px; color: #5C5C63">Chain</span>
+<sc-for list="{{ r.chain }}" as="n" hint-placeholder-count="3">
+<div style="display: flex; align-items: center; gap: 4px; min-height: 28px; padding-left: {{n.indent}}px">
+<sc-if value="{{ n.elbow }}" hint-placeholder-val="{{ false }}"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="#9A9AA1" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M2 1v6h8"/></svg></sc-if>
+<sc-if value="{{ n.link }}" hint-placeholder-val="{{ true }}">
+<button class="row" onClick="{{ n.go }}" style="flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; height: 28px; padding: 0 8px; border: 0; border-radius: 6px; text-align: left; font-size: 13px">
+<span style="flex: 0 0 60px; font-size: 12px; color: #5C5C63; font-variant-numeric: tabular-nums">{{n.id}}</span>
+<span style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{n.text}}</span>
+</button>
+</sc-if>
+<sc-if value="{{ n.plain }}" hint-placeholder-val="{{ false }}">
+<span style="flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; height: 28px; padding: 0 8px">
+<span style="flex: 0 0 60px; font-size: 12px; color: #5C5C63; font-variant-numeric: tabular-nums">{{n.id}}</span>
+<span style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{n.text}}</span>
+</span>
+</sc-if>
+<sc-if value="{{ n.here }}" hint-placeholder-val="{{ false }}">
+<span style="display: flex; align-items: center; gap: 12px; height: 28px; padding: 0 8px; font-weight: 600">
+<span style="flex: 0 0 60px; font-size: 12px; font-variant-numeric: tabular-nums">{{n.id}}</span>
+<span>This requirement</span>
+</span>
+</sc-if>
+<sc-if value="{{ n.gap }}" hint-placeholder-val="{{ false }}">
+<span style="display: inline-flex; align-items: center; height: 18px; margin-left: 8px; padding: 0 6px; border-radius: 4px; font-size: 11px; font-weight: 500; background: #FCE8C8; color: #8E550B">{{n.note}}</span>
+</sc-if>
+</div>
+</sc-for>
+</div>
+<dl style="margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(120px, 100%), 1fr)); gap: 8px 16px">
+<sc-for list="{{ r.attrs }}" as="a" hint-placeholder-count="4">
+<div style="display: flex; flex-direction: column">
+<dt style="font-size: 12px; color: #5C5C63">{{a.k}}</dt>
+<dd style="margin: 0; font-size: 13px">{{a.v}}</dd>
+</div>
+</sc-for>
+</dl>
+<sc-if value="{{ r.showFix }}" hint-placeholder-val="{{ false }}">
+<div style="display: flex">
+<a class="btn" href="#interview" style="display: inline-flex; align-items: center; height: 28px; box-sizing: border-box; padding: 0 10px; border: 1px solid #E3E3E0; border-radius: 6px; color: #19191B; font-size: 12px; font-weight: 500; text-decoration: none">Fix this in Chat</a>
+</div>
+</sc-if>
+</div>
+</sc-if>
+</div>
+</sc-for>
+</div>
+</section>
+</sc-for>
+
+<section style="display: flex; flex-direction: column; gap: 4px">
+<h2 style="margin: 0; font-size: 12px; font-weight: 600; color: #5C5C63">Software</h2>
+<div style="min-height: 40px; box-sizing: border-box; padding: 8px 16px; border-radius: 8px; border: 1px solid #ECECEA; background: #FBFBF9; display: flex; align-items: center; gap: 8px; color: #5C5C63; font-size: 12px">
+<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5.2a2.5 2.5 0 015 0V7"/></svg>
+<span>{{softwareNote}}</span>
+</div>
+</section>
+</div>
+
+</div>
+</main>
+
+
+<aside id="interview" aria-label="Chat" style="flex: 1 1 440px; min-width: 0; box-sizing: border-box; display: flex; flex-direction: column; position: sticky; top: 0; align-self: flex-start; height: 100vh; min-height: 520px; background: #FFFFFF; border-left: 1px solid #ECECEA">
+
+<div style="padding: 8px 16px; min-height: 48px; box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid #ECECEA">
+<div style="display: flex; align-items: center; gap: 8px; min-width: 0">
+<span style="font-size: 13px; font-weight: 600">Interview</span>
+<span style="display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 4px; font-size: 11px; font-weight: 500; white-space: nowrap; background: #F6F6F4; color: #5C5C63">Refinery · #9</span>
+</div>
+<span aria-label="Progress" role="img" style="display: flex; gap: 3px">
+<sc-for list="{{ progress }}" as="pg" hint-placeholder-count="7">
+<span style="width: 16px; height: 2px; background: {{pg.bg}}"></span>
+</sc-for>
+</span>
+</div>
+
+<div style="flex: 1; min-height: 0; overflow-y: auto; padding: 12px 16px 16px; display: flex; flex-direction: column; gap: 16px">
+
+<span style="align-self: flex-end; max-width: 78%; padding: 10px 14px; border-radius: 8px 8px 6px 8px; background: #F6F6F4; line-height: 1.6; overflow-wrap: anywhere">Interview me about this need.</span>
+
+<span style="font-size: 12px; color: #5C5C63">Skipped what goes wrong today: the need says it</span>
+
+<sc-if value="{{ q0 }}" hint-placeholder-val="{{ true }}">
+<div style="padding: 14px 16px 13px; background: #FEF7EC; border: 1px solid #FCE8C8; border-radius: 6px; display: flex; flex-direction: column; gap: 9px">
+<div style="display: flex; align-items: center; gap: 8px; color: #8E550B">
+<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6.2"/><path d="M6.3 6.2a1.8 1.8 0 113 1.4c-.7.5-1.3.9-1.3 1.8M8 11.6v.1"/></svg>
+<b style="font-weight: 600">Question 1</b>
+</div>
+<div style="display: flex; flex-direction: column">
+<h3 style="margin: 0; font-size: 13px; line-height: 1.45; font-weight: 500">Who needs the export?</h3>
+<span style="font-size: 12px; color: #5C5C63">Becomes the subject of the requirement.</span>
+</div>
+<div style="display: flex; flex-direction: column">
+<sc-for list="{{ whoOpts }}" as="o" hint-placeholder-count="3">
+<button class="qopt" onClick="{{ o.pick }}" style="display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 8px 12px 8px 8px; border: 0; box-shadow: 0 -1px 0 #ECECEA; text-align: left; font-size: 13px; font-weight: 500">
+<span aria-hidden="true" style="flex: 0 0 16px; height: 16px; box-sizing: border-box; border-radius: 50%; border: 1px solid #D6D6D2; background: #FFFFFF"></span>
+<span>{{o.label}}</span>
+</button>
+</sc-for>
+</div>
+<form onSubmit="{{ submitCustom }}" style="display: flex; gap: 8px">
+<input aria-label="Somebody else" placeholder="Somebody else" value="{{ custom }}" onChange="{{ onCustom }}" style="flex: 1; min-width: 0; height: 32px; box-sizing: border-box; padding: 0 12px; border: 1px solid #E3E3E0; border-radius: 6px; background: #F6F6F4; font-size: 13px">
+<button class="primary" type="submit" style="height: 32px; padding: 0 12px; border: 1px solid #19191B; border-radius: 6px; color: #FFFFFF; font-size: 13px; font-weight: 600">Send</button>
+</form>
+</div>
+</sc-if>
+
+<sc-if value="{{ ge1 }}" hint-placeholder-val="{{ false }}">
+<div style="display: flex; flex-direction: column; gap: 6px">
+<span style="font-size: 12px; color: #5C5C63">Who needs the export?</span>
+<span style="align-self: flex-end; max-width: 78%; padding: 10px 14px; border-radius: 8px 8px 6px 8px; background: #F6F6F4; line-height: 1.6; overflow-wrap: anywhere">{{who}}</span>
+</div>
+</sc-if>
+
+<sc-if value="{{ q1 }}" hint-placeholder-val="{{ false }}">
+<div style="padding: 14px 16px 13px; background: #FEF7EC; border: 1px solid #FCE8C8; border-radius: 6px; display: flex; flex-direction: column; gap: 9px">
+<div style="display: flex; align-items: center; gap: 8px; color: #8E550B">
+<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6.2"/><path d="M6.3 6.2a1.8 1.8 0 113 1.4c-.7.5-1.3.9-1.3 1.8M8 11.6v.1"/></svg>
+<b style="font-weight: 600">Question 2</b>
+</div>
+<div style="display: flex; flex-direction: column">
+<h3 style="margin: 0; font-size: 13px; line-height: 1.45; font-weight: 500">What must they be able to do?</h3>
+<span style="font-size: 12px; color: #5C5C63">Becomes what the requirement asks for.</span>
+</div>
+<div style="display: flex; flex-direction: column">
+<sc-for list="{{ canOpts }}" as="o" hint-placeholder-count="3">
+<button class="qopt" onClick="{{ o.pick }}" style="display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 8px 12px 8px 8px; border: 0; box-shadow: 0 -1px 0 #ECECEA; text-align: left; font-size: 13px; font-weight: 500">
+<span aria-hidden="true" style="flex: 0 0 16px; height: 16px; box-sizing: border-box; border-radius: 50%; border: 1px solid #D6D6D2; background: #FFFFFF"></span>
+<span>{{o.label}}</span>
+</button>
+</sc-for>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{ ge2 }}" hint-placeholder-val="{{ false }}">
+<div style="display: flex; flex-direction: column; gap: 6px">
+<span style="font-size: 12px; color: #5C5C63">What must they be able to do?</span>
+<span style="align-self: flex-end; max-width: 78%; padding: 10px 14px; border-radius: 8px 8px 6px 8px; background: #F6F6F4; line-height: 1.6; overflow-wrap: anywhere">{{can}}</span>
+</div>
+</sc-if>
+
+<sc-if value="{{ q2 }}" hint-placeholder-val="{{ false }}">
+<div style="padding: 14px 16px 13px; background: #FEF7EC; border: 1px solid #FCE8C8; border-radius: 6px; display: flex; flex-direction: column; gap: 9px">
+<div style="display: flex; align-items: center; gap: 8px; color: #8E550B">
+<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6.2"/><path d="M6.3 6.2a1.8 1.8 0 113 1.4c-.7.5-1.3.9-1.3 1.8M8 11.6v.1"/></svg>
+<b style="font-weight: 600">Question 3</b>
+</div>
+<div style="display: flex; flex-direction: column">
+<h3 style="margin: 0; font-size: 13px; line-height: 1.45; font-weight: 500">How will you tell it works?</h3>
+<span style="font-size: 12px; color: #5C5C63">Becomes the acceptance criterion.</span>
+</div>
+<div style="display: flex; flex-direction: column">
+<sc-for list="{{ acceptOpts }}" as="o" hint-placeholder-count="3">
+<button class="qopt" onClick="{{ o.pick }}" style="display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 8px 12px 8px 8px; border: 0; box-shadow: 0 -1px 0 #ECECEA; text-align: left; font-size: 13px; font-weight: 500">
+<span aria-hidden="true" style="flex: 0 0 16px; height: 16px; box-sizing: border-box; border-radius: 50%; border: 1px solid #D6D6D2; background: #FFFFFF"></span>
+<span>{{o.label}}</span>
+</button>
+</sc-for>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{ ge3 }}" hint-placeholder-val="{{ false }}">
+<div style="display: flex; flex-direction: column; gap: 6px">
+<span style="font-size: 12px; color: #5C5C63">How will you tell it works?</span>
+<span style="align-self: flex-end; max-width: 78%; padding: 10px 14px; border-radius: 8px 8px 6px 8px; background: #F6F6F4; line-height: 1.6; overflow-wrap: anywhere">{{accept}}</span>
+</div>
+</sc-if>
+
+<sc-if value="{{ ge3 }}" hint-placeholder-val="{{ false }}">
+<span style="font-size: 12px; color: #5C5C63">Skipped 4 questions: your answers settle them</span>
+</sc-if>
+
+<sc-if value="{{ proposing }}" hint-placeholder-val="{{ false }}">
+<div style="border: 1px solid #ECECEA; border-radius: 8px; padding: 16px; display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; flex-direction: column">
+<h3 style="margin: 0; font-size: 15px; line-height: 1.35; font-weight: 600">Proposal</h3>
+<span style="font-size: 12px; color: #5C5C63">Applies as PO. Nothing is written until you apply.</span>
+</div>
+<div style="display: flex; flex-direction: column; gap: 4px">
+<div style="padding: 8px 10px; border-radius: 6px; background: #F6F6F4; display: flex; flex-direction: column">
+<span style="font-size: 12px; color: #5C5C63">Add BR-9-1</span>
+<span>{{brText}}</span>
+</div>
+<div style="padding: 8px 10px; border-radius: 6px; background: #F6F6F4; display: flex; flex-direction: column">
+<span style="font-size: 12px; color: #5C5C63">Add STR-9-1</span>
+<span>{{strText}}</span>
+</div>
+</div>
+<div style="display: flex; gap: 8px">
+<button class="primary" onClick="{{ apply }}" style="height: 28px; padding: 0 10px; border: 1px solid #19191B; border-radius: 6px; color: #FFFFFF; font-size: 12px; font-weight: 600">Apply</button>
+<button class="btn" onClick="{{ restart }}" style="height: 28px; padding: 0 10px; border: 1px solid #E3E3E0; border-radius: 6px; font-size: 12px; font-weight: 500">Dismiss</button>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{ applied }}" hint-placeholder-val="{{ false }}">
+<div style="border: 1px solid #ECECEA; border-radius: 8px; padding: 12px 16px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px">
+<span style="display: inline-flex; align-items: center; gap: 8px"><span style="display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 4px; font-size: 11px; font-weight: 500; white-space: nowrap; gap: 4px; background: #E2F3DF; color: #2C7535"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>Applied</span><span>Added BR-9-1, STR-9-1.</span></span>
+<button class="btn" onClick="{{ restart }}" style="height: 28px; padding: 0 10px; border: 1px solid #E3E3E0; border-radius: 6px; font-size: 12px; font-weight: 500">Start over</button>
+</div>
+</sc-if>
+
+</div>
+
+<form onSubmit="{{ noSubmit }}" style="padding: 10px 16px 14px">
+<div style="display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid #E3E3E0; border-radius: 12px; background: #FFFFFF">
+<input aria-label="Message" placeholder="Ask about #9" style="flex: 1; min-width: 0; height: 28px; box-sizing: border-box; padding: 0 4px; border: 0; background: transparent; font-size: 13px">
+<button class="primary" type="submit" aria-label="Send" style="flex: 0 0 28px; height: 28px; padding: 0; border: 1px solid #19191B; border-radius: 6px; color: #FFFFFF; display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 12.5v-9M4.2 7.2L8 3.4l3.8 3.8"/></svg></button>
+</div>
+</form>
+
+</aside>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":820}}'>
+class Component extends DCLogic {
+  // step 0 to 2: three interview questions; 3: the proposal waits; 4: applied.
+  state = { step: 0, who: '', can: '', accept: '', open: '', custom: '', agreed: false };
+
+  renderVals() {
+    const s = this.state;
+    const set = (o) => this.setState(o);
+
+    const stagesAt = (current) => ['Need', 'Stakeholder', 'Ready', 'Software', 'Plan', 'Build', 'Verify', 'Validate', 'Done'].map((label, i) => ({
+      label,
+      w: i === current ? 600 : 400,
+      bg: i === current ? '#19191B' : 'transparent',
+      fg: i === current ? '#FFFFFF' : i < current ? '#19191B' : '#5C5C63',
+    }));
+
+    const NAMES = ['Necessary', 'Unambiguous', 'Complete', 'Singular', 'Verifiable', 'Correct'];
+    const TONE = { pass: ['#E2F3DF', '#2C7535', 'Passes'], proposed: ['#DEEFF7', '#2B6A8C', 'Proposed'], agreed: ['#E8ECF0', '#4A5661', 'Agreed'] };
+    const WHO = { Auditors: 'An auditor', 'The compliance team': 'A compliance officer', Operations: 'An operator' };
+    const CAN = {
+      'Download a date range': 'download the audit log of a chosen date range as a CSV file',
+      'Download the whole log': 'download the whole audit log as a CSV file',
+      'Get it by email': 'receive the audit log as a CSV file by email every quarter',
+    };
+    const ACCEPT = {
+      'Every entry is in the file': 'The file holds every audit log entry of the chosen period.',
+      'It opens in a spreadsheet': 'The file opens in a spreadsheet with one row per entry.',
+      Both: 'The file holds every audit log entry of the chosen period and opens in a spreadsheet.',
+    };
+    const brText = 'The organisation shall provide the audit log to auditors without manual copying.';
+    const strText = (WHO[s.who] || s.who) + ' shall be able to ' + (CAN[s.can] || '') + '.';
+    const acceptance = ACCEPT[s.accept] || '';
+    const applied = s.step === 4;
+    const status = !applied ? 'proposed' : s.agreed ? 'agreed' : 'pass';
+
+    const row = (id, text, o) => {
+      const fails = o.fails || {};
+      const open = s.open === id;
+      return {
+        id, open, text, short: open ? '' : text, parts: [{ t: text, mark: false, plain: true }],
+        chip: TONE[status][2], chipBg: TONE[status][0], chipFg: TONE[status][1],
+        bg: status === 'proposed' ? '#F3F9FC' : '#FFFFFF',
+        dots: NAMES.map((n) => (n in fails ? { bg: 'transparent', bd: '#E6962A' } : { bg: '#5BAE5B', bd: '#5BAE5B' })),
+        checks: NAMES.map((n) => {
+          const bad = n in fails;
+          return { label: n, ok: !bad, bad, note: fails[n] || '', bg: bad ? '#FCE8C8' : '#F6F6F4', fg: bad ? '#8E550B' : '#5C5C63' };
+        }),
+        hasAcc: !!o.stakeholder, acceptance: o.acceptance || 'Not said yet', accFg: o.acceptance ? '#19191B' : '#8E550B',
+        attrs: [{ k: 'Type', v: 'Functional' }, { k: 'Priority', v: 'High' }, { k: 'Source', v: 'Interview' }],
+        was: '', hasWas: false, showFix: false,
+        toggle: () => set({ open: open ? '' : id }),
+      };
+    };
+    const node = (id, text, depth, o) => Object.assign({
+      id, text, indent: depth * 16, elbow: depth > 0, here: false, link: false, plain: false, gap: false, note: '',
+      go: () => set({ open: id }),
+    }, o);
+
+    const levels = [];
+    if (s.step >= 1) {
+      const br = row('BR-9-1', brText, {});
+      br.chain = [node('BR-9-1', brText, 0, { here: true })];
+      levels.push({ name: 'Business', rows: [br] });
+      if (s.step >= 2) {
+        const str = row('STR-9-1', strText, { stakeholder: true, acceptance, fails: acceptance ? {} : { Verifiable: 'no acceptance yet' } });
+        str.chain = [node('BR-9-1', brText, 0, { link: true }), node('STR-9-1', strText, 1, { here: true })];
+        br.chain.push(node('STR-9-1', strText, 1, { link: true }));
+        levels.push({ name: 'Stakeholder', rows: [str] });
+      }
+    }
+
+    const opts = (map, pick) => Object.keys(map).map((label) => ({ label, pick: () => pick(label) }));
+    const pickWho = (who) => set({ step: 1, who, custom: '', open: 'BR-9-1' });
+
+    return {
+      levels, empty: levels.length === 0,
+      stages: stagesAt(s.agreed ? 2 : applied ? 1 : 0),
+      progress: [0, 1, 2, 3, 4, 5, 6].map((i) => ({ bg: i < Math.min(s.step, 3) ? '#19191B' : i === s.step ? '#E6962A' : '#E3E3E0' })),
+      q0: s.step === 0, q1: s.step === 1, q2: s.step === 2, ge1: s.step >= 1, ge2: s.step >= 2, ge3: s.step >= 3,
+      proposing: s.step === 3, applied,
+      who: s.who, can: s.can, accept: s.accept, custom: s.custom, brText, strText,
+      whoOpts: opts(WHO, pickWho),
+      canOpts: opts(CAN, (can) => set({ step: 2, can, open: 'STR-9-1' })),
+      acceptOpts: opts(ACCEPT, (accept) => set({ step: 3, accept, open: 'STR-9-1' })),
+      onCustom: (e) => set({ custom: e.target.value }),
+      submitCustom: (e) => {
+        e.preventDefault();
+        const t = s.custom.trim();
+        if (t) pickWho(t);
+      },
+      gateWaiting: !applied, gateOpen: applied && !s.agreed, agreed: s.agreed,
+      summary: s.agreed ? 'Handed to the developer'
+        : applied ? '2 of 2 pass'
+        : s.step === 3 ? 'Apply the proposal first' : s.step + ' answered',
+      softwareNote: s.agreed ? 'Open for the developer to derive.' : 'Opens once these are agreed.',
+      noSubmit: (e) => e.preventDefault(),
+      apply: () => set({ step: 4, open: '' }),
+      agree: () => set({ agreed: true, open: '' }),
+      restart: () => set({ step: 0, who: '', can: '', accept: '', open: '', custom: '', agreed: false }),
+    };
+  }
+}
+</script>
+</body>
+</html>
