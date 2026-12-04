@@ -66,7 +66,7 @@ const OPEN_BACKOFF_MS = 15;
 /** Latest schema version. Bump + append a new migration step when the DDL grows.
  *  Exported so migration tests assert "reached the module's current version"
  *  instead of hardcoding the number — a schema bump then touches no test file. */
-export const SCHEMA_VERSION = 110;
+export const SCHEMA_VERSION = 111;
 
 /** store_meta row holding the install's default guardrail set id (JSON string). */
 export const GUARDRAILS_DEFAULT_META_KEY = 'guardrails:default';
@@ -923,7 +923,8 @@ const INCREMENTAL_COLUMNS = {
                             composer: 'TEXT',        // v54: JSON {sessionId, docToken, graph, selection, dirty, drafts} — the canvas the last message carried
                             archived_at: 'TEXT',     // v75 (#948 s2): when the chat was archived; NULL = not archived
                             pinned_at: 'TEXT',       // v75 (#948 s2): when the chat was pinned; NULL = not pinned
-                            group_id: 'TEXT' },      // v76 (#948 s3): the chat's topic group (ask_chat_groups.id); NULL = ungrouped
+                            group_id: 'TEXT',        // v76 (#948 s3): the chat's topic group (ask_chat_groups.id); NULL = ungrouped
+                            active_design_id: 'TEXT' },  // v110: the chat's active design (designs.id); NULL = its newest design
   shape_features:         { ship_mode: 'TEXT',        // v58 (D24): 'stacked' | 'one'; NULL = not shipped
                             ship_pr_url: 'TEXT',      // v58: the one PR (mode 'one'); NULL otherwise
                             shipped_at: 'TEXT',       // v58: when Ship as ran
@@ -963,8 +964,12 @@ const INCREMENTAL_COLUMNS = {
                             preset_id: 'TEXT' },   // v63: the run preset this run follows (read at fire time); NULL = none
   projects:               { vcs: 'TEXT' },   // v69: 'git' | 'none' (CONTRACT §1); NULL reads as 'git'
   wf_test_example_projects: { project_name: 'TEXT' },   // v104 (3a): the pinned project's name, for a project no longer registered
+  // Issue comments as an automation event, no version of their own; reconcileSchema adds them (the base DDL carries them)
+  automation_rules:       { options: 'TEXT' },   // JSON { comments, debounceMinutes }; NULL = none (no comment rounds, no debounce)
+  automation_events:      { due_at: 'TEXT', activity_at: 'TEXT',   // debounce: when a quiet item starts; the newest activity it accounts for
+                            follow_up: 'INTEGER NOT NULL DEFAULT 0' },   // 1 = one more round is owed after the run in progress
   tool_tabs:              { target: 'TEXT' },   // #1064 chat links: a Files tab's target — heals a tool_tabs table an earlier numbering (v84, v87) made without it
-  pipeline_commands:      { result: 'TEXT' },        // v110: JSON outcome a payload-bearing command reports back (switch-models), written by the owner AFTER the claim; NULL = none / not yet
+  pipeline_commands:      { result: 'TEXT' },        // v111: JSON outcome a payload-bearing command reports back (switch-models), written by the owner AFTER the claim; NULL = none / not yet
 };
 
 /** v23: per-loop-wire cycle budgets, the graph-engine twin of
@@ -1029,7 +1034,7 @@ CREATE INDEX IF NOT EXISTS idx_night_decisions_pipeline ON night_decisions(pipel
  * pattern to reuse, not a table to merge. No FK to pipelines: pipeline rows are never
  * deleted (archived at most), so orphaned commands are reaped (pipeline-commands.mjs),
  * not cascaded.
- * v110 adds result TEXT through INCREMENTAL_COLUMNS (the owner's JSON answer, written after the claim).
+ * v111 adds result TEXT through INCREMENTAL_COLUMNS (the owner's JSON answer, written after the claim).
  */
 const PIPELINE_COMMANDS_DDL = `
 CREATE TABLE IF NOT EXISTS pipeline_commands (
@@ -1211,6 +1216,7 @@ CREATE TABLE IF NOT EXISTS automation_rules (
   workflow_id   TEXT,                                -- action run: the workflow it starts
   filter        TEXT NOT NULL DEFAULT '{}',          -- JSON { labels, excludeLabels, triggerLabel, allowLogins }
   limits        TEXT NOT NULL DEFAULT '{}',          -- JSON { dailyRuns, maxCostUsd, maxConcurrent }
+  options       TEXT,                                -- JSON { comments, debounceMinutes } (normalizeOptions); NULL = none
   guardrails_id TEXT NOT NULL DEFAULT 'secure',
   origin        TEXT NOT NULL DEFAULT 'rule',        -- rule | auto-handle
   enabled       INTEGER NOT NULL DEFAULT 1,
@@ -1225,7 +1231,7 @@ CREATE TABLE IF NOT EXISTS automation_events (
   rule_id     TEXT NOT NULL,
   project_key TEXT NOT NULL,
   repo        TEXT,
-  subject     TEXT NOT NULL,                         -- issue:o/r#42 | pr:o/r#7 | pr:o/r#7@<head sha> (review)
+  subject     TEXT NOT NULL,                         -- issue:o/r#42 | issue:o/r#42~r2 (a comment's round) | pr:o/r#7 | pr:o/r#7@<head sha> (review)
   kind        TEXT NOT NULL,                         -- issue | pr
   number      INTEGER,
   url         TEXT,
@@ -1235,7 +1241,7 @@ CREATE TABLE IF NOT EXISTS automation_events (
   action      TEXT,
   phase       TEXT,                                  -- propose: plan, then fix once approved
   via         TEXT NOT NULL,                         -- poll | webhook
-  status      TEXT NOT NULL,                         -- skipped | queued | starting | running | awaiting-approval | done | failed
+  status      TEXT NOT NULL,                         -- skipped | debouncing | queued | starting | running | awaiting-approval | done | failed
   reason      TEXT,
   run_id      TEXT,
   pipeline_id TEXT,
@@ -1245,6 +1251,9 @@ CREATE TABLE IF NOT EXISTS automation_events (
   posted      INTEGER NOT NULL DEFAULT 0,
   approved_by TEXT,
   cost_usd    REAL,
+  due_at      TEXT,                                  -- status debouncing: when the item has been quiet long enough to start
+  activity_at TEXT,                                  -- the newest activity (opened, trusted comment, start) this row accounts for
+  follow_up   INTEGER NOT NULL DEFAULT 0,            -- 1 = a trusted comment came in during the run: one more round after it
   created_at  TEXT NOT NULL,
   updated_at  TEXT NOT NULL,
   UNIQUE (rule_id, subject)
@@ -1262,6 +1271,12 @@ CREATE TABLE IF NOT EXISTS automation_cursors (
 CREATE TABLE IF NOT EXISTS automation_deliveries (
   delivery_id TEXT PRIMARY KEY,
   received_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS automation_posted_comments (
+  repo        TEXT NOT NULL,                         -- lower-case owner/name, or the Azure DevOps repository slug
+  comment_id  TEXT NOT NULL,                         -- the id the host gave the comment Worca posted
+  posted_at   TEXT NOT NULL,
+  PRIMARY KEY (repo, comment_id)
 );
 `;
 
@@ -1706,6 +1721,7 @@ const INCREMENTAL_TABLES = {
   automation_events:     AUTOMATIONS_DDL,
   automation_cursors:    AUTOMATIONS_DDL,
   automation_deliveries: AUTOMATIONS_DDL,
+  automation_posted_comments: AUTOMATIONS_DDL,   // the comments Worca posted (comment rounds: Worca's own, by id)
   run_groups:        RUN_GROUPS_DDL,
   run_group_members: RUN_GROUPS_DDL,
   ask_chat_groups:   ASK_CHAT_GROUPS_DDL,      // v76 (#948 s3)
@@ -3022,8 +3038,9 @@ export function migrate(db) {
     if (current < 107) db.exec(SHAPE_FIGURES_DDL);
     // v108 (per-step harness): config_workflow_nodes.engine — INCREMENTAL_COLUMNS, added by the hoisted repairSchemaGaps
     // v109 (Shaper D7): pipeline_events.meta — INCREMENTAL_COLUMNS, added by the hoisted repairSchemaGaps
-    // v110: pipeline_commands.result (switch-models answers; first written as v77, then v96, dev took 77 to 109) — INCREMENTAL_COLUMNS,
-    // added by the hoisted repairSchemaGaps. A DB this branch stamped 96 has the column but none of dev's v96–v109: the same
+    // v110 (several designs per chat): ask_threads.active_design_id — INCREMENTAL_COLUMNS
+    // v111: pipeline_commands.result (switch-models answers; first written as v77, then v96, then v110; dev took 77 to 110) — INCREMENTAL_COLUMNS,
+    // added by the hoisted repairSchemaGaps. A DB this branch stamped 96 or 110 has the column but not all of dev's v96–v110: the same
     // repair (current < SCHEMA_VERSION) adds dev's columns and tables, and the rungs above its stamp run (IF NOT EXISTS).
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     db.exec('COMMIT');
