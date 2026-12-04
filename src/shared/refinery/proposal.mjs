@@ -2,7 +2,7 @@
 // Pure and browser-safe: the chat's tool process, the parent turn and Apply run the same validation. The proposal is
 // applied to a copy of the card, change by change, by the store's rules (store.mjs); nothing is written here.
 
-import { GRADES, LEVELS, METHODS, MODE_LABELS, SIZES, STATUSES, TYPES, editableLevels, levelOf, stageBefore, tasksEditable } from './model.mjs';
+import { GRADES, LEVELS, METHODS, MODE_LABELS, SIZES, STATUSES, TYPES, editableLevels, levelOf, stageBefore, tasksEditable, unsettledBy } from './model.mjs';
 import { checkRequirement, failing } from './checks.mjs';
 
 export const PROPOSAL_LIMITS = Object.freeze({ summary: 200, changes: 20, text: 4000, ref: /^[a-z][a-z0-9_-]{0,15}$/i, id: 40 });
@@ -278,7 +278,12 @@ export function validateProposal(feature, raw, { who } = {}) {
       const original = feature.tasks.find((x) => x.id === c.id);
       const before = Object.fromEntries(Object.keys(c.set).map((k) => [k, structuredClone(original[k] ?? (k === 'satisfies' ? [] : ''))]));
       if (Object.keys(next).every((k) => same(next[k], t[k] ?? (k === 'satisfies' ? [] : '')))) { wrong(`${t.id} sets nothing new`); return; }
+      const unsettled = unsettledBy(t, { ...t, ...next });
       Object.assign(t, next);
+      if (unsettled) {
+        t.suspect = true;
+        warnings.push(unsettled === 'done' ? `${t.id} is done: it will need confirming again.` : `${t.id} has a run: it will need confirming.`);
+      }
       checkTask(t, `Task ${t.id}`);
       keep({ before }, resolved);
     } else {

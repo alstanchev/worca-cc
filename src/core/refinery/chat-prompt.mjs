@@ -1,7 +1,7 @@
 // src/core/refinery/chat-prompt.mjs — Refinery (proof of concept): what Chat is told about the open card: the rules,
 // and a digest of the card with its failing checks, open gate and trace gaps. Pure.
 
-import { GATES, MODE_LABELS, stageOf } from '../../shared/refinery/model.mjs';
+import { GATES, MODE_LABELS, stageOf, taskState } from '../../shared/refinery/model.mjs';
 import { checkGate, checkRequirement, failing, summarize } from '../../shared/refinery/checks.mjs';
 
 export const REFINERY_RULES = `You are helping someone fill in a Refinery card. Refinery takes a feature from a need to agreed
@@ -47,6 +47,8 @@ and software requirements and tasks.
   and wait.
 - You cannot agree, pick up, create tasks, reopen or remove. When a level is agreed and has to
   change, tell the person to reopen it. When the checks pass, tell them which button is theirs.
+- You cannot start work, mark a task done or press Work is done. Tell the person which button is
+  theirs.
 - Never say something was added or changed. It is proposed until the person presses Apply.`;
 
 export const DIGEST_MAX = 6000;
@@ -76,6 +78,12 @@ export function traceGaps(feature) {
   };
 }
 
+const taskLine = (t) => {
+  const state = taskState(t);
+  const run = t.run ? ` · run ${one(t.run.status)}${t.run.branch ? ` on ${one(t.run.branch)}` : ''}` : '';
+  return `${t.id} · ${t.size} · ${one(t.title)} · satisfies ${list(t.satisfies).join(', ') || 'nothing'}${state === 'todo' ? '' : ` · ${state}`}${run}`;
+};
+
 export function refineryDigest(feature) {
   const stage = stageOf(feature.stage);
   const head = `Card #${feature.n} "${one(feature.title, 300)}" · stage ${stage?.label ?? feature.stage} · turn ${stage?.turn ? MODE_LABELS[stage.turn] : 'nobody'}`;
@@ -96,7 +104,7 @@ export function refineryDigest(feature) {
   if (said.length) tail.push(`Gaps: ${said.join('; ')}`);
   if (feature.reopened) tail.push(`Reopened from ${stageOf(feature.reopened.from)?.label ?? feature.reopened.from}: ${one(feature.reopened.why)}`);
   const full = joined([head, `Need: ${one(feature.need) || 'not written yet'}`, ...rows.map((r) => r.line),
-    ...list(feature.tasks).map((t) => `${t.id} · ${t.size} · ${one(t.title)} · satisfies ${list(t.satisfies).join(', ') || 'nothing'}`), ...tail]);
+    ...list(feature.tasks).map(taskLine), ...tail]);
   if (full.length <= DIGEST_MAX) return full;
   // Over the cap: the header, the counts and the failing rows (as many as fit).
   const sum = summarize(feature);

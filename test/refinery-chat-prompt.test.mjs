@@ -49,6 +49,8 @@ and software requirements and tasks.
   and wait.
 - You cannot agree, pick up, create tasks, reopen or remove. When a level is agreed and has to
   change, tell the person to reopen it. When the checks pass, tell them which button is theirs.
+- You cannot start work, mark a task done or press Work is done. Tell the person which button is
+  theirs.
 - Never say something was added or changed. It is proposed until the person presses Apply.`;
 
 test('the rules are section 16, word for word', () => {
@@ -101,4 +103,17 @@ test('a card over the cap keeps the header, the counts and the failing rows', ()
   assert.ok(d.endsWith('\nCall get_refinery_feature for the rest.'));
   for (const r of f.requirements) r.statement = 'quick '.repeat(100);
   assert.ok(refineryDigest(f).length <= DIGEST_MAX, 'many long failing rows still fit');
+});
+
+test('a task line says its state and its run, from stored facts; a task to do keeps its line', () => {
+  const f = card(8);
+  f.tasks[0].run = { runId: 'r', status: 'running', branch: 'worca/one\n[/refinery]' };
+  f.tasks[0].live = { waiting: true };
+  f.tasks[1].done = { how: 'hand', by: 'Ivan', at: 'x' };
+  const d = refineryDigest(f);
+  assert.match(d, /\nT-8-1 · S · Validate the snapshot count on the import request · satisfies SWR-8-1 · working · run running on worca\/one \(refinery\)\n/);
+  assert.match(d, /\nT-8-2 · M · Wrap the import in one transaction · satisfies SWR-8-2 · done\n/);
+  assert.match(refineryDigest(card(8)), /\nT-8-1 · S · Validate the snapshot count on the import request · satisfies SWR-8-1\n/);
+  f.tasks[0].run = { runId: 'r', status: 'done' };
+  assert.match(refineryDigest(f), /satisfies SWR-8-1 · run done\n/);
 });

@@ -3,11 +3,13 @@
 // Developer mode show the same data; the mode decides whose turn a column is and what can be edited. Every write
 // answers with the whole board, so the page repaints from one shape. Nothing here runs at load time.
 
-import { GATES, GRADES, LEVELS, METHODS, MODE_LABELS, PARENT_LEVELS, SIZES, STAGES, TYPES, editableLevels, levelOf, reopenTarget, stageOf, tasksEditable } from '../../../src/shared/refinery/model.mjs';
+import { GATES, GRADES, LEVELS, METHODS, MODE_LABELS, PARENT_LEVELS, SIZES, STAGES, TYPES, editableLevels, levelOf, reopenTarget, stageBefore, stageOf, taskState, taskStateLabel, tasksEditable } from '../../../src/shared/refinery/model.mjs';
 import { checkGate, checkRequirement, failing, summarize } from '../../../src/shared/refinery/checks.mjs';
 import { OUTLINES, renderDocument } from '../../../src/shared/refinery/documents.mjs';
 import { DOORS, DRAFT_TEXT, TAB_LABELS } from '../../../src/shared/refinery/chat-texts.mjs';
-import { icon } from '../icons.mjs';
+import { autoLine, cardChips, liveTask, runLine } from '../../../src/shared/refinery/progress.mjs';
+import { icon, setRunButton } from '../icons.mjs';
+import { makeSwitch } from '../switch.mjs';
 
 const MODE_KEY = 'worca.refinery.mode';
 const DRAFTS_KEY = 'worca.refinery.drafts';
@@ -16,6 +18,9 @@ const FIELD_LABELS = Object.freeze({ statement: 'Statement', type: 'Type', prior
   difficulty: 'Difficulty', derivesFrom: 'Derives from', acceptance: 'Acceptance criterion', method: 'Verification method', criterion: 'Passes when', title: 'Title', need: 'The need' });
 const TABS = Object.freeze(Object.entries(TAB_LABELS));
 const TAB_LEVELS = Object.freeze({ stakeholder: ['business', 'stakeholder'], software: ['system', 'software'] });
+const STATE_TONES = Object.freeze({ done: 'ok', failed: 'warn', held: 'warn', check: 'warn' });
+const NOT_FOR_TASKS = Object.freeze(['wf_auto', 'wf_memory_defrag']);   // Auto is offered first, by name
+const LATER = 'Verification and acceptance are not part of Refinery yet.';
 const INTRO = 'Refine a feature from a need to agreed requirements and tasks. The PO writes what stakeholders need; the developer derives what the software shall do.';
 
 /** The fields whose saved value differs between two form snapshots (`base`: what the typing started from). */
@@ -35,7 +40,8 @@ export function mountRefineryView(deps = {}) {
   const { doc, host, route, openChat } = deps;
   const fetchImpl = deps.fetchImpl || ((...a) => fetch(...a));
   const storage = deps.storage || (typeof localStorage !== 'undefined' ? localStorage : null);
-  const s = { shown: false, features: null, error: '', msg: '', mode: 'po', open: null, creating: false, tab: 'need', row: null, doc: 'StRS' };
+  const s = { shown: false, features: null, error: '', msg: '', mode: 'po', open: null, creating: false, tab: 'need', row: null, doc: 'StRS',
+    projects: null, projectsAsked: false, workflows: null, form: null };   // form: { kind: 'start' | 'done' | 'project', taskId?, … }
   try { if (storage && storage.getItem(MODE_KEY) === 'dev') s.mode = 'dev'; } catch { /* storage refused */ }
 
   // h('div', { class, text, onclick, … }, ...children): attributes by name, listeners by on*, text as textContent.
@@ -57,7 +63,7 @@ export function mountRefineryView(deps = {}) {
   async function api(method, path, body) {
     const res = await fetchImpl(path, { method, headers: { 'Content-Type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status, code: data.code, ids: data.ids });
     return data;
   }
   /** A write: the answer is the new board. A refusal shows its reason above the board and changes nothing. */
@@ -99,6 +105,7 @@ export function mountRefineryView(deps = {}) {
   };
   /** Fill `form` from its draft and keep the draft in step with the typing. `onChange(dirty)` follows each keystroke. */
   function remember(form, key, onChange) {
+    form.dataset.key = key;
     const saved = JSON.stringify(snapshot(form));
     const edits = key.startsWith('req:') || key.startsWith('need:');   // the forms that edit saved values
     const d = drafts[key];
@@ -156,7 +163,8 @@ export function mountRefineryView(deps = {}) {
         sum.suspect ? h('span', { class: 'rf-chip warn', text: `${sum.suspect} suspect` }) : null,
         f.reopened ? h('span', { class: 'rf-chip warn', text: 'Reopened' }) : null,
         stage.turn === s.mode ? h('span', { class: 'rf-chip turn', text: 'Your turn' }) : null,
-        f.stage === 'done' ? h('span', { class: 'rf-chip ok', text: 'Accepted' }) : null));
+        f.stage === 'done' ? h('span', { class: 'rf-chip ok', text: 'Accepted' }) : null,
+        cardChips(f, s.mode).map((c) => h('span', { class: `rf-chip ${c.tone}`.trim(), text: c.text }))));
   }
   function board() {
     return h('div', { class: 'rf-board' }, STAGES.map((st) => {
@@ -303,17 +311,181 @@ export function mountRefineryView(deps = {}) {
     const bare = !f.requirements.some((r) => r.level === 'stakeholder' && r.status !== 'dropped');
     return [form, bare && openChat ? h('p', { class: 'rf-add' }, door('Interview me', () => ({ text: DOORS.interview }))) : null];
   }
+  // ---- the project, and the work on the tasks ----
+  async function loadProjects() {
+    s.projectsAsked = true;
+    try { s.projects = (await api('GET', '/api/refinery/projects')).projects || []; } catch (err) { s.msg = err.message; }
+    if (s.shown) paint();
+  }
+  async function loadWorkflows() {
+    try {
+      const data = await api('GET', '/api/workflows');
+      s.workflows = [{ id: 'wf_auto', name: 'Auto' }, ...(data.workflows || []).filter((w) => w && w.id && !NOT_FOR_TASKS.includes(w.id))];
+    } catch { return; /* the form keeps the default; the next one asks again */ }
+    if (s.shown) paint();
+  }
+  const workflowName = (id) => s.workflows?.find((w) => w.id === id)?.name || (id === 'wf_auto' ? 'Auto' : undefined);
+  const openForm = (form) => { s.form = form; paint(); };
+  const cancel = (key) => h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Cancel', onclick: () => { if (key) dropDraft(key); openForm(null); } });
+  const fromPlan = (f) => !stageBefore(f.stage, 'plan');
+
+  function projectForm(f, changing) {
+    if (s.projects === null) return h('p', { class: 'rf-note rf-project', text: 'Loading…' });
+    if (!s.projects.length) return h('p', { class: 'rf-note rf-project' }, 'Add a git project in Worca first: ', h('a', { href: '#projects', text: 'Projects' }), changing ? [' ', cancel()] : null);
+    const key = `project:${f.n}`;
+    const options = f.project && !s.projects.some((p) => p.key === f.project.key) ? [...s.projects, f.project] : s.projects;
+    const form = h('form', { class: 'rf-form rf-project', onsubmit: (e) => { e.preventDefault(); const d = new FormData(form);
+      void write('PUT', `/api/refinery/features/${f.n}/project`, { project: String(d.get('project')), startBranch: String(d.get('startBranch')) }, () => { dropDraft(key); s.form = null; }); } },
+      field('Project', h('select', { name: 'project', value: f.project?.key || options[0].key }, options.map((p) => h('option', { value: p.key, text: p.name })))),
+      field('Start from branch (optional)', h('input', { type: 'text', name: 'startBranch', maxlength: 200, value: f.startBranch || '' })),
+      h('div', { class: 'rf-actions' }, h('button', { type: 'submit', class: 'btn btn-sm', text: 'Save' }), changing ? cancel(key) : null));
+    remember(form, key);
+    return form;
+  }
+  function projectLine(f) {
+    const open = s.mode === 'dev' && (f.stage === 'plan' || f.stage === 'build');
+    const changeable = open && !f.tasks.some((t) => t.run || t.runs?.length);
+    if (!f.project) return open ? projectForm(f, false) : h('p', { class: 'rf-note rf-project', text: 'No project yet.' });
+    if (changeable && s.form?.kind === 'project') return projectForm(f, true);
+    return h('p', { class: 'rf-note rf-project' }, h('span', { text: `Project: ${f.project.name} · starts from ${f.startBranch || 'its current branch'}` }),
+      changeable ? h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Change', onclick: () => openForm({ kind: 'project' }) }) : null);
+  }
+
+  function autoSwitch(f) {
+    const { row, input } = makeSwitch(doc, { label: 'Run the tasks in order', checked: !!f.auto, locked: f.project ? null : 'Pick the project first.' });
+    input.addEventListener('change', () => void write('POST', `/api/refinery/features/${f.n}/auto`, { on: input.checked }));
+    const line = autoLine(f);
+    return h('div', { class: 'rf-auto' }, row, line ? h('p', { class: 'rf-note', text: line }) : null);
+  }
+
+  function runInfo(t) {
+    const live = t.live;
+    const pr = live?.pr && /^https?:\/\//i.test(String(live.pr.url)) ? live.pr : null;
+    const out = (href, name, text) => h('a', { href, target: '_blank', rel: 'noopener' }, icon(doc, name, 14), text);
+    return h('div', { class: 'rf-run' },
+      h('span', { text: runLine(t, { workflowName: workflowName(t.run.workflowId) }).join(' · ') }),
+      live?.href ? h('a', { href: live.href }, icon(doc, 'external', 14), 'Open the run') : null,
+      pr ? out(pr.url, 'pull-request', pr.number ? `Pull request #${pr.number}` : 'Pull request') : null);
+  }
+  function earlierRuns(f, t) {
+    const n = t.runs.length;
+    return h('details', { class: 'rf-run', 'data-key': `runs:${f.n}:${t.id}` }, h('summary', { text: `${n} earlier run${n === 1 ? '' : 's'}` }),
+      t.runs.map((run) => h('p', { class: 'rf-note', text: [...runLine({ run }, { workflowName: workflowName(run.workflowId) }), run.status].join(' · ') })));
+  }
+
+  /** Ask what a run of the task would be told. `inPlace` updates the open form's two nodes and never repaints: a repaint
+   *  between a press and its release would swallow the click on Start. */
+  async function preview(f, state, note, inPlace) {
+    let data;
+    try { data = await api('GET', `/api/refinery/features/${f.n}/tasks/${state.taskId}/run-text?note=${encodeURIComponent(note)}`); } catch (err) {
+      if (s.form === state && !inPlace) { state.error = err.message; paint(); }
+      return;
+    }
+    if (s.form !== state) return;
+    state.preview = data;
+    if (!inPlace) { paint(); return; }
+    const starts = host.querySelector('.rf-startform [data-part="starts"]');
+    const prompt = host.querySelector('.rf-startform [data-part="prompt"]');
+    if (starts) starts.textContent = `Starts from: ${data.startsFrom}`;
+    if (prompt) prompt.textContent = data.prompt;
+  }
+  function openStart(f, t) {
+    const state = { kind: 'start', taskId: t.id, preview: null, workflowId: null, error: '', confirm: null, busy: false };
+    openForm(state);
+    void preview(f, state, drafts[`start:${f.n}:${t.id}`]?.note || '', false);
+    if (!s.workflows) void loadWorkflows();
+  }
+  async function startNow(f, state, note, confirmEarlier) {
+    if (state.busy) return;
+    state.busy = true;
+    const workflowId = state.workflowId || state.preview?.workflowId;
+    try {
+      const data = await api('POST', `/api/refinery/features/${f.n}/tasks/${state.taskId}/start`, { workflowId, note, ...(confirmEarlier ? { confirmEarlier: true } : {}), mode: s.mode });
+      s.features = data.features;
+      s.msg = '';
+      dropDraft(`start:${f.n}:${state.taskId}`);
+      if (s.form === state) s.form = null;
+    } catch (err) {
+      state.busy = false;
+      const ids = err.code === 'EARLIER_NOT_DONE' ? err.ids : null;
+      if (s.form !== state) s.msg = err.message;
+      else Object.assign(state, { confirm: ids, error: ids ? '' : err.message });
+    }
+    paint();
+  }
+  function startForm(f, state) {
+    const key = `start:${f.n}:${state.taskId}`;
+    const chosen = state.workflowId || state.preview?.workflowId || '';
+    const flows = s.workflows || [];
+    const options = chosen && !flows.some((w) => w.id === chosen) ? [...flows, { id: chosen, name: workflowName(chosen) || chosen }] : flows;
+    const note = h('textarea', { name: 'note', maxlength: 2000 });
+    const run = (label, attrs) => setRunButton(h('button', { class: 'btn btn-sm btn-primary', ...attrs }), label);
+    const many = (state.confirm?.length || 0) > 1;
+    const form = h('form', { class: 'rf-form rf-startform', onsubmit: (e) => { e.preventDefault(); void startNow(f, state, note.value, false); } },
+      h('p', { class: 'rf-note rf-wide', 'data-part': 'starts', text: state.preview ? `Starts from: ${state.preview.startsFrom}` : 'Starts from: …' }),
+      field('Workflow', h('select', { value: chosen, onchange: (e) => { state.workflowId = e.target.value; } }, options.map((w) => h('option', { value: w.id, text: w.name || w.id }))), true),
+      field('Note for this run (optional)', note, true),
+      h('details', { class: 'rf-prompt rf-wide', 'data-key': `prompt:${f.n}:${state.taskId}` }, h('summary', { text: 'What the run will be told' }), h('pre', { class: 'rf-doc', 'data-part': 'prompt', text: state.preview?.prompt || '' })),
+      state.error ? h('p', { class: 'rf-note rf-wide rf-stale', role: 'alert', text: state.error }) : null,
+      state.confirm ? h('p', { class: 'rf-note rf-wide rf-stale', role: 'alert', text: `${state.confirm.join(', ')} ${many ? 'are' : 'is'} not done. This run will not have ${many ? 'their' : 'its'} work. Start anyway?` }) : null,
+      h('div', { class: 'rf-actions' },
+        state.confirm ? run('Start anyway', { type: 'button', onclick: () => void startNow(f, state, note.value, true) }) : run('Start', { type: 'submit' }),
+        cancel()));
+    remember(form, key);
+    note.addEventListener('blur', () => void preview(f, state, note.value, true));
+    return form;
+  }
+  function doneForm(f, t) {
+    const key = `done:${f.n}:${t.id}`;
+    const form = h('form', { class: 'rf-form', onsubmit: (e) => { e.preventDefault(); void write('POST', `/api/refinery/features/${f.n}/tasks/${t.id}/done`, { note: String(new FormData(form).get('note')) }, () => { dropDraft(key); s.form = null; }); } },
+      field('What was done, and where', h('textarea', { name: 'note', required: true, maxlength: 500 }), true),
+      h('div', { class: 'rf-actions' }, h('button', { type: 'submit', class: 'btn btn-sm', text: 'Mark done' }), cancel()));
+    remember(form, key);
+    return form;
+  }
+  /** What the developer can do with a task while the card is in Build. */
+  function taskActions(f, t) {
+    if (s.mode !== 'dev' || f.stage !== 'build') return null;
+    if (t.done?.how === 'hand' && taskState(t) === 'done') {
+      return h('div', { class: 'rf-task-acts' }, h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Undo', onclick: () => void write('POST', `/api/refinery/features/${f.n}/tasks/${t.id}/done`, { undo: true }) }));
+    }
+    const state = taskState(t);
+    if (state !== 'todo' && state !== 'failed') return null;
+    if (s.form?.taskId === t.id) return h('div', { class: 'rf-task-acts' }, s.form.kind === 'start' ? startForm(f, s.form) : doneForm(f, t));
+    const live = liveTask(f);
+    const why = live ? (taskState(live) === 'working' ? `${live.id} is being built. One task at a time.` : `${live.id} is paused. Open its run to resume or stop it.`)
+      : f.project ? null : 'Pick the project first.';
+    return h('div', { class: 'rf-task-acts' },
+      setRunButton(h('button', { type: 'button', class: 'btn btn-sm', disabled: !!why, title: why, onclick: () => openStart(f, t) }), state === 'failed' ? 'Start again' : 'Start work'),
+      h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Done by hand', onclick: () => openForm({ kind: 'done', taskId: t.id }) }));
+  }
+  function taskRow(f, t) {
+    const dev = s.mode === 'dev';
+    const can = tasksEditable(s.mode, f.stage);
+    const later = fromPlan(f);
+    const state = taskState(t);
+    const patch = (body) => void write('PATCH', `/api/refinery/features/${f.n}/tasks/${t.id}`, body);
+    return h('div', { class: 'rf-row' }, h('div', { class: 'rf-row-head rf-static' },
+      h('span', { class: 'rf-id', text: t.id }),
+      h('span', {}, t.title, h('span', { class: 'rf-note', text: `  ${t.size} · satisfies ${(t.satisfies || []).join(', ') || 'nothing'}` }),
+        later && dev && t.run ? runInfo(t) : null,
+        later && !dev && state === 'done' ? h('div', { class: 'rf-run', text: `Done by ${t.done.by} on ${String(t.done.at).slice(0, 10)}` }) : null),
+      h('span', { class: 'rf-row-end' },
+        later ? h('span', { class: `rf-chip ${STATE_TONES[state] || ''}`.trim(), text: taskStateLabel(t, s.mode) }) : null,
+        later && dev && state === 'working' && t.live?.waiting ? h('span', { class: 'rf-chip warn', text: 'Waiting for you' }) : null,
+        t.suspect ? h('span', { class: 'rf-chip warn', title: 'A requirement it satisfies changed', text: 'Suspect' }) : null,
+        can && t.suspect ? h('button', { type: 'button', class: 'btn btn-sm', text: 'Still holds', onclick: () => patch({ confirm: true }) }) : null,
+        can && state === 'check' ? h('button', { type: 'button', class: 'btn btn-sm', text: 'Build again', onclick: () => patch({ rebuild: true }) }) : null,
+        can && !t.run && !t.runs?.length ? h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Remove', onclick: () => patch({ remove: true }) }) : null)),
+    later && dev && t.runs?.length ? earlierRuns(f, t) : null,
+    taskActions(f, t));
+  }
   function planTab(f) {
     const sw = f.requirements.filter((r) => r.level === 'software' && r.status !== 'dropped');
     const can = tasksEditable(s.mode, f.stage);
-    const rows = f.tasks.map((t) => h('div', { class: 'rf-row' }, h('div', { class: 'rf-row-head rf-static' },
-      h('span', { class: 'rf-id', text: t.id }),
-      h('span', {}, t.title, h('span', { class: 'rf-note', text: `  ${t.size} · satisfies ${(t.satisfies || []).join(', ') || 'nothing'}` })),
-      h('span', { class: 'rf-row-end' },
-        t.suspect ? h('span', { class: 'rf-chip warn', title: 'A requirement it satisfies changed', text: 'Suspect' }) : null,
-        can && t.suspect ? h('button', { type: 'button', class: 'btn btn-sm', text: 'Still holds', onclick: () => void write('PATCH', `/api/refinery/features/${f.n}/tasks/${t.id}`, { confirm: true }) }) : null,
-        can ? h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Remove', onclick: () => void write('PATCH', `/api/refinery/features/${f.n}/tasks/${t.id}`, { remove: true }) }) : null))));
-    const out = [h('h3', { class: 'rf-h', text: 'Tasks' }), rows.length ? h('div', { class: 'rf-rows' }, rows) : h('p', { class: 'rf-note', text: 'No tasks yet.' })];
+    const rows = f.tasks.map((t) => taskRow(f, t));
+    const out = [fromPlan(f) ? projectLine(f) : null, s.mode === 'dev' && f.stage === 'build' ? autoSwitch(f) : null,
+      h('h3', { class: 'rf-h', text: 'Tasks' }), rows.length ? h('div', { class: 'rf-rows' }, rows) : h('p', { class: 'rf-note', text: 'No tasks yet.' })].filter(Boolean);
     if (can && !rows.length && openChat) out.push(h('p', { class: 'rf-add' }, door('Draft with Chat', () => ({ text: DOORS.draftTasks }))));
     if (can) {
       const form = h('form', { class: 'rf-form', onsubmit: (e) => { e.preventDefault(); const d = new FormData(form);
@@ -324,7 +496,7 @@ export function mountRefineryView(deps = {}) {
         h('div', { class: 'rf-actions' }, h('button', { type: 'submit', class: 'btn btn-sm', text: 'Add task' })));
       remember(form, `task:${f.n}`);
       out.push(h('h3', { class: 'rf-h', text: 'Add a task' }), form);
-    } else if (STAGES.findIndex((x) => x.key === f.stage) < STAGES.findIndex((x) => x.key === 'plan')) {
+    } else if (stageBefore(f.stage, 'plan')) {
       out.push(h('p', { class: 'rf-note', text: 'Tasks are written once the software requirements are agreed.' }));
     }
     return out;
@@ -335,13 +507,14 @@ export function mountRefineryView(deps = {}) {
     if (!str.length) return [h('p', { class: 'rf-note', text: 'No stakeholder requirements yet.' })];
     const line = (items, gap) => (items.length ? h('td', { text: items.join(', ') }) : h('td', { class: 'gap', text: gap }));
     return [h('table', { class: 'rf-trace' },
-      h('thead', {}, h('tr', {}, ['Stakeholder requirement', 'Software requirements', 'Tasks'].map((t) => h('th', { text: t })))),
+      h('thead', {}, h('tr', {}, ['Stakeholder requirement', 'Software requirements', 'Tasks', 'Work'].map((t) => h('th', { text: t })))),
       h('tbody', {}, str.map((r) => {
         const kids = live.filter((k) => (k.level === 'software' || k.level === 'system') && (k.derivesFrom || []).includes(r.id));
         const ids = kids.map((k) => k.id);
         const tasks = f.tasks.filter((t) => (t.satisfies || []).some((id) => ids.includes(id)));
         const tag = (x) => (x.suspect ? `${x.id} (suspect)` : x.id);
-        return h('tr', {}, h('td', { title: r.statement, text: tag(r) }), line(kids.map(tag), 'Nothing derives from it'), line(tasks.map(tag), kids.length ? 'No task' : '–'));
+        const work = tasks.map((t) => `${t.id} (${taskStateLabel(t, s.mode).toLowerCase()})`);
+        return h('tr', {}, h('td', { title: r.statement, text: tag(r) }), line(kids.map(tag), 'Nothing derives from it'), line(tasks.map(tag), kids.length ? 'No task' : '–'), line(work, 'Not built'));
       })))];
   }
   function documentsTab(f) {
@@ -354,7 +527,7 @@ export function mountRefineryView(deps = {}) {
   // ---- the opened card ----
   function foot(f) {
     const entry = Object.entries(GATES).find(([, g]) => g.from.includes(f.stage));
-    if (!entry) return h('div', { class: 'rf-panel-foot' }, h('p', { class: 'rf-note', text: f.stage === 'done' ? 'Accepted.' : 'Start work, verification and acceptance are not in the proof of concept.' }));
+    if (!entry) return h('div', { class: 'rf-panel-foot' }, h('p', { class: 'rf-note', text: f.stage === 'done' ? `Accepted. ${LATER}` : LATER }));
     const [key, g] = entry;
     if (g.mode !== s.mode) return h('div', { class: 'rf-panel-foot' }, h('p', { class: 'rf-note', text: `Waiting for the ${MODE_LABELS[g.mode]}: ${g.label.toLowerCase()}.` }));
     const open = checkGate(key, f).filter((c) => !c.ok);
@@ -373,7 +546,7 @@ export function mountRefineryView(deps = {}) {
         door('Ask Chat', () => ({})),
         h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Close', onclick: () => route?.('') })),
       f.reopened ? h('p', { class: 'rf-reopened', text: `Reopened${f.reopened.who ? ` by ${f.reopened.who}` : ''} from ${stageOf(f.reopened.from).label}: ${f.reopened.why}` }) : null,
-      h('div', { class: 'rf-tabs', role: 'tablist' }, TABS.map(([key, label]) => h('button', { type: 'button', role: 'tab', 'aria-selected': s.tab === key ? 'true' : 'false', text: label, onclick: () => { s.tab = key; s.row = null; paint(); } }))),
+      h('div', { class: 'rf-tabs', role: 'tablist' }, TABS.map(([key, label]) => h('button', { type: 'button', role: 'tab', 'aria-selected': s.tab === key ? 'true' : 'false', text: label, onclick: () => { s.tab = key; s.row = null; s.form = null; paint(); } }))),
       h('div', { class: 'rf-panel-body', role: 'tabpanel' }, body),
       foot(f));
   }
@@ -398,11 +571,33 @@ export function mountRefineryView(deps = {}) {
     const f = current();
     if (f) s.tab = mode === 'dev' ? 'software' : 'stakeholder';
     s.row = null;
+    s.form = null;
     paint();
+  }
+  /** What a rebuild of the panel would lose while somebody types: the focused field and the opened details. */
+  function holdPlace() {
+    const el = doc.activeElement;
+    const form = el && el.name && host.contains(el) ? el.closest('form[data-key]') : null;
+    const focus = form ? { key: form.dataset.key, name: el.name, value: el.type === 'checkbox' ? el.value : null, from: el.selectionStart, to: el.selectionEnd } : null;
+    const opened = new Set([...host.querySelectorAll('details[data-key][open]')].map((d) => d.dataset.key));
+    return () => {
+      for (const d of host.querySelectorAll('details[data-key]')) if (opened.has(d.dataset.key)) d.open = true;
+      if (!focus) return;
+      const again = [...host.querySelectorAll('form[data-key]')].find((x) => x.dataset.key === focus.key);
+      const target = again && [...again.elements].find((x) => x.name === focus.name && (focus.value === null || x.value === focus.value));
+      if (!target) return;
+      target.focus();
+      if (typeof focus.from === 'number') target.setSelectionRange(focus.from, focus.to);
+    };
   }
   function paint() {
     if (!host) return;
     const f = current();
+    if (s.form?.taskId) {   // a form for work that can no longer be started or marked done
+      const t = f?.tasks.find((x) => x.id === s.form.taskId);
+      if (!t || f.stage !== 'build' || !['todo', 'failed'].includes(taskState(t))) s.form = null;
+    }
+    const restore = holdPlace();
     const head = h('div', { class: 'rf-head' },
       h('p', { class: 'rf-intro', text: INTRO }),
       h('div', { class: 'rf-mode', role: 'group', 'aria-label': 'Mode' }, ['po', 'dev'].map((m) => h('button', { type: 'button', 'aria-pressed': s.mode === m ? 'true' : 'false', text: MODE_LABELS[m], onclick: () => setMode(m) }))),
@@ -414,20 +609,23 @@ export function mountRefineryView(deps = {}) {
       return;
     }
     host.replaceChildren(head, h('p', { class: 'rf-msg', 'aria-live': 'polite', text: s.msg }), h('div', { class: 'rf-body' }, board(), f ? panel(f) : s.creating ? createPanel() : null));
+    restore();
+    if (s.mode === 'dev' && f && (f.stage === 'plan' || f.stage === 'build') && !s.projectsAsked) void loadProjects();
   }
 
   const view = {
     /** `#refinery` is the board; `#refinery/<n>` opens that feature's card on the tab its mode works in. */
     async show(param = '') {
       const n = /^\d+$/.test(String(param)) ? Number(param) : null;
-      if (n !== s.open) { s.open = n; s.row = null; s.msg = ''; if (n !== null) { s.creating = false; s.tab = s.mode === 'dev' ? 'software' : 'stakeholder'; } }
+      if (n !== s.open) { s.open = n; s.row = null; s.form = null; s.msg = ''; if (n !== null) { s.creating = false; s.tab = s.mode === 'dev' ? 'software' : 'stakeholder'; } }
+      if (!s.shown) { s.projects = null; s.projectsAsked = false; s.workflows = null; }   // back on the page: they may have changed
       s.shown = true;
       paint();
       await load();
       if (s.shown && s.open !== null && s.features && !current()) route?.('');   // a number that is no feature
     },
     /** What the page tells Chat about itself (app.js getPageContext): ids only, never what is typed. */
-    context() { return { rfFeature: s.open || null, rfTab: s.open ? s.tab : null, rfRow: s.open ? s.row : null, rfMode: s.mode }; },
+    context() { return { rfFeature: s.open || null, rfTab: s.open ? s.tab : null, rfRow: s.open ? s.row : null, rfMode: s.mode, rfStage: current()?.stage ?? null }; },
     leave() { s.shown = false; },
     /** Another tab (or this one) wrote to the board. */
     async changed() { if (s.shown) await load(); },

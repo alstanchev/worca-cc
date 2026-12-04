@@ -157,3 +157,21 @@ test('normalizeProposal trims; changeMode follows the target', () => {
   assert.equal(normalizeProposal({ feature: 0, summary: 's', changes: [TASK] }).ok, false);
   assert.deepEqual([changeMode(BR), changeMode(SWR), changeMode(TASK), changeMode({ op: 'edit_need' }), changeMode({ op: 'edit_requirement', id: 'SYR-1-1' })], ['po', 'dev', 'dev', 'po', 'dev']);
 });
+
+test('editing the text of a task that is done or has a run marks it suspect and says so', () => {
+  const edit = (facts, set) => {
+    const f = card(9);
+    Object.assign(f.tasks[0], facts);
+    const r = validateProposal(f, prop(9, { op: 'edit_task', id: 'T-9-1', set }));
+    assert.deepEqual(r.errors, []);
+    return [r.next.tasks[0].suspect, r.warnings];
+  };
+  const done = { done: { how: 'hand', by: 'Ivan', at: '2026-12-01T00:00:00.000Z' } };
+  assert.deepEqual(edit(done, { title: 'Another' }), [true, ['T-9-1 is done: it will need confirming again.']]);
+  for (const status of ['running', 'paused']) {
+    assert.deepEqual(edit({ run: { runId: 'r', status } }, { description: 'More' }), [true, ['T-9-1 has a run: it will need confirming.']], status);
+  }
+  assert.deepEqual(edit(done, { size: 'L' }), [undefined, []]);
+  assert.deepEqual(edit({ run: { runId: 'r', status: 'error' } }, { title: 'Another' }), [undefined, []]);
+  assert.deepEqual(edit({}, { title: 'Another' }), [undefined, []]);
+});

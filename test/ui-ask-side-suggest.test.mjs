@@ -55,6 +55,10 @@ test('Refinery: the board, then the open card by its tab', () => {
   assert.deepEqual(at('software'), { heading: 'Ask about these requirements', items: ['Derive the software requirements', 'What is missing here?', 'Fix the requirements that fail'] });
   assert.deepEqual(at('plan'), { heading: 'Ask about this plan', items: ['Draft the tasks', 'Is every requirement covered?'] });
   for (const tab of ['traces', 'documents']) assert.deepEqual(at(tab), { heading: 'Ask about this card', items: ['Where are the gaps in this card?'] });
+  const inBuild = (rfTab) => sideSuggestions({ view: 'refinery', rfFeature: 8, rfTab, rfStage: 'build', rfMode: 'dev' });
+  assert.deepEqual(inBuild('plan'), { heading: 'Ask about this work', items: ['What is left to build?', 'Why did this task fail?'] });
+  assert.equal(inBuild('software').heading, 'Ask about these requirements');
+  assert.equal(sideSuggestions({ view: 'refinery', rfFeature: 9, rfTab: 'plan', rfStage: 'plan' }).heading, 'Ask about this plan');
   at('need').items.push('x');
   assert.equal(at('need').items.length, 3, 'a fresh copy');
 });

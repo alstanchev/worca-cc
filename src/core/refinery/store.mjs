@@ -6,19 +6,26 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { worcaHome } from '../projects.mjs';
 import { writeJsonAtomic } from '../json-atomic.mjs';
-import { GATES, LEVELS, MODE_LABELS, SIZES, STATUSES, editableLevels, levelOf, reopenTarget, stageBefore, stageOf, tasksEditable } from '../../shared/refinery/model.mjs';
+import { GATES, LEVELS, MODE_LABELS, SIZES, STATUSES, editableLevels, levelOf, reopenTarget, stageBefore, stageOf, taskState, taskStateLabel, tasksEditable, unsettledBy } from '../../shared/refinery/model.mjs';
 import { checkGate } from '../../shared/refinery/checks.mjs';
 import { splitStored, validateProposal } from '../../shared/refinery/proposal.mjs';
 import { seedFeatures } from './seed.mjs';
 
 export class RefineryError extends Error {
-  constructor(message, status = 400) { super(message); this.name = 'RefineryError'; this.status = status; }
+  constructor(message, status = 400, code = null) {
+    super(message);
+    this.name = 'RefineryError';
+    this.status = status;
+    if (code) this.code = code;
+  }
 }
 
 const file = () => join(worcaHome(), 'refinery.json');
 const REQ_FIELDS = ['statement', 'type', 'owner', 'source', 'priority', 'rationale', 'risk', 'difficulty', 'acceptance', 'method', 'criterion'];
 const LIST_FIELDS = ['derivesFrom', 'dependsOn'];
 const TEXT_MAX = 4000;
+const NOTE_MAX = 500;
+const BRANCH_MAX = 200;
 
 function read() {
   try {
@@ -30,12 +37,28 @@ function read() {
   return data;
 }
 
+/** What a `mutate` callback answers when it changed nothing: the file is then left alone. */
+class Unchanged { constructor(value) { this.value = value; } }
+const unchanged = (value) => new Unchanged(value);
+
 function mutate(fn) {
   const data = read();
   const result = fn(data);
+  if (result instanceof Unchanged) return result.value;
   writeJsonAtomic(file(), data);
   return result;
 }
+
+// A card whose run is being started (in memory, one server process): what could lose that run waits.
+const held = new Set();
+/** Mark card `n` as starting a run. Returns the release. */
+export function holdCard(n) {
+  const key = Number(n);
+  if (held.has(key)) throw new RefineryError('A start is already in progress for this card.', 409, 'START_IN_PROGRESS');
+  held.add(key);
+  return () => { held.delete(key); };
+}
+const refuseHeld = (isHeld) => { if (isHeld) throw new RefineryError('A start is in progress for this card.', 409); };
 
 const text = (v, name) => {
   if (typeof v !== 'string') throw new RefineryError(`${name} must be text`);
@@ -56,10 +79,17 @@ const modeOf = (mode) => {
   if (mode !== 'po' && mode !== 'dev') throw new RefineryError('mode must be po or dev');
   return mode;
 };
+const taskOf = (f, id) => {
+  const t = f.tasks.find((x) => x.id === id);
+  if (!t) throw new RefineryError('No such task', 404);
+  return t;
+};
+const devOnly = (mode, message) => { if (modeOf(mode) !== 'dev') throw new RefineryError(message, 403); };
 
 export function listFeatures() { return read().features; }
 
 export function resetSample() {
+  refuseHeld(held.size > 0);
   return mutate((data) => {
     data.features = seedFeatures();
     data.next = Math.max(0, ...data.features.map((f) => f.n)) + 1;
@@ -123,7 +153,8 @@ function landing(f, to) {
       stage = 'plan'; continue;
     }
     if (stage === 'plan') { if (checkGate('create-tasks', f).some((c) => !c.ok)) break; stage = 'build'; continue; }
-    stage = from;   // build and later: nothing in the proof of concept holds a card there
+    if (stage === 'build') { if (checkGate('finish-build', f).some((c) => !c.ok)) break; stage = 'verify'; continue; }
+    stage = from;   // verify and later: nothing in the proof of concept holds a card there
   }
   return stage;
 }
@@ -195,16 +226,32 @@ function applyTask(t, body) {
   if (body.satisfies !== undefined) t.satisfies = idList(body.satisfies, 'satisfies');
 }
 
-export function saveTask(n, id, { mode, who, remove, confirm, ...body }) {
+export function saveTask(n, id, { mode, who, remove, confirm, rebuild, ...body }) {
   return mutate((data) => {
     const f = find(data, n);
     if (!tasksEditable(modeOf(mode), f.stage)) throw new RefineryError('Tasks are written by the developer while the card is in Plan', 409);
     if (id) {
-      const t = f.tasks.find((x) => x.id === id);
-      if (!t) throw new RefineryError('No such task', 404);
-      if (remove) { f.tasks = f.tasks.filter((x) => x !== t); event(f, who, `${id} removed`); return f; }
+      const t = taskOf(f, id);
+      if (remove) {
+        refuseHeld(held.has(f.n));
+        if (t.run || t.runs?.length) throw new RefineryError('A task that has a run is not removed.', 409);
+        f.tasks = f.tasks.filter((x) => x !== t);
+        event(f, who, `${id} removed`);
+        return f;
+      }
+      if (rebuild === true) {
+        refuseHeld(held.has(f.n));
+        if (!t.done) throw new RefineryError('Only a done task can be built again.', 409);
+        if (t.run) { t.runs = [...(t.runs || []), t.run]; delete t.run; }
+        delete t.done;
+        delete t.suspect;
+        event(f, who, `${id}: to be built again`);
+        return f;
+      }
       if (confirm === true) { if (t.suspect) { delete t.suspect; event(f, who, `${id} confirmed: still holds`); } return f; }
+      const before = { ...t };
       applyTask(t, body);
+      if (unsettledBy(before, t)) t.suspect = true;
       return f;
     }
     f.seq.task = (f.seq.task || 0) + 1;
@@ -237,6 +284,7 @@ export function passGate(n, gate, { mode, who }) {
     }
     if (gate === 'pick-up') f.devOwner = who || 'Developer';
     f.stage = landing(f, g.to);
+    if (gate === 'finish-build' || f.stage !== 'build') delete f.auto;
     if (f.reopened && !stageBefore(f.stage, f.reopened.from)) delete f.reopened;   // back where it was
     event(f, who, g.label);
     return f;
@@ -254,12 +302,134 @@ export function reopen(n, { mode, who, why }) {
     const f = find(data, n);
     const to = reopenTarget(modeOf(mode), f.stage);
     if (!to) throw new RefineryError('There is nothing agreed for this mode to reopen at this stage', 409);
+    refuseHeld(held.has(f.n));
     const from = f.reopened && stageBefore(f.stage, f.reopened.from) ? f.reopened.from : f.stage;
+    const leftBuild = f.stage === 'build';
     f.reopened = { from, to, who: who || '', why: reason, at: new Date().toISOString() };
     f.stage = to;
     event(f, who, `Reopened from ${stageOf(from).label}: ${reason}`);
+    if (leftBuild && f.auto) autoTurnedOff(f, who, 'The card left Build.', 'The card left Build');
     return f;
   });
+}
+
+/** Run in order stops by itself: the card keeps why, the timeline says it. */
+function autoTurnedOff(f, who, why, said, at = new Date().toISOString()) {
+  delete f.auto;
+  f.autoOff = { why, at };
+  event(f, who, `Tasks run in order: off (${said})`);
+}
+
+export function setProject(n, { project, startBranch, mode, who }, { lookup }) {
+  devOnly(mode, 'Only the developer picks the project');
+  return mutate((data) => {
+    const f = find(data, n);
+    refuseHeld(held.has(f.n));
+    if (f.stage !== 'plan' && f.stage !== 'build') throw new RefineryError('The project is picked in Plan or Build.', 409);
+    if (f.tasks.some((t) => t.run || t.runs?.length)) throw new RefineryError('The project cannot change after work has started.', 409);
+    const found = typeof project === 'string' ? lookup(project) : null;
+    if (!found) throw new RefineryError('No such project in Worca.');
+    if (found.vcs !== 'git') throw new RefineryError('Refinery needs a git project.');
+    const branch = startBranch ?? '';
+    if (typeof branch !== 'string' || branch.trim().length > BRANCH_MAX) throw new RefineryError(`The start branch must be text of at most ${BRANCH_MAX} characters.`);
+    f.project = { key: found.key, name: found.name };
+    if (branch.trim()) f.startBranch = branch.trim(); else delete f.startBranch;
+    event(f, who, `Project set: ${found.name}`);
+    return f;
+  });
+}
+
+/** A new run of a task, in one write: the run before it moves to the history. The rules are work.mjs's, under its hold. */
+export function recordStart(n, taskId, run, { who } = {}) {
+  return mutate((data) => {
+    const f = find(data, n);
+    const t = taskOf(f, taskId);
+    if (t.run) t.runs = [...(t.runs || []), t.run];
+    t.run = run;
+    event(f, who, `${taskId}: work started`);
+    return f;
+  });
+}
+
+const ENDED = new Set(['done', 'error', 'stopped']);
+const ENDING_SAYS = Object.freeze({ done: 'run done', error: 'run failed', stopped: 'run stopped', paused: 'run paused', interrupted: 'run paused' });
+
+/**
+ * News of a task's newest run, matched by run id or pipeline id (a resumed run has a new run id). Writes only what
+ * differs and never throws for a card, task or run it does not know.
+ * @returns {{changed: boolean, became: string|null, autoOn: boolean, gone: boolean}} `became`: the status it moved to
+ */
+export function recordRunEvent(n, taskId, key, patch) {
+  return mutate((data) => {
+    const f = data.features.find((x) => x.n === Number(n));
+    const t = f?.tasks.find((x) => x.id === taskId);
+    const none = () => unchanged({ changed: false, became: null, autoOn: !!f?.auto, gone: !t });
+    const run = t?.run;
+    if (!run || !((key.runId && run.runId === key.runId) || (key.pipelineId && run.pipelineId === key.pipelineId))) return none();
+    // A stray launch error does not end a paused run (ui/server.mjs keeps it paused too).
+    const ignored = patch.launchError && (run.status === 'paused' || run.status === 'pausing');
+    const became = patch.status && !ignored && patch.status !== run.status ? patch.status : null;
+    const facts = ['pipelineId', 'branch', 'runId'].filter((k) => patch[k] && patch[k] !== run[k]);
+    if (!became && !facts.length) return none();
+    for (const k of facts) run[k] = patch[k];
+    if (became) {
+      const at = patch.at || new Date().toISOString();
+      run.status = became;
+      if (ENDED.has(became)) run.endedAt = at; else delete run.endedAt;
+      if (became === 'done') t.done ||= { how: 'run', by: run.startedBy, at };
+      if (Object.hasOwn(ENDING_SAYS, became)) event(f, run.startedBy, `${taskId}: ${ENDING_SAYS[became]}`);
+      if (Object.hasOwn(ENDING_SAYS, became) && became !== 'done' && f.auto) autoTurnedOff(f, run.startedBy, `${taskId} did not finish.`, `${taskId} did not finish`, at);
+    }
+    return { changed: true, became, autoOn: !!f.auto, gone: false };
+  });
+}
+
+export function markDone(n, taskId, { note, undo, mode, who }) {
+  devOnly(mode, 'Only the developer marks a task done');
+  return mutate((data) => {
+    const f = find(data, n);
+    refuseHeld(held.has(f.n));
+    if (f.stage !== 'build') throw new RefineryError('Tasks are marked done in Build.', 409);
+    const t = taskOf(f, taskId);
+    if (undo === true) {
+      if (t.done?.how !== 'hand') throw new RefineryError('Only a task done by hand can be undone.', 409);
+      delete t.done;
+      event(f, who, `${taskId}: not done after all`);
+      return f;
+    }
+    if (!['todo', 'failed'].includes(taskState(t))) throw new RefineryError(`${taskId} is ${taskStateLabel(t, 'dev').toLowerCase()}.`, 409);
+    const said = typeof note === 'string' ? note.trim() : '';
+    if (!said || said.length > NOTE_MAX) throw new RefineryError(`Say what was done and where (up to ${NOTE_MAX} characters).`);
+    t.done = { how: 'hand', by: who || 'someone', at: new Date().toISOString(), note: said };
+    event(f, who, `${taskId}: done by hand`);
+    return f;
+  });
+}
+
+/** "Run the tasks in order": the switch alone. `why` is given when it turns itself off. */
+export function setAuto(n, { on, mode, who, actor, why }) {
+  devOnly(mode, 'Only the developer runs the tasks in order');
+  return mutate((data) => {
+    const f = find(data, n);
+    if (f.stage !== 'build') throw new RefineryError('Tasks run in order only in Build.', 409);
+    if (on) {
+      if (!f.project) throw new RefineryError('Pick the project first.', 409);
+      f.auto = { by: who || 'someone', actor: actor ?? null, at: new Date().toISOString() };
+      delete f.autoOff;
+      event(f, who, 'Tasks run in order: on');
+      return f;
+    }
+    if (!f.auto) return unchanged(f);
+    if (why) autoTurnedOff(f, who, why, why);
+    else { delete f.auto; event(f, who, 'Tasks run in order: off'); }
+    return f;
+  });
+}
+
+/** Every task's newest run, for following it. Reads only. */
+export function workIndex() {
+  return read().features.flatMap((f) => f.tasks.filter((t) => t.run)
+    .map((t) => ({ n: f.n, taskId: t.id, runId: t.run.runId, pipelineId: t.run.pipelineId || null, status: t.run.status })));
 }
 
 /** The reasons a stored `before` no longer matches the card: somebody changed the row since the proposal was made. */

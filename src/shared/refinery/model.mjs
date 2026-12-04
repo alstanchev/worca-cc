@@ -42,7 +42,43 @@ export const GATES = Object.freeze({
   'pick-up': Object.freeze({ label: 'Pick up', mode: 'dev', from: ['ready'], to: 'software' }),
   'agree-software': Object.freeze({ label: 'Agree software requirements', mode: 'dev', from: ['software'], to: 'plan' }),
   'create-tasks': Object.freeze({ label: 'Create tasks', mode: 'dev', from: ['plan'], to: 'build' }),
+  'finish-build': Object.freeze({ label: 'Work is done', mode: 'dev', from: ['build'], to: 'verify' }),
 });
+
+/** The states of a task, as its stored facts say them. */
+export const TASK_STATES = Object.freeze(['done', 'check', 'working', 'held', 'failed', 'todo']);
+
+/** A task's state, first match wins. A run status nobody knows counts as working: it has not been heard to end. */
+export function taskState(task) {
+  if (task.done) return task.suspect ? 'check' : 'done';
+  const status = task.run && task.run.status;
+  if (status === 'paused' || status === 'interrupted') return 'held';
+  if (status === 'error' || status === 'stopped') return 'failed';
+  return !status || status === 'done' ? 'todo' : 'working';
+}
+
+const sameIds = (a, b) => JSON.stringify([...(a || [])].sort()) === JSON.stringify([...(b || [])].sort());
+/**
+ * Why an edit that turned `before` into `after` leaves the task to be confirmed: its title, description or
+ * requirements moved while work was done for the old ones, or is being done. 'done', 'run' or null.
+ */
+export function unsettledBy(before, after) {
+  const moved = (before.title || '') !== (after.title || '') || (before.description || '') !== (after.description || '') || !sameIds(before.satisfies, after.satisfies);
+  if (!moved) return null;
+  if (before.done) return 'done';
+  return ['working', 'held'].includes(taskState(before)) ? 'run' : null;
+}
+
+const STATE_LABELS = Object.freeze({
+  dev: Object.freeze({ done: 'Done', check: 'Done, to confirm', working: 'Being built', held: 'Paused', failed: 'Failed', todo: 'To do' }),
+  po: Object.freeze({ done: 'Done', check: 'Being checked', working: 'Being built', held: 'Waiting for the developer', failed: 'Did not finish', todo: 'To do' }),
+});
+/** The state in `mode`'s words; the developer tells a stopped run from a failed one. */
+export function taskStateLabel(task, mode) {
+  const state = taskState(task);
+  if (state === 'failed' && mode === 'dev' && task.run.status === 'stopped') return 'Stopped';
+  return STATE_LABELS[mode === 'dev' ? 'dev' : 'po'][state];
+}
 
 /** Which requirement levels `mode` may edit while the card is in `stage`. An agreed level is closed until reopened. */
 export function editableLevels(mode, stage) {

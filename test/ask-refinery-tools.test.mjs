@@ -39,7 +39,7 @@ test('the readers: the board, one card with failing rows, gate, gaps and editabl
   const tools = make(real({ openCard: 10 }));
   const board = await tools.call('list_refinery_features', {});
   assert.deepEqual(board.features.find((f) => f.feature === 15), { feature: 15, title: 'Shorten the review wait', stage: 'Need', turn: 'PO',
-    business: 0, stakeholder: 0, system: 0, software: 0, tasks: 0, toFix: 0, suspect: 0, reopened: false });
+    business: 0, stakeholder: 0, system: 0, software: 0, tasks: 0, toFix: 0, suspect: 0, work: { done: 0, check: 0, working: 0, held: 0, failed: 0, todo: 0 }, reopened: false });
   const out = await tools.call('get_refinery_feature', {});   // feature: the open card
   assert.equal(out.feature.n, 10);
   assert.deepEqual(out.requirements.find((r) => r.id === 'SWR-10-2').failing.map((c) => c.label), ['Verifiable']);
@@ -49,6 +49,15 @@ test('the readers: the board, one card with failing rows, gate, gaps and editabl
   assert.deepEqual(out.editable, { po: [], dev: ['system', 'software'], tasks: false });
   assert.equal(out.reopened, null);
   assert.equal((await tools.call('get_refinery_feature', { feature: 9 })).feature.n, 9);
+  assert.equal(out.feature.project, null);
+  const built = real();
+  const boardNow = built.listFeatures();
+  const eight = boardNow.find((f) => f.n === 8);
+  eight.project = { key: 'app', name: 'App' };
+  Object.assign(eight.tasks[0], { run: { runId: 'r', status: 'paused' }, live: { waiting: false } });
+  const read = await make({ ...built, listFeatures: () => boardNow }).call('get_refinery_feature', { feature: 8 });
+  assert.deepEqual(read.feature.project, { key: 'app', name: 'App' });
+  assert.deepEqual(read.tasks.map((t) => [t.id, t.state, Object.hasOwn(t, 'live')]), [['T-8-1', 'held', false], ['T-8-2', 'todo', false]]);
   await assert.rejects(tools.call('get_refinery_feature', { feature: 99 }), /^AskToolError: No such Refinery card: #99\./);
   await assert.rejects(make(real()).call('get_refinery_feature', {}), /Name the card: no Refinery card is open\./);
 });

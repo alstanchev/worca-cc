@@ -2,7 +2,7 @@
 // and on a plan. Pure and browser-safe, so the card shows the same verdict while typing that the server gives at a
 // gate. The characteristics and the word lists follow ISO/IEC/IEEE 29148 as remembered: check them against the text.
 
-import { PARENT_LEVELS, levelOf } from './model.mjs';
+import { PARENT_LEVELS, TASK_STATES, levelOf, taskState, taskStateLabel } from './model.mjs';
 
 /** Wording the standard warns about, one list per kind. English only. */
 export const WORD_LISTS = Object.freeze({
@@ -119,18 +119,31 @@ export function checkSet(feature, levels) {
   return rows;
 }
 
+const uncoveredIds = (feature) => list(feature.requirements)
+  .filter((r) => r.level === 'software' && r.status !== 'dropped' && !list(feature.tasks).some((t) => list(t.satisfies).includes(r.id)))
+  .map((r) => r.id);
+const coveredRow = (label, uncovered) => ({ key: 'covered', label, ok: uncovered.length === 0, detail: uncovered.length ? `No task for: ${uncovered.join(', ')}.` : '' });
+
 /** The checks on a plan: every software requirement is satisfied by a task. */
 export function checkPlan(feature) {
-  const sw = list(feature.requirements).filter((r) => r.level === 'software' && r.status !== 'dropped');
   const tasks = list(feature.tasks);
-  const uncovered = sw.filter((r) => !tasks.some((t) => list(t.satisfies).includes(r.id))).map((r) => r.id);
   const idle = tasks.filter((t) => list(t.satisfies).length === 0).map((t) => t.id);
   const suspect = tasks.filter((t) => t.suspect).map((t) => t.id);
   return [
     { key: 'suspect', label: 'Every suspect task is confirmed', ok: suspect.length === 0, detail: suspect.length ? `Its requirement changed; confirm or replace: ${suspect.join(', ')}.` : '' },
     { key: 'tasks', label: 'At least one task', ok: tasks.length > 0, detail: 'Add a task.' },
-    { key: 'covered', label: 'Every software requirement has a task', ok: uncovered.length === 0, detail: uncovered.length ? `No task for: ${uncovered.join(', ')}.` : '' },
+    coveredRow('Every software requirement has a task', uncoveredIds(feature)),
     { key: 'traced', label: 'Every task satisfies a requirement', ok: idle.length === 0, detail: idle.length ? `Satisfies nothing: ${idle.join(', ')}.` : '' },
+  ];
+}
+
+/** The checks on a card leaving Build: every task is done, and the tasks still cover the software requirements. */
+export function checkBuild(feature) {
+  const tasks = list(feature.tasks);
+  const open = tasks.filter((t) => taskState(t) !== 'done').map((t) => `${t.id} (${taskStateLabel(t, 'dev').toLowerCase()})`);
+  return [
+    { key: 'tasks-done', label: 'Every task is done', ok: tasks.length > 0 && open.length === 0, detail: tasks.length ? open.join(', ') : 'There is no task.' },
+    coveredRow('Every software requirement is covered', uncoveredIds(feature)),
   ];
 }
 
@@ -139,14 +152,16 @@ export function checkGate(gate, feature) {
   if (gate === 'agree-stakeholder') return checkSet(feature, ['business', 'stakeholder']);
   if (gate === 'agree-software') return checkSet(feature, ['system', 'software']);
   if (gate === 'create-tasks') return checkPlan(feature);
+  if (gate === 'finish-build') return checkBuild(feature);
   return [];
 }
 
-/** What a card shows: counts per level, the rule failures among its requirements, and the tasks. */
+/** What a card shows: counts per level, the rule failures among its requirements, and the tasks by state. */
 export function summarize(feature) {
   const all = list(feature.requirements).filter((r) => r.status !== 'dropped');
   const count = (level) => all.filter((r) => r.level === level).length;
   const toFix = all.filter((r) => r.status === 'draft' && failing(checkRequirement(r, all)).length > 0).length;
   const suspect = all.filter((r) => r.suspect).length + list(feature.tasks).filter((t) => t.suspect).length;
-  return { business: count('business'), stakeholder: count('stakeholder'), system: count('system'), software: count('software'), toFix, suspect, tasks: list(feature.tasks).length };
+  const work = Object.fromEntries(TASK_STATES.map((s) => [s, list(feature.tasks).filter((t) => taskState(t) === s).length]));
+  return { business: count('business'), stakeholder: count('stakeholder'), system: count('system'), software: count('software'), toFix, suspect, tasks: list(feature.tasks).length, work };
 }

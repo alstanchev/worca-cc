@@ -13,14 +13,14 @@ function mount(initial = {}) {
 
 test('context() reports ids only: the board, then the open card with its tab, row and mode', async () => {
   const dev = mount({ 'worca.refinery.mode': 'dev' });
-  assert.deepEqual(dev.context(), { rfFeature: null, rfTab: null, rfRow: null, rfMode: 'dev' });
+  assert.deepEqual(dev.context(), { rfFeature: null, rfTab: null, rfRow: null, rfMode: 'dev', rfStage: null });
   await dev.show('12');
-  assert.deepEqual(dev.context(), { rfFeature: 12, rfTab: 'software', rfRow: null, rfMode: 'dev' });
+  assert.deepEqual(dev.context(), { rfFeature: 12, rfTab: 'software', rfRow: null, rfMode: 'dev', rfStage: 'stakeholder' });
   const po = mount();
   await po.show('12');
-  assert.deepEqual(po.context(), { rfFeature: 12, rfTab: 'stakeholder', rfRow: null, rfMode: 'po' });
+  assert.deepEqual(po.context(), { rfFeature: 12, rfTab: 'stakeholder', rfRow: null, rfMode: 'po', rfStage: 'stakeholder' });
   await po.show('');
-  assert.deepEqual(po.context(), { rfFeature: null, rfTab: null, rfRow: null, rfMode: 'po' });
+  assert.deepEqual(po.context(), { rfFeature: null, rfTab: null, rfRow: null, rfMode: 'po', rfStage: null });
 });
 
 test('staleFields names the saved values that moved since the typing started', () => {

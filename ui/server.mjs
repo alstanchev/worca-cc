@@ -382,6 +382,7 @@ import {
 import { workflowTestOf, tryStartRefusal, tryRunOptions, holdTryOrch, recoverTestsAtBoot, sweepTestCopiesAtBoot, TRY_NEVER_SHIPS_TEXT, TRY_NEEDS_GIT_TEXT, TEST_TRY_PAUSE_TEXT, TEST_TRY_RESUME_TEXT } from '../src/core/workflow-tests/start.mjs';
 import { resolveRunAttachments, composeAttachedPrompt } from '../src/core/requirements/attach.mjs';
 import { createRunEventHook, createRunSummary } from '../src/core/requirements/start.mjs';
+import { createRunEventHook as createRefineryRunHook } from '../src/core/refinery/work.mjs';
 import { recoverInterrupted as recoverRequirements, DEFAULT_INTERVIEW_EFFORT } from '../src/core/requirements/interview.mjs';
 import { recoverBriefs } from '../src/core/requirements/brief-job.mjs';
 import { recoverAttachmentReads, sweepReadFolders, sweepTempBodies, withStagedRunFiles } from '../src/core/requirements/attachment-job.mjs';
@@ -1309,6 +1310,7 @@ onGitChange((s) => broadcast({ type: 'git', git: { available: s.available, versi
 /** Requirements (A2 D9): the one run-event hook wireRun calls for every run; it notifies through the same
  *  `requirements-changed` notifier the routes use (silent while the flag is off). */
 const requirementsRunEvent = createRunEventHook({ notify: requirementsChangeNotifier(broadcast) });
+const refineryRunEvent = createRefineryRunHook({ notify: () => emitChanged('refinery-changed') });
 
 // Per-person delivery of Ask frames (step 3): on a shared sign-in an ask-* frame that names a
 // thread goes only to sockets of that thread's owner (and to non-shared sockets, e.g. an
@@ -1675,6 +1677,7 @@ function wireRun(entry) {
       // Requirements (A2 D9): a run a feature started learns its pipeline id; the feature hears status changes.
       // The entry's pipeline id finds the start of a resumed run (a new UUID, the same pipeline).
       requirementsRunEvent(id, name, payload, entry.pipelineId || null);   // never throws
+      refineryRunEvent(id, name, payload, entry.pipelineId || null);   // never throws
       if (entry.ticketId && (name === 'done' || name === 'error') && !entry._outcomeRecorded) {
         // Scheduled runs: report how the fired run ended (feed item, failure streak). 'error' is the launch-error channel.
         entry._outcomeRecorded = true;

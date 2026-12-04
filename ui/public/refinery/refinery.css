@@ -96,6 +96,17 @@ body.view-refinery .main{display:flex;flex-direction:column;overflow:hidden;padd
   .rf-body{position:relative;}
 }
 
+/* Work: the card's project, the switch, and under each task its run and what can be done with it. */
+.rf-project{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:12px;}
+form.rf-project{display:grid;}
+.rf-auto{display:flex;flex-direction:column;gap:4px;margin-bottom:12px;}
+.rf-run{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin-top:4px;color:var(--ink-2);font-size:var(--fs-meta);overflow-wrap:anywhere;}
+.rf-run a{display:inline-flex;align-items:center;gap:4px;color:var(--ink);}
+details.rf-run{display:block;margin:0 0 8px 96px;}
+.rf-task-acts{display:flex;flex-wrap:wrap;gap:8px;padding:0 0 12px 96px;}
+.rf-task-acts .rf-form{flex:1 1 auto;}
+.rf-prompt{font-size:var(--fs-meta);color:var(--ink-2);}
+
 /* The chat's Refinery card (refinery/chat-card.mjs): the applied-change card's chrome plus the list of changes. */
 .ask-rfcard .ask-rfcard-title{display:flex;align-items:center;gap:6px;flex:1 1 auto;min-width:0;color:var(--ink);text-decoration:none;}
 .ask-rfcard-title span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis;}

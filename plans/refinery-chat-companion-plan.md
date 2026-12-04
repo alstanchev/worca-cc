@@ -603,6 +603,8 @@ and software requirements and tasks.
   and wait.
 - You cannot agree, pick up, create tasks, reopen or remove. When a level is agreed and has to
   change, tell the person to reopen it. When the checks pass, tell them which button is theirs.
+- You cannot start work, mark a task done or press Work is done. Tell the person which button is
+  theirs.
 - Never say something was added or changed. It is proposed until the person presses Apply.
 ```
 

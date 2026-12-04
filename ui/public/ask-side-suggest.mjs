@@ -36,7 +36,8 @@ export function sideSuggestions(ctx, { runStatus = '', diffPath = '' } = {}) {
     return { heading: 'Ask about this run', items: diffPath ? ['Explain the changes in this file', ...items] : items };
   }
   if (c.view === 'refinery') {
-    const key = !c.rfFeature ? 'board' : Object.hasOwn(SUGGESTIONS, c.rfTab) && c.rfTab !== 'board' ? c.rfTab : 'card';
+    const tab = c.rfTab === 'plan' && c.rfStage === 'build' ? 'build' : c.rfTab;
+    const key = !c.rfFeature ? 'board' : Object.hasOwn(SUGGESTIONS, tab) && tab !== 'board' ? tab : 'card';
     return { heading: SUGGESTIONS[key].heading, items: [...SUGGESTIONS[key].items] };
   }
   if (c.view === 'workspaces' && typeof c.pageWorkspaceId === 'string' && c.pageWorkspaceId) {

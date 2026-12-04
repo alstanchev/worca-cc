@@ -1,9 +1,60 @@
 # Refinery (proof of concept)
 
-A requirements board behind the **Refinery** switch in Labs. A card is one feature, from a need to agreed requirements
-and tasks, one column per stage. The PO writes business and stakeholder requirements; the Developer derives system and
+A requirements board behind the **Refinery** switch in Labs. A card is one feature, from a need to agreed requirements,
+tasks and the runs that build them, one column per stage. The PO writes business and stakeholder requirements; the Developer derives system and
 software requirements and the tasks. The card shows rule checks on every row, and a gate moves it only when they pass.
 The traces and the specification documents are generated from the card. The data is one JSON file, `refinery.json`.
+
+## Building
+
+Once a card's tasks are created it sits in Build. The Developer works on it from the **Plan** tab.
+
+**The project.** A card has one project: a git project registered in Worca, picked in Plan or Build, and optionally a
+branch the first task starts from. It cannot change once a run has started.
+
+**Start work** on a task starts an ordinary Worca run. The form first shows where the run starts from and the whole
+text it will be told (the task, the software requirements it satisfies, the stakeholder requirements behind them, what
+is built already and what to leave alone); you can pick the workflow and add a note. Nothing starts before **Start**.
+
+| State | Developer | PO |
+|---|---|---|
+| Nothing done yet | To do | To do |
+| A run is working | Being built | Being built |
+| The run is paused or was interrupted | Paused | Waiting for the developer |
+| The run failed or was stopped | Failed / Stopped | Did not finish |
+| Finished by a run, or marked done by hand | Done | Done |
+| Done, then edited: to be confirmed in Plan | Done, to confirm | Being checked |
+
+The task follows its run without a reload: its state, a link to the run, its cost, its branch and its pull request
+when the run opens one. A pull request link can appear only on the next change of the board or a reload after the run
+is done. When a run waits for an answer, the card shows **Waiting for you**; answer on the run's page. The PO sees the
+same progress in plain words, with no buttons.
+
+**One live run per card.** While a task is being built, no other task of the card starts. A paused run blocks the
+others too: resume or stop it on its page first.
+
+**Tasks build on branches.** A task's run starts from the branch of the nearest earlier task that was done by a run;
+with none, from the card's start branch; with none, from the project's checked-out branch. A task that is built again
+follows the same rule, so it does not contain the work of later tasks. Refinery creates and merges nothing in git.
+
+**A run follows the project's settings.** It may wait for you, and it may open a pull request per task; each later
+pull request then contains the earlier tasks' commits.
+
+**When Worca refuses a start**, the form shows Worca's reason. A start that needs something the form has no field for
+(a required tag, a choice for a diverged branch, a sync that fails because you are offline, a consent) is made on
+Worca's own **New run** page instead, and the task is then marked done by hand.
+
+**Run the tasks in order** starts the next task whenever the one before finishes done, as the person who turned it on,
+with the project's default workflow. It turns off, and says why, when a run does not finish (a pause counts, including
+a server shutdown), when a start is refused, when no task is left, when the card leaves Build, and when a run finished
+while Refinery was not listening (during a restart).
+
+**Done by hand** marks a task finished outside Worca, with a note saying what was done and where; **Undo** takes it
+back. Editing a done task, or one whose run is live, marks it suspect: in Plan, **Still holds** keeps it done and
+**Build again** sets it back to do. A task that has a run is not removed.
+
+**Work is done** moves the card to Verify once every task is done and the tasks still cover every software requirement.
+Verification and acceptance are not part of Refinery yet.
 
 ## With Chat
 

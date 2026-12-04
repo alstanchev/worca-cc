@@ -27,7 +27,9 @@ function feature(n, title, need, stage, { br = [], str = [], swr = [], tasks = [
   add('business', br, { mode: 'po', owner: PO, source: 'Operations lead', rationale: 'Stale configuration in a test environment costs the teams a day.' }, null);
   add('stakeholder', str, { mode: 'po', owner: PO, source: 'Environment owners', rationale: 'Asked for by the environment owners in the last review.' }, 'business');
   add('software', swr, { mode: 'dev', owner: DEV, source: '', rationale: 'Needed to meet the stakeholder requirement it derives from.' }, 'stakeholder');
-  const taskRows = tasks.map(([t, satisfies, size = 'M'], i) => ({ id: `T-${n}-${i + 1}`, title: t, description: '', size, satisfies: satisfies.map((k) => `SWR-${n}-${k}`) }));
+  // Past Build, the work is behind the card: its tasks say so.
+  const done = at(stage) >= at('verify') ? { done: { how: 'hand', by: 'Sample', at: '2026-12-01T08:00:00.000Z', note: 'Sample data' } } : {};
+  const taskRows = tasks.map(([t, satisfies, size = 'M'], i) => ({ id: `T-${n}-${i + 1}`, title: t, description: '', size, satisfies: satisfies.map((k) => `SWR-${n}-${k}`), ...structuredClone(done) }));
   return { n, title, need, stage, poOwner: PO, devOwner: at(stage) >= at('software') ? DEV : '',
     seq: { business: br.length, stakeholder: str.length, software: swr.length, task: tasks.length },
     requirements, tasks: taskRows, events: [{ at: '2026-12-01T08:00:00.000Z', who: PO, what: 'Need added' }] };

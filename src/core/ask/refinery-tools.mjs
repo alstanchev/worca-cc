@@ -76,9 +76,9 @@ export function refineryToolFamily({ deps, SCHEMA, str, AskToolError }) {
       on();
       const f = cardOf(input);
       return {
-        feature: { n: f.n, title: f.title, need: f.need, stage: f.stage, poOwner: f.poOwner, devOwner: f.devOwner },
+        feature: { n: f.n, title: f.title, need: f.need, stage: f.stage, poOwner: f.poOwner, devOwner: f.devOwner, project: f.project || null },
         requirements: f.requirements.map((r) => ({ ...r, failing: r.status === 'dropped' ? [] : rf.checkRequirement(r, f.requirements).filter((c) => !c.ok && !c.byPerson) })),
-        tasks: f.tasks,
+        tasks: f.tasks.map(({ live, ...t }) => ({ ...t, state: rf.taskState(t) })),   // stored facts only
         gate: gateOf(f),
         gaps: rf.traceGaps(f),
         editable: { po: rf.editable('po', f.stage), dev: rf.editable('dev', f.stage), tasks: rf.tasksEditable('dev', f.stage) },

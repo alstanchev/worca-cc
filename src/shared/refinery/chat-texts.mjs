@@ -4,13 +4,15 @@
 export const TAB_LABELS = Object.freeze({ need: 'Need', stakeholder: 'Stakeholder', software: 'Software', plan: 'Plan', traces: 'Traces', documents: 'Documents' });
 
 const set = (heading, ...items) => Object.freeze({ heading, items: Object.freeze(items) });
-/** The side chat's empty state: `board` with no card open, else by the open tab (`card`: Traces and Documents). */
+/** The side chat's empty state: `board` with no card open, else by the open tab (`card`: Traces and Documents;
+ *  `build`: the Plan tab of a card in Build). */
 export const SUGGESTIONS = Object.freeze({
   board: set('Ask about this board', 'What should I work on next?', 'Which cards are stuck, and why?'),
   need: set('Ask about this need', 'Interview me about this need', 'Help me sharpen this need', 'What would the stakeholder requirements be?'),
   stakeholder: set('Ask about these requirements', 'Draft the stakeholder requirements from the need', 'Interview me about this need', 'What is missing here?', 'Fix the requirements that fail'),
   software: set('Ask about these requirements', 'Derive the software requirements', 'What is missing here?', 'Fix the requirements that fail'),
   plan: set('Ask about this plan', 'Draft the tasks', 'Is every requirement covered?'),
+  build: set('Ask about this work', 'What is left to build?', 'Why did this task fail?'),
   card: set('Ask about this card', 'Where are the gaps in this card?'),
 });
 
