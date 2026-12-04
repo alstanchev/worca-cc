@@ -33529,6 +33529,8 @@ function rdStateCopy(r, stepName) {
     // #1450: a premium model nobody chose — never resumed by itself; the person continues on it or switches.
     const id = r.modelConfirm?.model || '';
     const label = id ? (modelById(id)?.label || id) : 'a premium model';
+    // An [init] pause may be a mismatch with a model the person chose: only the recorded reason says which.
+    if (r.modelConfirm?.at === 'init' && r.pauseDetail) return `Paused: ${r.pauseDetail} Continue on ${label}, or switch model.`;
     return `Paused before ${step}: it would run on ${label}, a premium model nobody chose. Continue on it, or switch model.`;
   }
   if (r.pauseReason === 'drain') return 'Paused while worca was stopping. Resume continues from here. The worktree and progress are kept.';

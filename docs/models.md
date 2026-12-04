@@ -469,7 +469,8 @@ warnings (the tool decides, or Claude Code is signed out).
   `model_confirm`; `--yes` runs pause too, and nothing resumes it by itself. It
   also stops a step right after its `[init]` line when Claude Code started a
   premium model nobody chose, or a different model than was asked for (an alias,
-  a routed model and a session-group member are never compared). **Continue on
+  a routed model and a session-group member are never compared; a model whose env
+  sets `ANTHROPIC_MODEL` is compared with that id as well). **Continue on
   <model>** (`POST /api/resume { "confirmModel": "<id>" }`, or
   `worca resume <id> --confirm-model <model>`) runs it, and the run does not ask
   again for that model; **Switch model and continue…** (`worca resume <id>
