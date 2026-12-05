@@ -57,6 +57,16 @@ export function taskState(task) {
   return !status || status === 'done' ? 'todo' : 'working';
 }
 
+const ENDED_WITHOUT_WORK = Object.freeze(new Set(['stopped', 'error']));
+const listOf = (v) => (Array.isArray(v) ? v : []);
+
+/** Whether the runs on a card's tasks keep its project fixed. False only when every recorded run (each task's `run`
+ *  and every `runs` entry) ended stopped or error, and no task was done by a run. */
+export function projectLockedByRuns(feature) {
+  return listOf(feature.tasks).some((t) => t.done?.how === 'run'
+    || [...listOf(t.runs), t.run].some((run) => run && !ENDED_WITHOUT_WORK.has(run.status)));
+}
+
 const sameIds = (a, b) => JSON.stringify([...(a || [])].sort()) === JSON.stringify([...(b || [])].sort());
 /**
  * Why an edit that turned `before` into `after` leaves the task to be confirmed: its title, description or

@@ -1,7 +1,7 @@
 // Refinery: a task's state, the "Work is done" checks and the page's words about work (src/shared/refinery).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { GATES, TASK_STATES, taskEditable, taskState, taskStateLabel, untaskedBy } from '../src/shared/refinery/model.mjs';
+import { GATES, TASK_STATES, projectLockedByRuns, taskEditable, taskState, taskStateLabel, untaskedBy } from '../src/shared/refinery/model.mjs';
 import { checkBuild, checkGate, summarize } from '../src/shared/refinery/checks.mjs';
 import { seedFeatures } from '../src/core/refinery/seed.mjs';
 import { autoLine, cardChips, earlierNotDone, liveTask, nextTask, runLine, sourceOf } from '../src/shared/refinery/progress.mjs';
@@ -169,4 +169,31 @@ test('untaskedBy: live software requirements that had a task and have none now',
   assert.deepEqual(untaskedBy(reqs, before, [t('A', 'SWR-1'), t('B', 'SWR-2')]), []);
   assert.deepEqual(untaskedBy(reqs, before, []), ['SWR-1', 'SWR-2']);
   assert.deepEqual(untaskedBy(reqs, [t('A', 'SWR-1')], [t('A', 'SWR-1')]), [], 'SWR-4 had no task before');
+});
+
+test('projectLockedByRuns: stopped and error runs leave the project free; anything else locks it', () => {
+  assert.equal(projectLockedByRuns(feature([])), false);
+  assert.equal(projectLockedByRuns(feature([task('T-16-1')])), false);
+  assert.equal(projectLockedByRuns({}), false);
+  const quiet = [task('T-16-1', { run: run('stopped') }), task('T-16-2', { runs: [run('error'), run('stopped')] })];
+  assert.equal(projectLockedByRuns(feature(quiet)), false);
+  for (const status of ['starting', 'running', 'pausing', 'paused', 'interrupted', 'done', 'weird', undefined]) {
+    assert.equal(projectLockedByRuns(feature([...quiet, task('T-16-3', { run: run(status) })])), true, `run ${status}`);
+    assert.equal(projectLockedByRuns(feature([...quiet, task('T-16-3', { run: run('stopped'), runs: [run('error'), run(status)] })])), true, `runs ${status}`);
+  }
+});
+
+test('projectLockedByRuns: a task done by a run locks even without a run record', () => {
+  assert.equal(projectLockedByRuns(feature([task('T-16-1', { done: done('run') })])), true);
+  assert.equal(projectLockedByRuns(feature([task('T-16-1', { done: done('hand'), run: run('stopped') })])), false);
+});
+
+test('sourceOf only feeds from a task whose run locks the project', () => {
+  const second = task('T-16-2');
+  const fed = feature([task('T-16-1', { done: done('run'), run: run('done', { branch: 'worca/one' }) }), second]);
+  assert.equal(sourceOf(fed, 'T-16-2').from.id, 'T-16-1');
+  assert.equal(projectLockedByRuns(fed), true);
+  const stopped = feature([task('T-16-1', { run: run('stopped', { branch: 'worca/one' }) }), second]);
+  assert.equal(sourceOf(stopped, 'T-16-2').from, null);
+  assert.equal(projectLockedByRuns(stopped), false);
 });

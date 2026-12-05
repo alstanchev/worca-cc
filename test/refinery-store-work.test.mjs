@@ -10,7 +10,7 @@ import { GATES } from '../src/shared/refinery/model.mjs';
 import { checkGate } from '../src/shared/refinery/checks.mjs';
 import { questionsOf } from '../src/shared/refinery/question.mjs';
 import { checkBuild } from '../src/shared/refinery/checks.mjs';
-import { taskState } from '../src/shared/refinery/model.mjs';
+import { projectLockedByRuns, taskState } from '../src/shared/refinery/model.mjs';
 
 useTempHome(after);
 const file = () => join(worcaHome(), 'refinery.json');
@@ -42,7 +42,7 @@ function untouched(fn, status, message) {
   assert.equal(stamp(), before, 'the file was not rewritten');
   return err;
 }
-const repos = { app: { key: 'app', name: 'App', vcs: 'git' }, notes: { key: 'notes', name: 'Notes', vcs: 'none' } };
+const repos = { app: { key: 'app', name: 'App', vcs: 'git' }, web: { key: 'web', name: 'Web', vcs: 'git' }, notes: { key: 'notes', name: 'Notes', vcs: 'none' } };
 const lookup = (key) => repos[key] || null;
 const project = (over = {}, n = 8) => setProject(n, { project: 'app', mode: 'dev', who: 'Ivan', ...over }, { lookup });
 const RUN = (over = {}) => ({ runId: 'run-1', status: 'starting', workflowId: 'wf_auto', startedBy: 'Ivan', startedAt: '2026-12-04T10:00:00.000Z', ...over });
@@ -73,14 +73,60 @@ test('setProject refuses the PO, a wrong stage, a long branch, writing nothing',
 test('setProject refuses a folder project and an unknown key', () => {
   untouched(() => project({ project: 'nope' }), 400, 'No such project in Worca.');
   untouched(() => project({ project: 'notes' }), 400, 'Refinery needs a git project.');
+  untouched(() => project({ project: '' }), 400, 'No such project in Worca.');
 });
 
-test('the project cannot change after work has started', () => {
+const LOCKED = 'The project cannot change after work has started.';
+/** #8 with project App whose runs all ended without work, then changed by `fn` (its tasks). */
+function givenUp(fn = () => {}) {
+  edit((f) => {
+    f.project = { key: 'app', name: 'App' };
+    f.tasks[0].run = RUN({ status: 'stopped' });
+    f.tasks[0].runs = [RUN({ status: 'error' })];
+    f.tasks[1].run = RUN({ status: 'error' });
+    fn(f.tasks);
+  });
+}
+const history = () => card().tasks.map((t) => [t.run, t.runs]);
+
+test('the project changes when every run on the card was stopped or failed', () => {
+  givenUp();
+  const before = history();
+  project({ project: 'web' });
+  assert.deepEqual(card().project, { key: 'web', name: 'Web' });
+  assert.equal(whats().at(-1), 'Project changed: App → Web');
+  assert.deepEqual(history(), before);
+});
+
+test('a live, unknown or done run keeps the project, writing nothing', () => {
+  const current = ['starting', 'running', 'paused', 'interrupted', 'something-new', 'done'].map((status) => [`run ${status}`, (t) => { t[1].run = RUN({ status }); }, (t) => { delete t[1].run; }]);
+  const earlier = ['done', 'running'].map((status) => [`runs ${status}`, (t) => { t[1].runs = [RUN({ status })]; }, (t) => { delete t[1].runs; }]);
+  for (const [name, block, unblock] of [...current, ...earlier]) {
+    givenUp((t) => { block(t); });
+    untouched(() => project({ project: 'web' }), 409, LOCKED);
+    const free = structuredClone(card());
+    unblock(free.tasks);
+    assert.equal(projectLockedByRuns(free), false, `${name} is what blocks`);
+  }
+});
+
+test('a held start refuses even when the runs allow a change', () => {
+  givenUp();
+  const release = holdCard(8);
+  try {
+    untouched(() => project({ project: 'web' }), 409, 'A start is in progress for this card.');
+  } finally { release(); }
+  assert.equal(project({ project: 'web' }).project.key, 'web');
+});
+
+test('setProject: the event says set for a first pick or the same project, changed for another', () => {
+  edit((f) => { delete f.project; });
   project();
-  start();
-  untouched(() => project(), 409, 'The project cannot change after work has started.');
-  edit((f) => { f.tasks[0].runs = [RUN({ status: 'error' })]; });
-  untouched(() => project(), 409, 'The project cannot change after work has started.');
+  assert.equal(whats().at(-1), 'Project set: App');
+  project({ startBranch: 'main' });
+  assert.equal(whats().at(-1), 'Project set: App');
+  project({ project: 'web' });
+  assert.equal(whats().at(-1), 'Project changed: App → Web');
 });
 
 test('recordStart sets the run and the event; a second start keeps the first run as history', () => {

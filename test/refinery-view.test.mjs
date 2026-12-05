@@ -622,7 +622,14 @@ test('T-T4 task edit in Plan: Edit, the form, PATCH with title, description, siz
 
 test('the project line: pick one, set, none registered, and the PO sentence', async () => {
   const pick = await building((f) => { delete f.project; f.stage = 'plan'; });
-  assert.deepEqual([...pick.doc.querySelectorAll('[name="project"] option')].map((o) => o.textContent), ['App']);
+  assert.deepEqual([...pick.doc.querySelectorAll('[name="project"] option')].map((o) => o.textContent), ['Pick a project', 'App']);
+  const choice = pick.doc.querySelector('[name="project"]');
+  assert.equal(choice.value, '');
+  assert.equal(choice.hasAttribute('required'), true);
+  pick.submit('form.rf-project');
+  await pick.tick();
+  assert.equal(pick.calls.some((c) => c.method === 'PUT'), false, 'nothing is sent without a pick');
+  choice.value = 'app';
   pick.submit('form.rf-project');
   await pick.tick();
   assert.deepEqual(pick.calls.find((c) => c.method === 'PUT').body, { project: 'app', startBranch: '', mode: 'dev' });
@@ -630,6 +637,16 @@ test('the project line: pick one, set, none registered, and the PO sentence', as
   assert.match(set.text(), /Project: App · starts from main/);
   assert.equal(set.count('Change'), 1);
   assert.equal((await building((f) => { f.tasks[0].run = RUN(); })).count('Change'), 0);
+  const givenUp = (f) => { f.tasks[0].run = RUN({ status: 'stopped' }); f.tasks[0].runs = [RUN({ status: 'error' })]; };
+  const free = await building(givenUp);
+  assert.equal(free.count('Change'), 1);
+  free.click('Change');
+  const change = free.doc.querySelector('[name="project"]');
+  assert.deepEqual([...change.options].map((o) => o.value), ['app'], 'no empty option when changing');
+  assert.equal(change.value, 'app');
+  assert.equal(change.hasAttribute('required'), true);
+  assert.equal((await building((f) => { givenUp(f); f.tasks[1].run = RUN({ status: 'done' }); })).count('Change'), 0);
+  assert.equal((await building((f) => { givenUp(f); f.tasks[1].runs = [RUN({ status: 'done' })]; })).count('Change'), 0);
   const none = await building((f) => { delete f.project; }, { answer: (c) => (c.path === '/api/refinery/projects' ? [200, {}] : null) });
   assert.match(none.text(), /Add a git project in Worca first/);
   assert.equal(none.doc.querySelector('.rf-project a').getAttribute('href'), '#projects');

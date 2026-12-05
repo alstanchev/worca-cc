@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { worcaHome } from '../projects.mjs';
 import { writeJsonAtomic } from '../json-atomic.mjs';
-import { GATES, LEVELS, MODE_LABELS, SIZES, STATUSES, editableLevels, levelOf, reopenTarget, stageBefore, stageOf, taskEditable, taskState, taskStateLabel, tasksEditable, unsettledBy, untaskedBy, wasAgreed } from '../../shared/refinery/model.mjs';
+import { GATES, LEVELS, MODE_LABELS, SIZES, STATUSES, editableLevels, levelOf, projectLockedByRuns, reopenTarget, stageBefore, stageOf, taskEditable, taskState, taskStateLabel, tasksEditable, unsettledBy, untaskedBy, wasAgreed } from '../../shared/refinery/model.mjs';
 import { checkGate } from '../../shared/refinery/checks.mjs';
 import { checkStored, editStoredChange, previewProposal, splitStored, validateProposal } from '../../shared/refinery/proposal.mjs';
 import { ANSWER_MAX, QUESTIONS_MAX, QUESTION_TEXT_MAX, openQuestions } from '../../shared/refinery/question.mjs';
@@ -337,15 +337,16 @@ export function setProject(n, { project, startBranch, mode, who }, { lookup }) {
     const f = find(data, n);
     refuseHeld(held.has(f.n));
     if (f.stage !== 'plan' && f.stage !== 'build') throw new RefineryError('The project is picked in Plan or Build.', 409);
-    if (f.tasks.some((t) => t.run || t.runs?.length)) throw new RefineryError('The project cannot change after work has started.', 409);
+    if (projectLockedByRuns(f)) throw new RefineryError('The project cannot change after work has started.', 409);
     const found = typeof project === 'string' ? lookup(project) : null;
     if (!found) throw new RefineryError('No such project in Worca.');
     if (found.vcs !== 'git') throw new RefineryError('Refinery needs a git project.');
     const branch = startBranch ?? '';
     if (typeof branch !== 'string' || branch.trim().length > BRANCH_MAX) throw new RefineryError(`The start branch must be text of at most ${BRANCH_MAX} characters.`);
+    const said = f.project && f.project.key !== found.key ? `Project changed: ${f.project.name} → ${found.name}` : `Project set: ${found.name}`;
     f.project = { key: found.key, name: found.name };
     if (branch.trim()) f.startBranch = branch.trim(); else delete f.startBranch;
-    event(f, who, `Project set: ${found.name}`);
+    event(f, who, said);
     return f;
   });
 }

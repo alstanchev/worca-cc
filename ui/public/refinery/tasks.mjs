@@ -1,7 +1,7 @@
 // ui/public/refinery/tasks.mjs — the tasks of the feature page: the selected task, the project line, the switch that runs
 // the tasks in order, the add-task form, and the forms to start work, mark it done by hand and edit a task.
 
-import { SIZES, taskEditable, taskState, tasksEditable, stageBefore } from '../../../src/shared/refinery/model.mjs';
+import { SIZES, projectLockedByRuns, taskEditable, taskState, tasksEditable, stageBefore } from '../../../src/shared/refinery/model.mjs';
 import { autoLine, liveTask, runLine } from '../../../src/shared/refinery/progress.mjs';
 import { icon, setRunButton } from '../icons.mjs';
 import { makeSwitch } from '../switch.mjs';
@@ -64,9 +64,13 @@ function projectForm(ctx, f, changing) {
   if (!s.projects.length) return h('p', { class: 'rf-note rf-project' }, 'Add a git project in Worca first: ', h('a', { href: '#projects', text: 'Projects' }), changing ? [' ', cancelButton(ctx)] : null);
   const key = `project:${f.n}`;
   const options = f.project && !s.projects.some((p) => p.key === f.project.key) ? [...s.projects, f.project] : s.projects;
+  const picker = h('select', { name: 'project', required: true, value: f.project?.key || '' },
+    f.project ? null : h('option', { value: '', text: 'Pick a project' }), options.map((p) => h('option', { value: p.key, text: p.name })));
   const form = h('form', { class: 'rf-form rf-project', onsubmit: (e) => { e.preventDefault(); const d = new FormData(form);
-    void write('PUT', `/api/refinery/features/${f.n}/project`, { project: String(d.get('project')), startBranch: String(d.get('startBranch')) }, () => { drafts.dropDraft(key); s.form = null; }); } },
-    field(h, 'Project', h('select', { name: 'project', value: f.project?.key || options[0].key }, options.map((p) => h('option', { value: p.key, text: p.name })))),
+    const project = String(d.get('project'));
+    if (!project) { picker.reportValidity?.(); return; }
+    void write('PUT', `/api/refinery/features/${f.n}/project`, { project, startBranch: String(d.get('startBranch')) }, () => { drafts.dropDraft(key); s.form = null; }); } },
+    field(h, 'Project', picker),
     field(h, 'Start from branch (optional)', h('input', { type: 'text', name: 'startBranch', maxlength: 200, value: f.startBranch || '' })),
     h('div', { class: 'rf-actions' }, h('button', { type: 'submit', class: 'btn btn-sm', text: 'Save' }), changing ? cancelButton(ctx, key) : null));
   drafts.remember(form, key);
@@ -75,7 +79,7 @@ function projectForm(ctx, f, changing) {
 export function projectLine(ctx, f) {
   const { h, s } = ctx;
   const open = s.mode === 'dev' && (f.stage === 'plan' || f.stage === 'build');
-  const changeable = open && !f.tasks.some((t) => t.run || t.runs?.length);
+  const changeable = open && !projectLockedByRuns(f);
   if (!f.project) return open ? projectForm(ctx, f, false) : h('p', { class: 'rf-note rf-project', text: 'No project yet.' });
   if (changeable && s.form?.kind === 'project') return projectForm(ctx, f, true);
   return h('p', { class: 'rf-note rf-project' }, h('span', { text: `Project: ${f.project.name} · starts from ${f.startBranch || 'its current branch'}` }),

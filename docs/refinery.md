@@ -23,7 +23,9 @@ file, `refinery.json`.
 Once a card's tasks are created it sits in Build. The Developer works on it in the tree: select a task to start it, mark it done by hand or build it again.
 
 **The project.** A card has one project: a git project registered in Worca, picked in Plan or Build, and optionally a
-branch the first task starts from. It cannot change once a run has started.
+branch the first task starts from. It can change in Plan or Build while every run on the card was stopped or failed; a
+run that is live, or one that finished its work, fixes it. The old runs stay on their tasks, and the next run uses the
+new project.
 
 **Start work** on a task starts an ordinary Worca run. The form first shows where the run starts from and the whole
 text it will be told (the task, the software requirements it satisfies, the stakeholder requirements behind them, what
