@@ -1,0 +1,126 @@
+// ui/public/refinery/form.mjs — the forms of a requirement and of the need, the reopen form, and the toggles that pick
+// the requirements a row derives from or a task satisfies. Every write is the one the page always made.
+
+import { GRADES, METHODS, PARENT_LEVELS, TYPES, levelOf, reopenTarget } from '../../../src/shared/refinery/model.mjs';
+import { checkRequirement, failing } from '../../../src/shared/refinery/checks.mjs';
+import { DOORS } from '../../../src/shared/refinery/chat-texts.mjs';
+import { icon } from '../icons.mjs';
+import { field, pressedIds, select } from './shared.mjs';
+import { wasAgreed } from './derive.mjs';
+
+/** Why a requirement is suspect: the parents that are in draft again, or were changed since it was written. */
+export function suspectWhy(f, r) {
+  const changed = (r.derivesFrom || []).filter((id) => { const p = f.requirements.find((x) => x.id === id); return p && p.version > 1; });
+  return changed.length ? `${changed.join(', ')} changed after this was written.` : 'a requirement it derives from changed.';
+}
+
+/** The check chips of a requirement: a pass, a failing one with its detail, a by-person one with its note. */
+export function checkChips(ctx, rows) {
+  const { h, doc } = ctx;
+  return h('div', { class: 'rf-checks' }, rows.map((c) => (c.byPerson
+    ? h('span', { class: 'rf-check is-person' }, h('b', { text: c.label }), h('span', { text: c.detail }))
+    : c.ok ? h('span', { class: 'rf-check is-ok' }, icon(doc, 'check', 12), h('b', { text: c.label }))
+      : h('span', { class: 'rf-check is-no' }, icon(doc, 'x', 12), h('b', { text: c.label }), h('span', { text: c.detail })))));
+}
+
+/** Pressable chips for a list of ids: `options` are `{ id, statement }`; the pressed ones are `pressed`. Pressing one
+ *  flips `aria-pressed` and tells the form, so its draft and live checks follow. */
+export function toggles(ctx, name, options, pressed) {
+  const { h } = ctx;
+  return h('span', { class: 'rf-picks' }, options.map((o) => {
+    const b = h('button', { type: 'button', class: 'filter-chip', name, value: o.id, title: o.statement || o.title || null, 'aria-pressed': pressed.includes(o.id) ? 'true' : 'false', text: o.id,
+      onclick: () => {
+        b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') === 'true' ? 'false' : 'true');
+        b.form?.dispatchEvent(new (ctx.doc.defaultView.Event)('input', { bubbles: true }));
+      } });
+    return b;
+  }));
+}
+
+export function requirementForm(ctx, f, r) {
+  const { h, s, drafts, write, paint, door } = ctx;
+  const dev = levelOf(r.level).mode === 'dev';
+  const all = f.requirements.filter((p) => p.status !== 'dropped');
+  const parents = all.filter((p) => (PARENT_LEVELS[r.level] || []).includes(p.level));
+  const key = `req:${f.n}:${r.id}`;
+  const unsaved = h('span', { class: 'rf-note', text: 'Not saved yet. Kept here until you save or discard.' });
+  const close = () => { drafts.dropDraft(key); if (s.editing === r.id) s.editing = null; };
+  // The one way unsaved typing reaches Chat: quoted into the composer, where the person reads it before sending.
+  const fix = door('Fix this in Chat', () => {
+    const typed = { ...r, ...collect() };
+    const lines = failing(checkRequirement(typed, f.requirements)).map((c) => `- ${c.label}: ${c.detail}`);
+    return { text: DOORS.fix, quote: { text: `${r.id}: ${typed.statement}\n\nFailing checks:\n${lines.join('\n')}`, src: `Refinery ${r.id}` } };
+  });
+  const discard = h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Discard changes', onclick: () => { drafts.dropDraft(key); paint(); } });
+  const live = h('div', { class: 'rf-wide' });
+  const form = h('form', { class: 'rf-form', onsubmit: (e) => { e.preventDefault(); void write('PATCH', `/api/refinery/features/${f.n}/requirements/${r.id}`, collect(), close); } },
+    field(h, 'Statement', h('textarea', { name: 'statement', value: r.statement, placeholder: 'The <subject> shall <action> …' }), true),
+    live,
+    r.level === 'stakeholder' ? field(h, 'Accepted when', h('textarea', { name: 'acceptance', value: r.acceptance, placeholder: 'How you will accept it' }), true) : null,
+    dev ? field(h, 'Verification method', select(h, 'method', METHODS, r.method, true)) : null,
+    dev ? field(h, 'Passes when', h('textarea', { name: 'criterion', value: r.criterion }), true) : null,
+    h('details', { class: 'rf-more rf-wide', 'data-key': `more:${f.n}:${r.id}` }, h('summary', { text: 'More fields' }),
+      h('div', { class: 'rf-form' },
+        field(h, 'Type', select(h, 'type', TYPES, r.type)),
+        field(h, 'Stakeholder priority', select(h, 'priority', GRADES, r.priority)),
+        field(h, 'Owner', h('input', { type: 'text', name: 'owner', value: r.owner })),
+        field(h, 'Source', h('input', { type: 'text', name: 'source', value: r.source })),
+        field(h, 'Rationale', h('textarea', { name: 'rationale', value: r.rationale }), true),
+        field(h, 'Risk', select(h, 'risk', GRADES, r.risk, true)),
+        dev ? field(h, 'Difficulty', select(h, 'difficulty', GRADES, r.difficulty, true)) : null,
+        parents.length ? field(h, 'Derives from', toggles(ctx, 'derivesFrom', parents, r.derivesFrom || []), true) : null)),
+    h('div', { class: 'rf-actions' },
+      h('button', { type: 'submit', class: 'btn btn-sm btn-primary', text: 'Save' }),
+      h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Cancel', onclick: () => { close(); paint(); } }),
+      r.suspect ? h('button', { type: 'button', class: 'btn btn-sm', text: 'Still holds', title: 'Its parent changed and this one needs no change',
+        onclick: () => void write('PATCH', `/api/refinery/features/${f.n}/requirements/${r.id}`, { confirm: true }) }) : null,
+      wasAgreed(r) ? null : h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Remove', onclick: () => { s.row = null; s.editing = null; void write('DELETE', `/api/refinery/features/${f.n}/requirements/${r.id}`, {}, () => drafts.dropDraft(key)); } }),
+      discard, fix, unsaved),
+    r.suspect ? h('p', { class: 'rf-note rf-wide', text: `Suspect: ${suspectWhy(f, r)} Edit this one to match, or confirm it still holds.` }) : null,
+    r.status !== 'draft' ? h('p', { class: 'rf-note rf-wide', text: `Agreed as version ${r.version}. Saving a change makes it version ${r.version + 1}, in draft until the next agreement.` }) : null);
+  const collect = () => {
+    const data = new FormData(form);
+    const out = { derivesFrom: pressedIds(form, 'derivesFrom') };
+    for (const k of ['statement', 'type', 'priority', 'owner', 'source', 'rationale', 'risk', 'difficulty', 'acceptance', 'method', 'criterion']) if (data.has(k)) out[k] = String(data.get(k));
+    if (!parents.length) delete out.derivesFrom;
+    return out;
+  };
+  // The checks follow what is typed, before anything is saved; so does the row's own mark.
+  drafts.remember(form, key, (dirty) => {
+    discard.hidden = !dirty; unsaved.hidden = !dirty;
+    const rows = checkRequirement({ ...r, ...collect() }, f.requirements);
+    live.replaceChildren(checkChips(ctx, rows));
+    if (fix) fix.hidden = failing(rows).length === 0;
+    const chip = form.closest('.rf-row')?.querySelector('.rf-row-head .rf-unsaved');
+    if (chip) chip.hidden = !dirty;
+  });
+  return h('div', { class: 'rf-row-open' }, form);
+}
+
+/** The need, in place of the title and the need text. */
+export function needForm(ctx, f) {
+  const { h, s, drafts, write, paint } = ctx;
+  const key = `need:${f.n}`;
+  const close = () => { drafts.dropDraft(key); s.editNeed = false; };
+  const discard = h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Discard changes', onclick: () => { drafts.dropDraft(key); paint(); } });
+  const form = h('form', { class: 'rf-form rf-needform', onsubmit: (e) => { e.preventDefault(); const d = new FormData(form); void write('PATCH', `/api/refinery/features/${f.n}`, { title: String(d.get('title')), need: String(d.get('need')) }, close); } },
+    field(h, 'Title', h('input', { type: 'text', name: 'title', value: f.title }), true),
+    field(h, 'The need, in your words', h('textarea', { name: 'need', value: f.need }), true),
+    h('div', { class: 'rf-actions' }, h('button', { type: 'submit', class: 'btn btn-sm btn-primary', text: 'Save' }),
+      h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Cancel', onclick: () => { close(); paint(); } }), discard));
+  drafts.remember(form, key, (dirty) => { discard.hidden = !dirty; });
+  return form;
+}
+
+/** The reopen form and the sentence before it, for the level `reopenTarget` names; [] when there is none. */
+export function reopenForm(ctx, f, target) {
+  const { h, s, drafts, write } = ctx;
+  if (!target || reopenTarget(s.mode, f.stage) !== target) return [];
+  const name = `${levelOf(target).label.toLowerCase()}s`;
+  const key = `reopen:${f.n}:${target}`;
+  const form = h('form', { class: 'rf-form', onsubmit: (e) => { e.preventDefault(); void write('POST', `/api/refinery/features/${f.n}/reopen`, { why: String(new FormData(form).get('why')) }, () => drafts.dropDraft(key)); } },
+    field(h, 'Why it is reopened', h('input', { type: 'text', name: 'why', required: true, placeholder: 'What changed or is missing' }), true),
+    h('div', { class: 'rf-actions' }, h('button', { type: 'submit', class: 'btn btn-sm', text: `Reopen ${name}` })));
+  drafts.remember(form, key);
+  return [h('p', { class: 'rf-note', text: `Agreed. To change one or add more, reopen the ${name}: the card moves back to the ${target === 'stakeholder' ? 'Stakeholder requirements' : 'Software requirements'} stage, and everything already written is kept.` }), form];
+}

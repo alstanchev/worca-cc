@@ -35,7 +35,13 @@ export function buildRefineryCard(block, ctx) {
   };
   const button = (cls, text, onClick) => { const b = make('button', cls, text); b.type = 'button'; b.addEventListener('click', onClick); return b; };
   const card = (block && block.card) || {};
-  if (block.state === 'dismissed') return { el: make('div', 'ask-card-stub', 'Dismissed.') };
+  // The Refinery page draws a waiting proposal as proposed rows (docs/refinery.md): it listens for this on the document.
+  const tell = (state) => {
+    const Event = doc.defaultView?.CustomEvent;
+    if (typeof Event !== 'function') return;
+    doc.dispatchEvent(new Event('refinery:proposal', { detail: { feature: card.feature, cardId: block.id, state, summary: card.summary, changes: card.changes } }));
+  };
+  if (block.state === 'dismissed') { tell('dismissed'); return { el: make('div', 'ask-card-stub', 'Dismissed.') }; }
   const changes = Array.isArray(card.changes) ? card.changes : [];
   const root = make('div', `ask-card ask-mcard ask-rfcard is-${block.state}`);
   root.dataset.cardId = block.id || '';
@@ -86,7 +92,7 @@ export function buildRefineryCard(block, ctx) {
     for (const w of card.warnings) warnings.appendChild(make('li', null, w));
     body.appendChild(warnings);
   }
-  root.appendChild(body);
+  root.append(head, body);
 
   const refusal = make('div', 'ask-rfcard-refusal');
   const showRefusal = (reasons) => {
@@ -96,6 +102,7 @@ export function buildRefineryCard(block, ctx) {
       button('btn btn-sm ask-rfcard-again', 'Ask again', () => { ctx.appendToComposer(AGAIN_TEXT); ctx.focusComposer(); }));
   };
   const err = make('div', 'ask-card-err');   // a refused POST without reasons is written here (every card has one)
+  tell(block.state === 'applied' ? 'applied' : card.result?.ok === false || block.error ? 'refused' : 'waiting');
   if (block.state === 'applied') {
     const done = make('div', 'ask-awcard-saved ask-rfcard-done');
     done.append(make('span', null, `${writtenText(changes, card.result?.written || [])} `), link('ask-rfcard-open', 'Open the card'));
@@ -109,7 +116,7 @@ export function buildRefineryCard(block, ctx) {
       err.textContent = '';
       dismiss.disabled = true; apply.disabled = true;
       try { await ctx.postCard(block, { state }); } catch (e) {
-        if (Array.isArray(e?.body?.reasons)) showRefusal(e.body.reasons);
+        if (Array.isArray(e?.body?.reasons)) { showRefusal(e.body.reasons); tell('refused'); }
         else err.textContent = e?.message || 'failed';
       } finally { dismiss.disabled = false; apply.disabled = false; }
     };

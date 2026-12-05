@@ -1,13 +1,18 @@
 # Refinery (proof of concept)
 
-A requirements board behind the **Refinery** switch in Labs. A card is one feature, from a need to agreed requirements,
-tasks and the runs that build them, one column per stage. The PO writes business and stakeholder requirements; the Developer derives system and
-software requirements and the tasks. The card shows rule checks on every row, and a gate moves it only when they pass.
-The traces and the specification documents are generated from the card. The data is one JSON file, `refinery.json`.
+A list of features behind the **Refinery** switch in Labs, grouped by whose turn it is (**Your turn**, the other mode,
+**Done**). Each row shows the feature's stage as a track of nine steps. Open one and the feature has one page: a stage
+line, the title and the need, the gate, and every level on it (business, stakeholder, system and software requirements,
+then tasks), plus a **Documents** view and a **History** view. A requirement or a task opens in place: its checks, its
+chain (what it derives from and what derives from it) and its form. The **Gaps** list names what nothing derives from or
+traces to once that is due. The PO writes business and stakeholder requirements; the Developer derives system and
+software requirements and the tasks. Every row shows rule checks, and a gate moves the feature only when they pass.
+The specification documents are generated from the feature, and **Copy as Markdown** copies one. The data is one JSON
+file, `refinery.json`.
 
 ## Building
 
-Once a card's tasks are created it sits in Build. The Developer works on it from the **Plan** tab.
+Once a card's tasks are created it sits in Build. The Developer works on it in the **Tasks** section of the page.
 
 **The project.** A card has one project: a git project registered in Worca, picked in Plan or Build, and optionally a
 branch the first task starts from. It cannot change once a run has started.
@@ -58,8 +63,8 @@ Verification and acceptance are not part of Refinery yet.
 
 ## With Chat
 
-Worca's side [Chat](chat.md) is the companion on this page. It knows the open card, its stage, the tab, the open row
-and the mode.
+Worca's side [Chat](chat.md) is the companion on this page. It knows the open card, its stage, the view (the page,
+Documents or History), the open row and the mode.
 
 | Tool | What it does |
 |---|---|
@@ -79,11 +84,16 @@ the ones the card warned of, the card says why, stays proposed and offers **Ask 
 to it becomes suspect. Chat never passes a gate, reopens a level or removes anything, and neither Apply nor Dismiss
 starts another reply.
 
-**Doors from the page.** **Ask Chat** on the card, **Ask Chat to fix this** on a requirement with a failing check
-(it quotes what is typed, saved or not), **Ask Chat what is missing** beside a closed gate, **Draft with Chat** on
-an empty stakeholder or software level and on an empty plan, **Add and interview** in the new-need panel (it adds the
-need first), and **Interview me** on the Need and Stakeholder tabs while the PO's card has no stakeholder requirement.
+**Doors from the page.** **Ask in Chat** on the feature, **Fix this in Chat** on a requirement with a failing check
+(it quotes what is typed, saved or not), **Ask in Chat what is missing** under a closed gate, **Draft in Chat** on
+an empty stakeholder or software level and on an empty plan, **Add and interview** in the new-need card (it adds the
+need first), and **Interview me** on the empty Stakeholder level while the PO's feature has no stakeholder requirement.
 Each only fills the composer.
+
+**Proposed rows.** While a proposal waits in the chat, the page draws it in the list: added requirements and tasks as
+rows marked **Proposed** at the end of their level, and a changed requirement or task with the new text and the saved
+text struck. Nothing is written; **Apply** and **Dismiss** stay on the chat card. The rows go when the card is applied,
+dismissed or refused, when the feature closes, and when the proposal no longer applies to the feature as it is.
 
 **The interview.** Press **Add and interview** or **Interview me**, then send what is in the composer. Chat asks one
 question per reply, each as a card you answer with a click or a short text: who has the need and who else it touches,
@@ -93,7 +103,7 @@ is already said. Each answer costs one chat turn. The turn after an answer runs 
 to another page. Type that is enough at any point and Chat ends with one proposal: the need, a business requirement and
 the stakeholder requirements. Nothing is written to the card before **Apply**.
 
-Typing you have not saved is kept. If the saved value changes under it (an applied proposal, another tab), the form
+Typing you have not saved is kept. If the saved value changes under it (an applied proposal, another browser tab), the form
 names the fields that changed; **Discard changes** shows the saved text.
 
 With the switch off there are no Refinery tools, no page context and no doors, and a waiting card cannot be applied

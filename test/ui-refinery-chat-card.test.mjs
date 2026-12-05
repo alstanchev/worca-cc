@@ -53,3 +53,37 @@ test('applied and dismissed', () => {
   assert.equal(applied.el.querySelector('button'), null);
   assert.equal(build({ id: 'card_1', state: 'dismissed', card: card() }).el.textContent, 'Dismissed.');
 });
+
+/** Builds `block` in a document that records the `refinery:proposal` events; `defaultView` may be replaced. */
+function listen(block, { view, postCard } = {}) {
+  const { window } = new JSDOM('<!doctype html><body></body>');
+  const seen = [];
+  window.document.addEventListener('refinery:proposal', (e) => seen.push(e.detail));
+  const doc = view === undefined ? window.document : new Proxy(window.document, { get: (t, k) => (k === 'defaultView' ? view : typeof t[k] === 'function' ? t[k].bind(t) : t[k]) });
+  const { el } = buildRefineryCard(block, { doc, postCard: postCard || (async () => ({})), appendToComposer: () => {}, focusComposer: () => {} });
+  return { seen, el, window };
+}
+
+test('T-K1 the card tells the page its state: waiting, applied, dismissed, refused (both ways), with feature, card, summary and changes', () => {
+  const c = card();
+  const detail = (state) => ({ feature: 9, cardId: 'card_1', state, summary: 'Cover the 404', changes: c.changes });
+  assert.deepEqual(listen({ id: 'card_1', state: 'proposed', card: c }).seen, [detail('waiting')]);
+  assert.deepEqual(listen({ id: 'card_1', state: 'applied', card: { ...c, result: { ok: true, written: ['SWR-9-1'] } } }).seen, [detail('applied')]);
+  assert.deepEqual(listen({ id: 'card_1', state: 'dismissed', card: c }).seen, [detail('dismissed')]);
+  assert.deepEqual(listen({ id: 'card_1', state: 'proposed', card: { ...c, result: { ok: false, reasons: ['x'] } } }).seen.map((d) => d.state), ['refused']);
+  assert.deepEqual(listen({ id: 'card_1', state: 'proposed', error: 'x', card: c }).seen.map((d) => d.state), ['refused']);
+  const noEvent = listen({ id: 'card_1', state: 'proposed', card: c }, { view: { ...Object.create(null) } });
+  assert.deepEqual(noEvent.seen, []);
+  assert.ok(noEvent.el.querySelector('.ask-rfcard-apply'), 'the card is still built');
+});
+
+test('T-K2 a rejected Apply with reasons tells the page it was refused; one without reasons does not', async () => {
+  const reasons = listen({ id: 'card_1', state: 'proposed', card: card() }, { postCard: async () => { throw Object.assign(new Error('x'), { body: { reasons: ['Closed.'] } }); } });
+  reasons.el.querySelector('.ask-rfcard-apply').click();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(reasons.seen.map((d) => d.state), ['waiting', 'refused']);
+  const plain = listen({ id: 'card_1', state: 'proposed', card: card() }, { postCard: async () => { throw new Error('offline'); } });
+  plain.el.querySelector('.ask-rfcard-apply').click();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(plain.seen.map((d) => d.state), ['waiting']);
+});
