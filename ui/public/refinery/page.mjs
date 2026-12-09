@@ -1,16 +1,16 @@
-// ui/public/refinery/page.mjs — the feature page: the stage line, the crumbs, the title and need, the gate, what is
-// missing, and one of three views: the levels and tasks, the documents, the history.
+// ui/public/refinery/page.mjs — the feature page: the stage line, the crumbs, the title and need, the gate, the next
+// step, and one of three views: the tree with the selected item, the documents, the history.
 
 import { STAGES, editableLevels, stageOf } from '../../../src/shared/refinery/model.mjs';
 import { OUTLINES, renderDocument } from '../../../src/shared/refinery/documents.mjs';
-import { DOORS } from '../../../src/shared/refinery/chat-texts.mjs';
 import { icon } from '../icons.mjs';
 import { chip } from './shared.mjs';
-import { gateSummary, historyDays, shortStage } from './derive.mjs';
+import { gateSummary, historyDays, nextStep, proposedRows, shortStage, treeOrder } from './derive.mjs';
 import { needForm } from './form.mjs';
 import { modeSwitch } from './list.mjs';
-import { gapsSection, levelSections } from './rows.mjs';
-import { tasksSection } from './tasks.mjs';
+import { goTo, selectedProposed, selectedRequirement } from './rows.mjs';
+import { selectedTask } from './tasks.mjs';
+import { overview, treePanel } from './tree.mjs';
 
 function header(ctx, f) {
   const { h, s, drafts, write, paint } = ctx;
@@ -30,13 +30,29 @@ function header(ctx, f) {
         onclick: () => { s.row = null; void write('POST', `/api/refinery/features/${f.n}/gates/${g.gate}`); } }) : null));
 }
 
-function missing(ctx, f) {
-  const { h, s, door } = ctx;
-  const g = gateSummary(f, s.mode);
-  if (!g.gate || !g.open.length) return null;
-  return h('details', { class: 'rf-missing', 'data-key': `missing:${f.n}` }, h('summary', { text: 'What is missing' }),
-    h('ul', {}, g.open.map((c) => h('li', { text: `${c.label}. ${c.detail}` }))),
-    door('Ask in Chat what is missing', () => ({ text: DOORS.missing })));
+/** The "Next step" line under the header (T13). */
+function nextLine(ctx, f) {
+  const { h, s } = ctx;
+  const n = nextStep(f, s.mode);
+  return h('section', { class: `rf-next is-${n.tone}`, 'aria-label': 'Next step' },
+    h('span', { class: 'rf-next-kicker', text: n.kicker }), h('p', { class: 'rf-next-text', text: n.text }),
+    n.goTo && treeOrder(f, s.mode, s.proposal).includes(n.goTo) ? h('button', { type: 'button', class: 'btn btn-sm', text: `Go to ${n.goTo}`, onclick: () => goTo(ctx, n.goTo) }) : null);
+}
+
+/** The tree and the selected item. A selection the tree no longer draws falls back to the Overview (T18, C3). */
+function splitView(ctx, f) {
+  const { h, s } = ctx;
+  if (s.row !== null && !treeOrder(f, s.mode, s.proposal).includes(s.row)) { s.row = null; s.editing = null; }
+  const { added } = proposedRows(f, s.proposal);
+  const proposed = s.row ? [...Object.values(added).flat()].find((a) => a.id === s.row) : null;
+  const r = s.row && !proposed ? f.requirements.find((x) => x.id === s.row && x.status !== 'dropped') : null;
+  const t = s.row && !proposed && !r ? f.tasks.find((x) => x.id === s.row) : null;
+  const item = proposed ? selectedProposed(ctx, f, proposed) : r ? selectedRequirement(ctx, f, r) : t ? selectedTask(ctx, f, t) : overview(ctx, f);
+  if (s.narrow) item.prepend(h('button', { type: 'button', class: 'rf-totree', text: 'Back to the tree', onclick: () => {
+    const tree = [...ctx.host.querySelectorAll('.rf-tree [data-row]')].find((x) => x.dataset.row === s.row) || ctx.host.querySelector('.rf-tree');
+    if (typeof tree?.scrollIntoView === 'function') tree.scrollIntoView({ block: 'start' });
+  } }));
+  return h('div', { class: `rf-split${s.treeShut && !s.narrow ? ' is-shut' : ''}` }, treePanel(ctx, f), item);
 }
 
 export function documentsView(ctx, f) {
@@ -72,8 +88,8 @@ export function featurePage(ctx, f) {
   const { h, s, doc, route, paint } = ctx;
   const stage = stageOf(f.stage);
   const view = (key, label) => h('button', { type: 'button', class: 'rf-crumb', 'aria-current': s.view === key ? 'page' : null, text: label, onclick: () => { s.view = key; paint(); } });
-  const body = s.view === 'documents' ? documentsView(ctx, f) : s.view === 'history' ? historyView(ctx, f) : [gapsSection(ctx, f), levelSections(ctx, f), tasksSection(ctx, f)];
-  return h('div', { class: 'rf-page', 'aria-label': `Feature ${f.n}` },
+  const body = s.view === 'documents' ? documentsView(ctx, f) : s.view === 'history' ? historyView(ctx, f) : splitView(ctx, f);
+  return h('div', { class: `rf-page${s.view === 'list' ? ' is-tree' : ''}`, 'aria-label': `Feature ${f.n}` },
     h('div', { class: 'rf-topline' },
       h('nav', { class: 'rf-stages', 'aria-label': 'Stage' }, STAGES.map((st) => h('span', { class: 'rf-stage', title: st.label, 'aria-current': st.key === f.stage ? 'step' : null, text: shortStage(st.key) })),
         stage?.turn === s.mode ? chip(h, 'Your turn', 'blue') : null),
@@ -82,7 +98,8 @@ export function featurePage(ctx, f) {
       h('button', { type: 'button', class: 'rf-crumb rf-back', onclick: () => route?.('') }, icon(doc, 'chevron', 14), 'Requirements'),
       view('list', `#${f.n}`), view('documents', 'Documents'), view('history', 'History'),
       ctx.door('Ask in Chat', () => ({}))),
-    header(ctx, f), missing(ctx, f),
+    header(ctx, f),
     f.reopened ? h('p', { class: 'rf-reopened', text: `Reopened${f.reopened.who ? ` by ${f.reopened.who}` : ''} from ${stageOf(f.reopened.from).label}: ${f.reopened.why}` }) : null,
+    nextLine(ctx, f),
     h('div', { class: 'rf-views' }, body));
 }

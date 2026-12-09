@@ -1,18 +1,16 @@
-// ui/public/refinery/tasks.mjs — the Tasks section of the feature page: the project line, the switch that runs the tasks in
-// order, a row per task that opens in place, the forms to start work, mark it done by hand and edit a task.
+// ui/public/refinery/tasks.mjs — the tasks of the feature page: the selected task, the project line, the switch that runs
+// the tasks in order, the add-task form, and the forms to start work, mark it done by hand and edit a task.
 
-import { SIZES, taskState, taskStateLabel, tasksEditable, stageBefore } from '../../../src/shared/refinery/model.mjs';
-import { DOORS } from '../../../src/shared/refinery/chat-texts.mjs';
+import { SIZES, taskState, tasksEditable, stageBefore } from '../../../src/shared/refinery/model.mjs';
 import { autoLine, liveTask, runLine } from '../../../src/shared/refinery/progress.mjs';
 import { icon, setRunButton } from '../icons.mjs';
 import { makeSwitch } from '../switch.mjs';
 import { chip, field, pressedIds, select } from './shared.mjs';
-import { levelsToDraw, proposedRows, traceText } from './derive.mjs';
+import { proposedRows, readOnlyNote, treeChip } from './derive.mjs';
 import { toggles } from './form.mjs';
-import { chainBlock, proposedRow } from './rows.mjs';
+import { idLink } from './rows.mjs';
 
 const NOT_FOR_TASKS = Object.freeze(['wf_auto', 'wf_memory_defrag']);   // Auto is offered first, by name
-const TONES = Object.freeze({ done: 'ok', working: 'peach', failed: 'red', held: 'warn', check: 'warn', todo: 'grey' });
 const fromPlan = (f) => !stageBefore(f.stage, 'plan');
 const softwareOf = (f) => f.requirements.filter((r) => r.level === 'software' && r.status !== 'dropped');
 
@@ -33,31 +31,26 @@ export async function loadWorkflows(ctx) {
 }
 export const workflowNameOf = (s) => (id) => s.workflows?.find((w) => w.id === id)?.name || (id === 'wf_auto' ? 'Auto' : undefined);
 
-export function tasksSection(ctx, f) {
-  const { h, s, door } = ctx;
-  const entry = levelsToDraw(f, s.mode, s.proposal).find((e) => e.key === 'tasks');
-  if (!entry) return null;
-  const head = (...end) => h('div', { class: 'rf-section-head' }, h('h2', { class: 'rf-h', text: 'Tasks' }), entry.note ? h('span', { class: 'rf-note', text: entry.note }) : null, end);
-  if (entry.locked) return h('section', { class: 'rf-section', 'data-level': 'tasks' }, head(), h('p', { class: 'rf-note', text: entry.locked }));
-  const can = tasksEditable(s.mode, f.stage);
-  const added = s.proposal ? proposedRows(f, s.proposal).added.tasks || [] : [];
-  const rows = f.tasks.map((t) => taskRow(ctx, f, t, can));
-  const out = [head(s.mode === 'dev' && f.stage === 'build' ? autoSwitch(ctx, f) : null), fromPlan(f) ? projectLine(ctx, f) : null,
-    rows.length || added.length ? h('div', { class: 'rf-card' }, rows, added.map((a) => proposedRow(ctx, a))) : h('p', { class: 'rf-note', text: 'No tasks yet.' }),
-    can && !rows.length ? h('div', { class: 'rf-add' }, door('Draft in Chat', () => ({ text: DOORS.draftTasks }))) : null,
-    can ? addTaskForm(ctx, f) : null];
-  return h('section', { class: 'rf-section', 'data-level': 'tasks' }, out);
-}
-
-function addTaskForm(ctx, f) {
-  const { h, drafts, write } = ctx;
+/** The add-task form. `opts.press`: ids pressed in "Satisfies" after a kept draft is restored; `opts.select`: a save selects the new task. */
+export function addTaskForm(ctx, f, opts = {}) {
+  const { h, s, drafts, write, current } = ctx;
   const form = h('form', { class: 'rf-form rf-addtask', onsubmit: (e) => { e.preventDefault(); const d = new FormData(form);
-    void write('POST', `/api/refinery/features/${f.n}/tasks`, { title: String(d.get('title')), size: String(d.get('size')), satisfies: pressedIds(form, 'satisfies') }, () => drafts.dropDraft(`task:${f.n}`)); } },
+    const before = new Set(f.tasks.map((t) => t.id));
+    const posted = { title: String(d.get('title')), size: String(d.get('size')), satisfies: pressedIds(form, 'satisfies') };
+    void write('POST', `/api/refinery/features/${f.n}/tasks`, posted, () => {
+      drafts.dropDraft(`task:${f.n}`);
+      if (!opts.select) return;
+      const num = (id) => Number(String(id).match(/(\d+)$/)?.[1] ?? 0);
+      const mine = (t) => !before.has(t.id) && t.title === posted.title.trim() && posted.satisfies.every((id) => (t.satisfies || []).includes(id));
+      const made = (current()?.tasks || []).filter(mine).sort((x, y) => num(y.id) - num(x.id))[0];
+      if (made && s.open === f.n) { s.row = made.id; s.form = null; }
+    }); } },
     field(h, 'New task', h('input', { type: 'text', name: 'title', placeholder: 'What gets built' })),
     field(h, 'Size', select(h, 'size', SIZES, 'M')),
     field(h, 'Satisfies', toggles(ctx, 'satisfies', softwareOf(f), []), true),
     h('div', { class: 'rf-actions' }, h('button', { type: 'submit', class: 'btn btn-sm', text: 'Add task' })));
   drafts.remember(form, `task:${f.n}`);
+  for (const b of form.elements) if (b.name === 'satisfies' && (opts.press || []).includes(b.value)) b.setAttribute('aria-pressed', 'true');
   return form;
 }
 
@@ -79,7 +72,7 @@ function projectForm(ctx, f, changing) {
   drafts.remember(form, key);
   return form;
 }
-function projectLine(ctx, f) {
+export function projectLine(ctx, f) {
   const { h, s } = ctx;
   const open = s.mode === 'dev' && (f.stage === 'plan' || f.stage === 'build');
   const changeable = open && !f.tasks.some((t) => t.run || t.runs?.length);
@@ -88,7 +81,7 @@ function projectLine(ctx, f) {
   return h('p', { class: 'rf-note rf-project' }, h('span', { text: `Project: ${f.project.name} · starts from ${f.startBranch || 'its current branch'}` }),
     changeable ? h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Change', onclick: () => openForm(ctx, { kind: 'project' }) }) : null);
 }
-function autoSwitch(ctx, f) {
+export function autoSwitch(ctx, f) {
   const { h, doc, write } = ctx;
   const { row, input } = makeSwitch(doc, { label: 'Run the tasks in order', checked: !!f.auto, locked: f.project ? null : 'Pick the project first.' });
   input.addEventListener('change', () => void write('POST', `/api/refinery/features/${f.n}/auto`, { on: input.checked }));
@@ -223,42 +216,40 @@ function attempts(ctx, t) {
     }));
 }
 
-function taskOpen(ctx, f, t, can, changed) {
+export function selectedTask(ctx, f, t) {
   const { h, s, paint, write } = ctx;
   const state = taskState(t);
+  const can = tasksEditable(s.mode, f.stage);
+  const changed = s.proposal ? proposedRows(f, s.proposal).changed[t.id] : null;
   const patch = (body) => void write('PATCH', `/api/refinery/features/${f.n}/tasks/${t.id}`, body);
-  if (can && !changed && (s.editing === t.id || ctx.drafts.hasDraft(`tedit:${f.n}:${t.id}`))) return h('div', { class: 'rf-row-open' }, taskForm(ctx, f, t));
-  const facts = [['Size', t.size], ['Owner', f.devOwner], ...(t.run ? [['Workflow', ctx.workflowName(t.run.workflowId) || t.run.workflowId], ['Branch', t.run.branch]] : [])].filter(([, v]) => v);
-  return h('div', { class: 'rf-row-open' },
+  if (can && !changed && (s.editing === t.id || ctx.drafts.hasDraft(`tedit:${f.n}:${t.id}`))) return h('section', { class: 'rf-item', 'data-item': t.id }, h('div', { class: 'rf-item-form' }, taskForm(ctx, f, t)));
+  const dev = s.mode === 'dev';
+  const later = fromPlan(f);
+  const main = changed ? { text: 'Proposed', tone: 'blue' } : treeChip(f, t, s.mode);
+  const waits = later && dev && state === 'working' && t.live?.waiting;
+  const note = readOnlyNote(f, s.mode, 'tasks');
+  const sub = later && dev && t.run ? runLine(t, { workflowName: ctx.workflowName(t.run.workflowId) }).join(' · ')
+    : later && !dev && state === 'done' ? `Done by ${t.done.by} on ${String(t.done.at).slice(0, 10)}` : '';
+  const facts = [['Size', t.size], ['Owner', f.devOwner]].filter(([, v]) => v);
+  const ids = (t.satisfies || []).length ? (t.satisfies || []).map((id) => idLink(ctx, f, id)) : '–';
+  const extra = [['Workflow', t.run && (ctx.workflowName(t.run.workflowId) || t.run.workflowId)], ['Branch', t.run?.branch]].filter(([, v]) => v);
+  return h('section', { class: 'rf-item', 'data-item': t.id },
+    h('div', { class: 'rf-item-head' }, h('span', { class: 'rf-tag', text: `Task · ${t.id}` }),
+      main ? chip(h, main.text, main.tone, main.text === 'Suspect' ? { title: 'A requirement it satisfies changed' } : {}) : null,
+      t.suspect && main?.text !== 'Suspect' ? chip(h, 'Suspect', 'warn', { title: 'A requirement it satisfies changed' }) : null,
+      waits && main?.text !== 'Waiting for you' ? chip(h, 'Waiting for you', 'warn') : null,
+      note ? h('span', { class: 'rf-note', text: note }) : null,
+      can && !changed ? h('button', { type: 'button', class: 'btn btn-sm', text: 'Edit', onclick: () => { s.editing = t.id; paint(); } }) : null),
+    h('p', { class: 'rf-statement' }, changed?.text != null ? [changed.text, h('del', { text: t.title })] : t.title),
+    sub ? h('p', { class: 'rf-note', text: sub }) : null,
     h('p', { class: 'rf-text', text: t.description || 'No description yet.' }),
-    chainBlock(ctx, f, t.id),
-    h('dl', { class: 'rf-facts' }, facts.map(([k, v]) => [h('dt', { text: k }), h('dd', { class: k === 'Branch' ? 'rf-mono' : null, text: v })])),
+    h('dl', { class: 'rf-facts' }, facts.map(([k, v]) => [h('dt', { text: k }), h('dd', { text: v })]),
+      h('dt', { text: 'Satisfies' }), h('dd', {}, ids),
+      extra.map(([k, v]) => [h('dt', { text: k }), h('dd', { class: k === 'Branch' ? 'rf-mono' : null, text: v })])),
     attempts(ctx, t),
     h('div', { class: 'rf-actions' },
-      can && !changed ? h('button', { type: 'button', class: 'btn btn-sm', text: 'Edit', onclick: () => { s.editing = t.id; paint(); } }) : null,
       can && t.suspect ? h('button', { type: 'button', class: 'btn btn-sm', text: 'Still holds', onclick: () => patch({ confirm: true }) }) : null,
       can && state === 'check' ? h('button', { type: 'button', class: 'btn btn-sm', text: 'Build again', onclick: () => patch({ rebuild: true }) }) : null,
       can && !t.run && !t.runs?.length ? h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Remove', onclick: () => { s.row = null; patch({ remove: true }); } }) : null),
     workActions(ctx, f, t));
-}
-
-function taskRow(ctx, f, t, can) {
-  const { h, s, paint } = ctx;
-  const dev = s.mode === 'dev';
-  const later = fromPlan(f);
-  const state = taskState(t);
-  const open = s.row === t.id;
-  const changed = s.proposal ? proposedRows(f, s.proposal).changed[t.id] : null;
-  const sub = later && dev && t.run ? runLine(t, { workflowName: ctx.workflowName(t.run.workflowId) }).join(' · ')
-    : later && !dev && state === 'done' ? `Done by ${t.done.by} on ${String(t.done.at).slice(0, 10)}` : '';
-  return h('div', { class: `rf-row${changed ? ' is-proposed' : ''}`, 'data-row': t.id },
-    h('button', { type: 'button', class: 'rf-row-head', 'aria-expanded': open ? 'true' : 'false', onclick: () => { s.row = open ? null : t.id; paint(); } },
-      h('span', { class: 'rf-id', text: t.id }),
-      h('span', { class: 'rf-stmt' }, changed?.text != null ? [changed.text, h('del', { text: t.title })] : t.title, sub ? h('span', { class: 'rf-sub', text: sub }) : null),
-      h('span', { class: 'rf-trace', text: traceText(f, t) }),
-      h('span', { class: 'rf-row-end' }, chip(h, t.size, 'grey'),
-        changed ? chip(h, 'Proposed', 'blue') : later ? chip(h, taskStateLabel(t, s.mode), TONES[state] || '') : null,
-        later && dev && state === 'working' && t.live?.waiting ? chip(h, 'Waiting for you', 'warn') : null,
-        t.suspect ? chip(h, 'Suspect', 'warn', { title: 'A requirement it satisfies changed' }) : null)),
-    open ? taskOpen(ctx, f, t, can, changed) : null);
 }

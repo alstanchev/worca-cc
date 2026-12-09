@@ -444,6 +444,7 @@ missing (`data-needs-git`), at every level.
 | Element | Level |
 |---|---|
 | The page's Columns · List switch and the board: the stage columns, their counts, "Your turn", the cards and their chip | S — the Refinery page has no level gate; it shows at every level |
+| The feature page: the tree with its filter and collapse button, the selected item, the Overview, the Next step line, the PO's developer line | S — the Refinery page has no level gate; it shows at every level |
 
 ### Statistics, Team metrics, Team policy, Chat, Getting started
 

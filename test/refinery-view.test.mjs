@@ -10,8 +10,9 @@ import { DOORS, DRAFT_TEXT } from '../src/shared/refinery/chat-texts.mjs';
 import { previewProposal, validateProposal } from '../src/shared/refinery/proposal.mjs';
 import { renderDocument } from '../src/shared/refinery/documents.mjs';
 
-async function mount(n, { door = true, mode = 'po', features = seedFeatures(), fetchImpl = null, route = () => {}, answer, map = new Map(), holdLoad = false, layout } = {}) {
+async function mount(n, { door = true, mode = 'po', features = seedFeatures(), fetchImpl = null, route = () => {}, answer, map = new Map(), holdLoad = false, layout, narrow = false } = {}) {
   const { window } = new JSDOM('<!doctype html><body><div id="h"></div></body>');
+  if (narrow) window.ResizeObserver = class { constructor(cb) { this.cb = cb; } observe() { this.cb([{ contentRect: { width: 600 } }]); } disconnect() {} };
   const doc = window.document;
   if (!map.has('worca.refinery.mode')) map.set('worca.refinery.mode', mode);
   if (layout && !map.has('worca.refinery.layout')) map.set('worca.refinery.layout', layout);
@@ -37,15 +38,15 @@ async function mount(n, { door = true, mode = 'po', features = seedFeatures(), f
   const buttons = () => [...doc.querySelectorAll('button')];
   const button = (text) => buttons().find((b) => b.textContent === text && !b.hidden);
   const click = (text) => button(text).click();
-  const openRow = (id) => doc.querySelector(`[data-row="${id}"] .rf-row-head`).click();
-  const type = (name, value) => { const el = doc.querySelector(`.rf-row-open [name="${name}"], .rf-needform [name="${name}"], .rf-newneed [name="${name}"]`); el.value = value; el.dispatchEvent(new window.Event('input', { bubbles: true })); };
+  const openRow = (id) => [...doc.querySelectorAll('.rf-tree [data-row]')].find((x) => x.dataset.row === id).click();
+  const type = (name, value) => { const el = doc.querySelector(`.rf-item [name="${name}"], .rf-needform [name="${name}"], .rf-newneed [name="${name}"]`); el.value = value; el.dispatchEvent(new window.Event('input', { bubbles: true })); };
   const count = (text) => buttons().filter((b) => b.textContent === text).length;
   const tick = () => new Promise((r) => setTimeout(r, 10));
   const text = () => (doc.querySelector('.rf-page') || doc.querySelector('.rf-list'))?.textContent || '';
   const submit = (selector) => doc.querySelector(selector).dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
-  const editRow = () => [...doc.querySelectorAll('.rf-row-open button')].find((b) => b.textContent === 'Edit').click();
-  const openButtons = () => [...doc.querySelectorAll('.rf-row-open button')].map((b) => b.textContent);
-  const chips = (id) => Object.fromEntries([...doc.querySelectorAll(`[data-row="${id}"] .rf-row-head .rf-chip`)].map((c) => [c.textContent, c.className.replace('rf-chip', '').trim()]));
+  const editRow = () => [...doc.querySelectorAll('.rf-item button')].find((b) => b.textContent === 'Edit').click();
+  const openButtons = () => [...doc.querySelectorAll('.rf-item button')].map((b) => b.textContent);
+  const chips = (id) => Object.fromEntries([...doc.querySelectorAll(`.rf-tree [data-row="${id}"] .rf-chip:not(.rf-unsaved)`)].map((c) => [c.textContent, c.className.replace('rf-chip', '').trim()]));
   return { shown, window, doc, view, board, opened, calls, map, button, click, openRow, type, count, tick, text, submit, openButtons, chips, editRow };
 }
 const ticks = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0)); };
@@ -201,19 +202,23 @@ test('T-P1 the page: back link, no Close, Documents marked, an unknown number ro
   assert.deepEqual(gone, ['']);
 });
 
-test('T-H2 the gate: disabled with what is missing, enabled when clear, a refusal keeps the page, later stages', async () => {
+test('T-H2 the gate: disabled; the Overview says what is missing, enabled when clear, a refusal keeps the page, later stages', async () => {
   const p = await mount(12);
   assert.equal(p.button('Agree stakeholder requirements').disabled, true);
-  const missing = p.doc.querySelector('details.rf-missing');
-  assert.equal(missing.querySelector('summary').textContent, 'What is missing');
-  assert.ok(missing.querySelectorAll('li').length >= 1);
-  assert.doesNotMatch(missing.textContent, /[✓✗]/u);
+  assert.equal(p.doc.querySelector('details.rf-missing'), null);
+  const card = [...p.doc.querySelectorAll('.rf-overview h2')].find((x) => x.textContent === 'What is missing before agree stakeholder requirements').nextSibling;
+  assert.ok(card.querySelectorAll('.rf-missing-line').length >= 1);
+  assert.match(card.querySelector('.rf-missing-line').textContent, /^STR-12-3 fails .*\.Open STR-12-3$/);
+  assert.ok(card.textContent.includes('Ask in Chat what is missing'));
+  assert.doesNotMatch(card.textContent, /[✓✗]/u);
+  card.querySelector('.rf-missing-line button').click();
+  assert.equal(p.doc.querySelector('.rf-item').dataset.item, 'STR-12-3');
   const features = seedFeatures();
   features.find((f) => f.n === 11).stage = 'stakeholder';
   const ready = await mount(11, { features, answer: (c) => (c.path.includes('/gates/') ? [409, { error: 'Not so fast.' }] : null) });
   const gate = ready.button('Agree stakeholder requirements');
   assert.ok(!gate.disabled && gate.classList.contains('btn-primary'));
-  assert.equal(ready.doc.querySelector('details.rf-missing'), null);
+  assert.ok(![...ready.doc.querySelectorAll('.rf-overview h2')].some((x) => x.textContent.startsWith('What is missing')));
   gate.click();
   await ready.tick();
   assert.deepEqual([ready.calls.at(-1).method, ready.calls.at(-1).path], ['POST', '/api/refinery/features/11/gates/agree-stakeholder']);
@@ -243,21 +248,23 @@ test('T-H3 the need: Edit beside the title for the PO, saved with today\'s PATCH
   assert.equal((await mount(12, { mode: 'dev' })).count('Edit'), 0);
 });
 
-test('T-R5 a row: id, statement, trace, hidden dots, chips; open: check chips with icons, Accepted when / Passes when', async () => {
+test('T-R5 a tree row: id, statement, chips, no dots or trace; selected: check chips with icons, Accepted when / Passes when', async () => {
   const p = await mount(12);
-  const head = p.doc.querySelector('[data-row="STR-12-3"] .rf-row-head');
-  assert.match(head.textContent, /^STR-12-3The notification shall be sent quickly/);
-  assert.equal(head.querySelector('.rf-dots').getAttribute('aria-hidden'), 'true');
-  assert.ok(head.querySelectorAll('.rf-dot.is-fail').length > 0);
-  assert.equal(head.getAttribute('aria-expanded'), 'false');
+  const pick = p.doc.querySelector('.rf-tree [data-row="STR-12-3"]');
+  assert.match(pick.textContent, /^STR-12-3The notification shall be sent quickly/);
+  assert.equal(pick.title.startsWith('The notification'), true);
+  assert.equal(pick.getAttribute('aria-current'), null);
+  assert.equal(p.doc.querySelector('.rf-dots, .rf-trace'), null);
   p.openRow('STR-12-3');
-  const open = p.doc.querySelector('[data-row="STR-12-3"] .rf-row-open');
+  assert.equal(p.doc.querySelector('.rf-tree [data-row="STR-12-3"]').getAttribute('aria-current'), 'true');
+  const open = p.doc.querySelector('.rf-item');
+  assert.equal(open.querySelector('.rf-tag').textContent, 'Stakeholder requirement · STR-12-3');
   assert.ok(open.querySelectorAll('.rf-check .ic').length > 0);
   assert.match(open.querySelector('.rf-check.is-no').textContent, /Unambiguous.*"quickly"/);
   assert.match(open.textContent, /Accepted when/);
   const dev = await mount(10, { mode: 'dev' });
   dev.openRow('SWR-10-1');
-  assert.match(dev.doc.querySelector('[data-row="SWR-10-1"] .rf-row-open').textContent, /Passes when/);
+  assert.match(dev.doc.querySelector('.rf-item').textContent, /Passes when/);
 });
 
 test('T-R6 no check mark, cross or lone dot is drawn as text anywhere the seed reaches', async () => {
@@ -270,9 +277,13 @@ test('T-R6 no check mark, cross or lone dot is drawn as text anywhere the seed r
     }
     for (const n of [5, 6, 7, 8, 9, 10, 11, 12, 14, 15]) {
       const p = await mount(n, { mode });
-      for (const head of [...p.doc.querySelectorAll('.rf-row-head')]) { head.click(); }
-      assert.doesNotMatch(p.doc.body.textContent, /[✓✗]/u, `#${n} ${mode}`);
-      assert.equal(lone(p.doc).length, 0, `#${n} ${mode}`);
+      for (const line of [...p.doc.querySelectorAll('.rf-poline')]) line.click();
+      for (const row of [...p.doc.querySelectorAll('.rf-tree [data-row]')]) {
+        const again = [...p.doc.querySelectorAll('.rf-tree [data-row]')].find((x) => x.dataset.row === row.dataset.row);
+        again?.click();
+        assert.doesNotMatch(p.doc.body.textContent, /[✓✗]/u, `#${n} ${mode} ${row.dataset.row}`);
+        assert.equal(lone(p.doc).length, 0, `#${n} ${mode} ${row.dataset.row}`);
+      }
     }
   }
 });
@@ -286,34 +297,34 @@ test('T-R7 the vague words of an open statement are marked, nowhere else', async
   assert.equal(p.doc.querySelectorAll('mark').length, 0);
 });
 
-test('T-C a chain line opens that row; T-G2 the Gaps section lists the gaps and opens the row', async () => {
+test('T-G2 the Overview lists the gaps and opens the row; "Derives from" ids are buttons that select; no chain', async () => {
   const p = await mount(10, { mode: 'dev' });
-  p.openRow('STR-10-1');
-  [...p.doc.querySelectorAll('.rf-chain button')].find((b) => b.textContent.startsWith('SWR-10-1')).click();
-  assert.equal(p.doc.querySelector('[data-row="SWR-10-1"] .rf-row-head').getAttribute('aria-expanded'), 'true');
-  assert.equal(p.doc.querySelector('[data-row="STR-10-1"] .rf-row-head').getAttribute('aria-expanded'), 'false');
-  assert.match(p.doc.querySelector('[data-row="SWR-10-1"] .rf-chain').textContent, /BR-10-1.*STR-10-1.*This requirementSWR-10-1/s);
+  p.openRow('SWR-10-1');
+  [...p.doc.querySelectorAll('.rf-item .rf-idlink')].find((b) => b.textContent === 'STR-10-2').click();
+  assert.equal(p.doc.querySelector('.rf-item').dataset.item, 'STR-10-2');
+  assert.equal(p.doc.querySelector('.rf-chain'), null);
   const g = await mount(10, { mode: 'dev' });
-  const gaps = [...g.doc.querySelectorAll('.rf-gaps .rf-gap')];
+  const gaps = [...g.doc.querySelectorAll('.rf-overview .rf-gap')];
   assert.deepEqual(gaps.map((b) => [b.textContent.slice(0, 8), b.querySelector('.rf-chip').textContent]), [['STR-10-3', 'Nothing derives']]);
   gaps[0].click();
-  assert.equal(g.doc.querySelector('[data-row="STR-10-3"] .rf-row-head').getAttribute('aria-expanded'), 'true');
-  assert.equal((await mount(12)).doc.querySelector('.rf-gaps'), null);
+  assert.equal(g.doc.querySelector('.rf-item').dataset.item, 'STR-10-3');
+  assert.equal(g.doc.querySelector('.rf-gapline').textContent, 'Nothing derives: no requirement below serves this one yet.');
+  assert.equal((await mount(12)).doc.querySelector('.rf-gap'), null);
 });
 
 test('T-F1 read view against form: Edit shows the form, Cancel returns and drops the draft; a draft opens in the form; another mode has no Edit', async () => {
   const p = await mount(12);
   p.openRow('STR-12-1');
   assert.deepEqual(p.openButtons().filter((t) => t === 'Edit'), ['Edit']);
-  assert.equal(p.doc.querySelector('.rf-row-open form'), null);
+  assert.equal(p.doc.querySelector('.rf-item form'), null);
   p.editRow();
   p.type('statement', 'Typed words shall stay.');
   assert.equal(p.doc.querySelector('[data-row="STR-12-1"] .rf-unsaved').hidden, false);
   const again = await mount(12, { map: p.map });
   again.openRow('STR-12-1');
-  assert.equal(again.doc.querySelector('.rf-row-open [name="statement"]').value, 'Typed words shall stay.');
+  assert.equal(again.doc.querySelector('.rf-item [name="statement"]').value, 'Typed words shall stay.');
   again.click('Cancel');
-  assert.equal(again.doc.querySelector('.rf-row-open form'), null);
+  assert.equal(again.doc.querySelector('.rf-item form'), null);
   assert.equal(again.map.get('worca.refinery.drafts'), '{}');
   const dev = await mount(12, { mode: 'dev' });
   dev.openRow('STR-12-1');
@@ -325,64 +336,83 @@ test('a stored draft never opens a form on a proposed-edit row or on a level tha
   p.map.set('worca.refinery.drafts', JSON.stringify({ 'req:10:SWR-10-1': { statement: 'Typed.' } }));
   const q = await mount(10, { mode: 'dev', map: p.map });
   q.openRow('SWR-10-1');
-  assert.ok(q.doc.querySelector('.rf-row-open [name="statement"]'), 'the draft opens the form when nothing is proposed');
+  assert.ok(q.doc.querySelector('.rf-item [name="statement"]'), 'the draft opens the form when nothing is proposed');
   q.doc.dispatchEvent(new q.window.CustomEvent('refinery:proposal', { detail: { feature: 10, cardId: 'c', state: 'waiting', summary: p.card.summary, changes: p.card.changes } }));
-  assert.equal(q.doc.querySelector('.rf-row-open [name="statement"]'), null, 'proposed edit: the read view only');
-  p.map.set('worca.refinery.mode', 'po');
-  const po = await mount(10, { mode: 'po', map: p.map });
-  po.openRow('SWR-10-1');
-  assert.equal(po.doc.querySelector('.rf-row-open [name="statement"]'), null, 'not editable in this mode');
+  assert.equal(q.doc.querySelector('.rf-item [name="statement"]'), null, 'proposed edit: the read view only');
+  const features = seedFeatures();
+  features.find((f) => f.n === 10).stage = 'plan';
+  const later = await mount(10, { mode: 'dev', map: p.map, features });
+  later.openRow('SWR-10-1');
+  assert.equal(later.doc.querySelector('.rf-item [name="statement"]'), null, 'not editable at this stage');
 });
 
-test('tasks written before a reopen are still listed above the plan stage, in both modes', async () => {
+test('tasks written before a reopen are still in the tree above the plan stage, read only, in both modes', async () => {
   for (const mode of ['po', 'dev']) {
     const features = seedFeatures();
     features.find((f) => f.n === 8).stage = 'software';
     const p = await mount(8, { mode, features });
-    const tasks = p.doc.querySelector('[data-level="tasks"]');
-    assert.ok(tasks && tasks.querySelectorAll('.rf-row').length >= 1, mode);
-    assert.equal(/Tasks are written once/.test(tasks.textContent), mode === 'dev', mode);
-    assert.equal(tasks.querySelector('button:not(.rf-row-head)'), null, 'read only');
+    for (const line of [...p.doc.querySelectorAll('.rf-poline')]) line.click();
+    assert.ok(p.doc.querySelector('.rf-tree [data-row="T-8-1"]'), mode);
+    assert.equal(p.chips('T-8-1')['To do'], undefined, 'no state chip before Plan');
+    p.openRow('T-8-1');
+    assert.equal(/Tasks are written once/.test(p.doc.querySelector('.rf-item').textContent), mode === 'dev', mode);
+    assert.equal(p.doc.querySelector('.rf-item .rf-actions button'), null, 'read only');
+    assert.ok(!p.openButtons().includes('Edit'));
   }
 });
 
 test('T-F2 toggles submit the same derivesFrom list the checkboxes did; no checkbox in the page', async () => {
   const p = await mount(10, { mode: 'dev' });
   p.openRow('SWR-10-2');
-  p.doc.querySelector('.rf-row-open .rf-actions button').click();
-  const press = (id) => p.doc.querySelector(`.rf-row-open .rf-picks button[value="${id}"]`);
+  p.editRow();
+  const press = (id) => p.doc.querySelector(`.rf-item .rf-picks button[value="${id}"]`);
   assert.equal(press('STR-10-1').getAttribute('aria-pressed'), 'true');
   press('STR-10-3').click();
   press('STR-10-1').click();
-  p.submit('.rf-row-open form');
+  p.submit('.rf-item form');
   await p.tick();
   const patch = p.calls.find((c) => c.method === 'PATCH');
   assert.equal(patch.path, '/api/refinery/features/10/requirements/SWR-10-2');
   assert.deepEqual(patch.body.derivesFrom, ['STR-10-3']);
   assert.equal(p.doc.querySelectorAll('.rf-page input[type="checkbox"]:not([role="switch"])').length, 0);
+  assert.ok([...p.doc.querySelectorAll('.rf-tree .seg button')].every((b) => !b.hasAttribute('name')), 'the filter never enters form data');
 });
 
-test('T-F3 a pressed toggle survives a repaint and a new mount, and the row says Unsaved', async () => {
+test('T-F3 a pressed toggle survives a repaint and a new mount, and the tree row says Unsaved', async () => {
   const p = await mount(10, { mode: 'dev' });
   p.openRow('SWR-10-2');
-  p.doc.querySelector('.rf-row-open .rf-actions button').click();
-  p.doc.querySelector('.rf-row-open .rf-picks button[value="STR-10-3"]').click();
+  p.editRow();
+  p.doc.querySelector('.rf-item .rf-picks button[value="STR-10-3"]').click();
   p.board.features.find((f) => f.n === 10).title = 'Renamed';
   await p.view.changed();
-  assert.equal(p.doc.querySelector('.rf-row-open .rf-picks button[value="STR-10-3"]').getAttribute('aria-pressed'), 'true');
-  assert.equal(p.doc.querySelector('[data-row="SWR-10-2"] .rf-unsaved').hidden, false);
+  assert.equal(p.doc.querySelector('.rf-item .rf-picks button[value="STR-10-3"]').getAttribute('aria-pressed'), 'true');
+  assert.equal(p.doc.querySelector('.rf-tree [data-row="SWR-10-2"] .rf-unsaved').hidden, false);
   const again = await mount(10, { mode: 'dev', map: p.map });
+  assert.equal(again.doc.querySelector('.rf-tree [data-row="SWR-10-2"] .rf-unsaved').hidden, false, 'Unsaved before it is selected');
   again.openRow('SWR-10-2');
-  assert.equal(again.doc.querySelector('.rf-row-open .rf-picks button[value="STR-10-3"]').getAttribute('aria-pressed'), 'true');
+  assert.equal(again.doc.querySelector('.rf-item .rf-picks button[value="STR-10-3"]').getAttribute('aria-pressed'), 'true');
+});
+
+test('V-unsaved-tree-chip: typing un-hides Unsaved on every tree place of the row; typing back hides it', async () => {
+  const p = await mount(10, { mode: 'dev' });
+  p.openRow('SWR-10-1');
+  p.editRow();
+  const marks = () => [...p.doc.querySelectorAll('.rf-tree [data-row="SWR-10-1"] .rf-unsaved')].map((m) => m.hidden);
+  assert.deepEqual(marks(), [true, true]);
+  const was = p.doc.querySelector('.rf-item [name="statement"]').value;
+  p.type('statement', 'Something else entirely shall happen.');
+  assert.deepEqual(marks(), [false, false]);
+  p.type('statement', was);
+  assert.deepEqual(marks(), [true, true]);
 });
 
 test('T-F4 the live chips follow typing; typing is kept when the saved value changes under it, with a note naming the fields', async () => {
   const p = await mount(12);
   p.openRow('STR-12-1');
   p.editRow();
-  assert.equal([...p.doc.querySelectorAll('.rf-row-open .rf-check.is-no b')].some((b) => b.textContent === 'Unambiguous'), false);
+  assert.equal([...p.doc.querySelectorAll('.rf-item .rf-check.is-no b')].some((b) => b.textContent === 'Unambiguous'), false);
   p.type('statement', 'My own words shall stay, quickly.');
-  assert.equal([...p.doc.querySelectorAll('.rf-row-open .rf-check.is-no b')].some((b) => b.textContent === 'Unambiguous'), true);
+  assert.equal([...p.doc.querySelectorAll('.rf-item .rf-check.is-no b')].some((b) => b.textContent === 'Unambiguous'), true);
   assert.equal(p.doc.querySelector('.rf-stale'), null);
   p.board.features.find((x) => x.n === 12).requirements.find((r) => r.id === 'STR-12-1').statement = 'Applied from Chat.';
   await p.view.changed();
@@ -393,7 +423,7 @@ test('T-F4 the live chips follow typing; typing is kept when the saved value cha
   assert.equal(p.doc.querySelector('[name="statement"]').value, 'Applied from Chat.');
 });
 
-test('T-F5 the add row creates the requirement and opens it in the form; the doors sit beside it on an empty level', async () => {
+test('T-F5 the Overview add button creates the requirement and opens it in the form; the doors sit beside it on an empty level', async () => {
   const fetchImpl = (url, opts, board) => {
     if (opts?.method !== 'POST' || !String(url).endsWith('/requirements')) return null;
     const f = board.features.find((x) => x.n === 15);
@@ -405,8 +435,61 @@ test('T-F5 the add row creates the requirement and opens it in the form; the doo
   p.click('Add a stakeholder requirement');
   await p.tick();
   assert.deepEqual(p.calls.find((c) => c.method === 'POST').body, { level: 'stakeholder', mode: 'po' });
-  assert.ok(p.doc.querySelector('[data-row="STR-15-1"] .rf-row-open form'));
+  assert.equal(p.doc.querySelector('.rf-item').dataset.item, 'STR-15-1');
+  assert.ok(p.doc.querySelector('.rf-item form'));
   assert.equal(p.count('Interview me'), 0);
+});
+
+test('V-add-below: Add a {level} below posts derivesFrom, selects the new row with its form; a refusal changes nothing', async () => {
+  const features = seedFeatures();
+  const fetchImpl = (url, opts, board) => {
+    if (opts?.method !== 'POST' || !String(url).endsWith('/requirements')) return null;
+    const f = board.features.find((x) => x.n === 10);
+    f.requirements.push({ ...structuredClone(f.requirements.find((r) => r.id === 'SWR-10-1')), id: 'SWR-10-3', statement: '', derivesFrom: ['STR-10-1'] });
+    return null;
+  };
+  const p = await mount(10, { mode: 'dev', features, fetchImpl });
+  p.openRow('STR-10-1');
+  assert.deepEqual([p.count('Add a system requirement below'), p.count('Add a software requirement below')], [1, 1]);
+  p.click('Add a software requirement below');
+  await p.tick();
+  assert.deepEqual(p.calls.find((c) => c.method === 'POST').body, { level: 'software', derivesFrom: ['STR-10-1'], mode: 'dev' });
+  assert.equal(p.doc.querySelector('.rf-item').dataset.item, 'SWR-10-3');
+  assert.ok(p.doc.querySelector('.rf-item form'));
+  const refused = await mount(10, { mode: 'dev', answer: (c) => (c.method === 'POST' ? [409, { error: 'No.' }] : null) });
+  refused.openRow('STR-10-1');
+  refused.click('Add a system requirement below');
+  await refused.tick();
+  assert.equal(refused.doc.querySelector('.rf-item').dataset.item, 'STR-10-1');
+  assert.equal(refused.doc.querySelector('.rf-item form'), null);
+  assert.equal(refused.doc.querySelector('.rf-msg').textContent, 'No.');
+  const po = await mount(10, { mode: 'po' });
+  po.openRow('STR-10-1');
+  assert.equal(po.count('Add a software requirement below'), 0);
+});
+
+test('V-add-task-below: the form opens under the item with the requirement pressed, added to a kept draft; saving selects the task', async () => {
+  const fetchImpl = (url, opts, board) => {
+    if (opts?.method !== 'POST' || !String(url).endsWith('/tasks')) return null;
+    board.features.find((x) => x.n === 9).tasks.push({ ...structuredClone(board.features.find((x) => x.n === 9).tasks[0]), id: 'T-9-2', ...JSON.parse(opts.body) });
+    return null;
+  };
+  const map = new Map([['worca.refinery.drafts', JSON.stringify({ 'task:9': { title: 'Kept', size: 'M', satisfies: ['SWR-9-1'] } })]]);
+  const p = await mount(9, { mode: 'dev', map, fetchImpl });
+  p.openRow('SWR-9-2');
+  p.click('Add a task below');
+  const pressed = [...p.doc.querySelectorAll('.rf-item .rf-addtask .rf-picks button')].filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.value);
+  assert.deepEqual(pressed, ['SWR-9-1', 'SWR-9-2']);
+  p.submit('.rf-addtask');
+  await p.tick();
+  assert.deepEqual(p.calls.find((c) => c.method === 'POST').body.satisfies, ['SWR-9-1', 'SWR-9-2']);
+  assert.equal(p.doc.querySelector('.rf-item').dataset.item, 'T-9-2');
+  const none = await mount(9, { mode: 'dev' });
+  none.openRow('SWR-9-2');
+  assert.equal(none.count('Add a task below'), 1);
+  const build = await mount(8, { mode: 'dev' });
+  build.openRow('SWR-8-1');
+  assert.equal(build.count('Add a task below'), 0, 'only while the tasks are written');
 });
 
 // ---- the tasks ----
@@ -423,16 +506,21 @@ async function building(fn, opts = {}) {
   return p;
 }
 
-test('T-T1 task rows: the state chip by state, Waiting for you, Suspect, the size', async () => {
+test('T-T1 task rows: the state chip by state, Suspect first, Waiting for you in the item; the size is a fact', async () => {
   const p = await building((f) => {
     f.tasks[0].run = RUN({ branch: 'worca/one' });
     f.tasks[0].live = { waiting: true };
-    f.tasks[0].suspect = true;
     f.tasks[1].done = done;
   });
-  assert.deepEqual(p.chips('T-8-1'), { S: 'grey', 'Being built': 'peach', 'Waiting for you': 'warn', Suspect: 'warn' });
-  assert.deepEqual(p.chips('T-8-2'), { M: 'grey', Done: 'ok' });
-  for (const [status, label, tone] of [['error', 'Failed', 'red'], ['stopped', 'Stopped', 'red'], ['paused', 'Paused', 'warn']]) {
+  assert.deepEqual(p.chips('T-8-1'), { 'Waiting for you': 'warn' });
+  assert.deepEqual(p.chips('T-8-2'), { Done: 'ok' });
+  p.openRow('T-8-1');
+  assert.match(p.doc.querySelector('.rf-item .rf-facts').textContent, /SizeS/);
+  const s = await building((f) => { f.stage = 'plan'; f.tasks[0].suspect = true; });
+  assert.deepEqual(s.chips('T-8-1'), { Suspect: 'warn' });
+  s.openRow('T-8-1');
+  assert.equal(s.doc.querySelector('.rf-item .rf-chip[title]').title, 'A requirement it satisfies changed');
+  for (const [status, label, tone] of [['error', 'Failed', 'red'], ['stopped', 'Stopped', 'red'], ['paused', 'Paused', 'warn'], ['running', 'Being built', 'peach']]) {
     const q = await building((f) => { f.tasks[0].run = RUN({ status }); });
     assert.equal(q.chips('T-8-1')[label], tone, status);
   }
@@ -440,18 +528,20 @@ test('T-T1 task rows: the state chip by state, Waiting for you, Suspect, the siz
   assert.equal(todo.chips('T-8-1')['To do'], 'grey');
 });
 
-test('T-T2 an open task: description, chain, facts, attempts with only the current one linked', async () => {
+test('T-T2 a selected task: description, facts with id buttons, attempts with only the current one linked, no chain', async () => {
   const p = await building((f) => {
     f.tasks[0].description = 'Write the importer.';
     f.tasks[0].run = RUN({ branch: 'worca/one' });
     f.tasks[0].runs = [RUN({ runId: '1111111111111111', status: 'error' }), RUN({ runId: '2222222222222222', status: 'stopped' })];
     f.tasks[0].live = { waiting: true, costUsd: 0.5, href: '#running/abc', pr: { url: 'https://example.test/pull/12', number: 12, state: 'OPEN' } };
   });
-  assert.match(p.doc.querySelector('[data-row="T-8-1"] .rf-sub').textContent, /^Run abcdef01 · Auto · \$0\.50 · branch worca\/one$/);
   p.openRow('T-8-1');
-  const open = p.doc.querySelector('[data-row="T-8-1"] .rf-row-open');
+  const open = p.doc.querySelector('.rf-item');
+  assert.equal(open.querySelector('.rf-tag').textContent, 'Task · T-8-1');
+  assert.match([...open.querySelectorAll('p.rf-note')].map((n) => n.textContent).join('|'), /Run abcdef01 · Auto · \$0\.50 · branch worca\/one/);
   assert.match(open.textContent, /Write the importer\./);
-  assert.match(open.querySelector('.rf-chain').textContent, /SWR-8-1.*This taskT-8-1/s);
+  assert.equal(open.querySelector('.rf-chain'), null);
+  assert.equal(open.querySelector('.rf-idlink').textContent, 'SWR-8-1');
   assert.equal(open.querySelector('dd.rf-mono').textContent, 'worca/one');
   const attempts = [...open.querySelectorAll('.rf-attempts .rf-run')];
   assert.equal(attempts.length, 3);
@@ -509,10 +599,10 @@ test('T-T4 task edit in Plan: Edit, the form, PATCH with title, description, siz
   const features = seedFeatures();
   const p = await mount(9, { mode: 'dev', features });
   p.openRow('T-9-1');
-  p.doc.querySelector('[data-row="T-9-1"] .rf-actions button').click();
+  p.editRow();
   p.type('title', 'Renamed task');
-  p.doc.querySelector('.rf-row-open .rf-picks button[value="SWR-9-2"]').click();
-  p.submit('.rf-row-open form');
+  p.doc.querySelector('.rf-item .rf-picks button[value="SWR-9-2"]').click();
+  p.submit('.rf-item form');
   await p.tick();
   const patch = p.calls.find((c) => c.method === 'PATCH');
   assert.equal(patch.path, '/api/refinery/features/9/tasks/T-9-1');
@@ -565,13 +655,13 @@ test('a repaint keeps the focused field, the opened details, a pressed toggle\'s
   assert.equal(top, 0, 'another place: the top');
   const q = await mount(10, { mode: 'dev' });
   q.openRow('SWR-10-2');
-  q.doc.querySelector('.rf-row-open .rf-actions button').click();
-  const toggle = q.doc.querySelector('.rf-row-open .rf-picks button[value="STR-10-3"]');
+  q.editRow();
+  const toggle = q.doc.querySelector('.rf-item .rf-picks button[value="STR-10-3"]');
   toggle.focus();
   toggle.click();
   q.board.features.find((x) => x.n === 10).title = 'Renamed';
   await q.view.changed();
-  const kept = q.doc.querySelector('.rf-row-open .rf-picks button[value="STR-10-3"]');
+  const kept = q.doc.querySelector('.rf-item .rf-picks button[value="STR-10-3"]');
   assert.notEqual(kept, toggle);
   assert.equal(q.doc.activeElement, kept);
 });
@@ -579,6 +669,7 @@ test('a repaint keeps the focused field, the opened details, a pressed toggle\'s
 test('Done by hand asks for the note; the switch posts and says why it turned off', async () => {
   const p = await building((f) => { f.autoOff = { why: 'T-8-1 did not finish.', at: 'x' }; });
   assert.match(p.text(), /Turned off: T-8-1 did not finish\./);
+  const box = p.doc.querySelector('.rf-auto input[role="switch"]');
   p.openRow('T-8-1');
   p.click('Done by hand');
   const note = p.doc.querySelector('.rf-task-acts [name="note"]');
@@ -587,20 +678,25 @@ test('Done by hand asks for the note; the switch posts and says why it turned of
   p.submit('.rf-task-acts form');
   await p.tick();
   assert.deepEqual(p.calls.at(-1).body, { note: 'In the console', mode: 'dev' });
-  const box = p.doc.querySelector('.rf-auto input[role="switch"]');
-  box.checked = true;
-  box.dispatchEvent(new p.window.Event('change', { bubbles: true }));
+  p.doc.querySelector('.rf-overview-row').click();
+  const sw = p.doc.querySelector('.rf-auto input[role="switch"]');
+  assert.notEqual(sw, box);
+  const box2 = sw;
+  box2.checked = true;
+  box2.dispatchEvent(new p.window.Event('change', { bubbles: true }));
   await p.tick();
   assert.deepEqual([p.calls.at(-1).path, p.calls.at(-1).body], ['/api/refinery/features/8/auto', { on: true, mode: 'dev' }]);
 });
 
-test('PO mode shows the states and no buttons or fields in Tasks', async () => {
+test('PO mode shows the states and no buttons or fields on a task', async () => {
   const p = await building((f) => { f.tasks[0].done = done; f.tasks[1].run = RUN({ status: 'error' }); }, { mode: 'po' });
-  assert.match(p.text(), /Done by Ivan on 2026-12-02/);
-  assert.match(p.text(), /Did not finish/);
-  const tasks = p.doc.querySelector('[data-level="tasks"]');
-  assert.equal(tasks.querySelector('button:not(.rf-row-head)'), null);
-  assert.equal(tasks.querySelector('input'), null);
+  p.doc.querySelector('.rf-poline').click();
+  assert.deepEqual([p.chips('T-8-1'), p.chips('T-8-2')], [{ Done: 'ok' }, { 'Did not finish': 'red' }]);
+  p.openRow('T-8-1');
+  assert.match(p.doc.querySelector('.rf-item').textContent, /Done by Ivan on 2026-12-02/);
+  assert.match(p.doc.querySelector('.rf-item .rf-note').textContent, /^read only: this belongs to the Developer/);
+  assert.equal(p.doc.querySelector('.rf-item button:not(.rf-idlink)'), null);
+  assert.equal(p.doc.querySelector('.rf-item input'), null);
   assert.match(p.doc.querySelector('.rf-gate').textContent, /Waiting for the Developer: work is done\./);
 });
 
@@ -660,21 +756,41 @@ async function proposing() {
   const send = (state, over = {}) => p.doc.dispatchEvent(new p.window.CustomEvent('refinery:proposal', { detail: { feature: 10, cardId: 'card_1', state, summary: card.summary, changes: card.changes, ...over } }));
   return { ...p, send, f, card };
 }
-const proposed = (p) => [...p.doc.querySelectorAll('[data-level="software"] .rf-row.is-proposed')];
+const proposed = (p) => [...new Set([...p.doc.querySelectorAll('.rf-tree .rf-node.is-proposed [data-row]')].map((r) => r.dataset.row))];
 
-test('T-Q1 a waiting proposal draws Proposed rows: added at the end of the level, changed with the saved text struck; nothing is written', async () => {
+test('T-Q1 a waiting proposal draws Proposed nodes under their parents: the changed one with the proposed text, selected with the saved text struck; nothing is written', async () => {
   const p = await proposing();
   const before = p.calls.length;
   p.send('waiting');
-  assert.deepEqual(proposed(p).map((r) => r.dataset.row), ['SWR-10-1', 'SWR-10-3']);
-  const rows = [...p.doc.querySelectorAll('[data-level="software"] .rf-row')].map((r) => r.dataset.row);
-  assert.equal(rows.at(-1), 'SWR-10-3');
-  const changed = p.doc.querySelector('[data-row="SWR-10-1"]');
-  assert.match(changed.querySelector('.rf-stmt').firstChild.textContent, /list every changed key/);
-  assert.match(changed.querySelector('del').textContent, /^The diff service/);
+  assert.deepEqual(proposed(p), ['SWR-10-1', 'SWR-10-3']);
+  const added = p.doc.querySelector('.rf-tree [data-row="SWR-10-3"]');
+  assert.equal(added.closest('.rf-node').dataset.path, '/BR-10-1/STR-10-2/SWR-10-3');
+  assert.equal(added.querySelector('.rf-chip.blue').textContent, 'Proposed');
+  const changed = p.doc.querySelector('.rf-tree [data-row="SWR-10-1"]');
+  assert.match(changed.querySelector('.rf-stmt').textContent, /list every changed key/);
   assert.equal(changed.querySelector('.rf-chip.blue').textContent, 'Proposed');
-  assert.equal(p.doc.querySelector('[data-row="SWR-10-3"] .rf-dots').children.length, 0);
+  assert.equal(p.doc.querySelector('.rf-tree .rf-dots'), null);
+  p.openRow('SWR-10-1');
+  const item = p.doc.querySelector('.rf-item');
+  assert.match(item.querySelector('.rf-statement').firstChild.textContent, /list every changed key/);
+  assert.match(item.querySelector('del').textContent, /^The diff service/);
   assert.equal(p.calls.length, before);
+});
+
+test('V-proposed-selected: a proposed addition is read only, says it is not saved, gives no row to Chat', async () => {
+  const p = await proposing();
+  p.send('waiting');
+  p.openRow('SWR-10-3');
+  const item = p.doc.querySelector('.rf-item.is-proposed');
+  assert.equal(item.dataset.item, 'SWR-10-3');
+  assert.match(item.textContent, /Not saved yet: it is written when you apply it in Chat\./);
+  assert.match(item.textContent, /The report shall name the two snapshots\./);
+  assert.deepEqual([...item.querySelectorAll('.rf-idlink')].map((b) => b.textContent), ['STR-10-2']);
+  assert.equal(p.openButtons().filter((t) => t === 'Edit' || /below$/.test(t)).length, 0);
+  assert.equal(item.querySelector('form'), null);
+  assert.equal(p.view.context().rfRow, null);
+  p.openRow('SWR-10-1');
+  assert.equal(p.view.context().rfRow, 'SWR-10-1');
 });
 
 test('T-Q2 the rows go on applied, dismissed, refused and when the feature closes; another feature draws nothing; no Edit, no form', async () => {
@@ -687,7 +803,7 @@ test('T-Q2 the rows go on applied, dismissed, refused and when the feature close
   assert.equal(proposed(p).length, 2, 'another feature\'s events leave these rows alone');
   p.openRow('SWR-10-1');
   assert.ok(!p.openButtons().includes('Edit'));
-  assert.equal(p.doc.querySelector('.rf-row-open form'), null);
+  assert.equal(p.doc.querySelector('.rf-item form'), null);
   for (const state of ['applied', 'dismissed', 'refused']) {
     p.send('waiting');
     assert.equal(proposed(p).length, 2, state);
@@ -698,7 +814,7 @@ test('T-Q2 the rows go on applied, dismissed, refused and when the feature close
   p.send('applied', { cardId: 'other' });
   assert.equal(proposed(p).length, 2, 'another card\'s state changes nothing');
   await p.view.show('');
-  assert.equal(p.doc.querySelector('.rf-row.is-proposed'), null, 'nothing is drawn on the list');
+  assert.equal(p.doc.querySelector('.is-proposed'), null, 'nothing is drawn on the list');
   await p.view.show('10');
   assert.equal(proposed(p).length, 2, 'the waiting card is still in the chat: its rows return');
 });
@@ -731,6 +847,7 @@ test('T-Q5 the rows go when the proposal stops applying, and stay for a change e
   assert.equal(proposed(p).length, 0, 'dropped for good: the same card does not come back stale');
 });
 
+const narrowCss = (css) => css.slice(css.indexOf('@container rf'));
 test('T-Y1 the stylesheet: tokens only, no .rf-mode, the narrow container rule', () => {
   const css = readFileSync(new URL('../ui/public/refinery/refinery.css', import.meta.url), 'utf8');
   assert.doesNotMatch(css, /#[0-9a-fA-F]{3,8}\b/);
@@ -744,6 +861,12 @@ test('T-Y1 the stylesheet: tokens only, no .rf-mode, the narrow container rule',
   assert.match(narrow, /\.rf-board\{flex-direction:column/);
   assert.match(narrow, /\.rf-col\.is-empty\{display:none;\}/);
   assert.match(css, /\.rf-lrow:focus-visible,\.rf-bcard:focus-visible/);
+  assert.match(css, /#refinery-host>\.rf-page\.is-tree\{max-width:1120px;\}/);
+  assert.match(css, /\.rf-item\{[^}]*position:sticky;top:0;max-height:var\(--rf-host-h,none\);overflow:auto;\}/);
+  assert.match(css, /\.rf-tree-toggle\[aria-expanded="false"\] \.rf-tree-toggle-fill\{display:inline;\}/);
+  assert.match(narrowCss(css), /\.rf-split\{flex-direction:column;\}/);
+  assert.match(narrowCss(css), /\.rf-item\{position:static;max-height:none;overflow:visible;\}/);
+  assert.doesNotMatch(css, /\.rf-(chain|dots|trace|row-head|missing)(?![-\w])/);
   assert.match(css, /^\s*\/\* -+ Refinery \(proof of concept\): the requirements board\. Tokens only\. -+ \*\//m);
 });
 
@@ -865,4 +988,347 @@ test('T-B11 a repaint of the same place keeps the board scrolled sideways; a fea
     p.click('Columns');
     assert.equal(p.doc.querySelector('.rf-board').scrollLeft, 0);
   } finally { delete proto.scrollLeft; }
+});
+
+// ---- the tree and the selected item ----
+const picks = (p) => [...p.doc.querySelectorAll('.rf-tree [data-row]')].map((b) => b.dataset.row);
+
+test('V-tree-page: the tree page is wide only in the list view; one item, the Overview selected first', async () => {
+  const p = await mount(10, { mode: 'dev' });
+  assert.ok(p.doc.querySelector('.rf-page.is-tree'));
+  assert.equal(p.doc.querySelectorAll('.rf-item').length, 1);
+  assert.equal(p.doc.querySelector('.rf-item').dataset.item, undefined);
+  assert.equal(p.doc.querySelector('.rf-overview-row').getAttribute('aria-current'), 'true');
+  assert.equal(p.doc.querySelector('.rf-next').getAttribute('aria-label'), 'Next step');
+  p.click('Documents');
+  assert.equal(p.doc.querySelector('.rf-page.is-tree'), null);
+  p.click('History');
+  assert.equal(p.doc.querySelector('.rf-page.is-tree'), null);
+});
+
+test('V-select: only the selected item is drawn, clicking it again keeps it, Overview returns; no chain, dots or trace', async () => {
+  const p = await mount(10, { mode: 'dev' });
+  p.openRow('STR-10-1');
+  assert.deepEqual([...p.doc.querySelectorAll('.rf-item')].map((e) => e.dataset.item), ['STR-10-1']);
+  assert.equal(p.doc.querySelectorAll('.rf-item [data-row]').length, 0);
+  p.openRow('STR-10-1');
+  assert.equal(p.doc.querySelector('.rf-item').dataset.item, 'STR-10-1');
+  p.openRow('SWR-10-1');
+  assert.equal(p.doc.querySelectorAll('.rf-tree .is-current').length, 2, 'both places of a row with two parents are marked');
+  p.doc.querySelector('.rf-overview-row').click();
+  assert.equal(p.doc.querySelector('.rf-item').dataset.item, undefined);
+  for (const [n, mode] of [[10, 'dev'], [8, 'po'], [9, 'dev'], [12, 'po']]) {
+    const q = await mount(n, { mode });
+    for (const sel of ['.rf-chain', '.rf-dots', '.rf-trace', '.rf-row-head', 'details.rf-missing']) assert.equal(q.doc.querySelector(sel), null, `${sel} #${n}`);
+  }
+});
+
+test('V-tree-row-shape: fold button names and flips, a leaf has a slot, the state chip is on the row', async () => {
+  const p = await mount(10, { mode: 'dev' });
+  const fold = () => p.doc.querySelector('.rf-node[data-path="/BR-10-1"] .rf-fold');
+  assert.equal(fold().getAttribute('aria-label'), 'Fold BR-10-1');
+  assert.equal(fold().getAttribute('aria-expanded'), 'true');
+  fold().click();
+  assert.equal(fold().getAttribute('aria-label'), 'Unfold BR-10-1');
+  assert.equal(fold().getAttribute('aria-expanded'), 'false');
+  assert.deepEqual(picks(p), ['BR-10-1']);
+  assert.ok(p.doc.querySelector('.rf-node .rf-fold-slot') === null);
+  fold().click();
+  assert.ok(p.doc.querySelector('.rf-node[data-path="/BR-10-1/STR-10-3"] .rf-fold-slot'));
+  assert.equal(p.chips('STR-10-3')['Nothing derives'], 'warn');
+  assert.equal(p.chips('SWR-10-2')['1 to fix'], 'warn');
+});
+
+test('V-fold-keeps-selection: folding the parent of the selected row keeps it selected; goTo unfolds', async () => {
+  const p = await mount(10, { mode: 'dev' });
+  p.openRow('SWR-10-2');
+  p.doc.querySelector('.rf-node[data-path="/BR-10-1"] .rf-fold').click();
+  assert.equal(p.doc.querySelector('.rf-item').dataset.item, 'SWR-10-2');
+  p.doc.querySelector('.rf-overview-row').click();
+  p.click('Open SWR-10-2');
+  assert.equal(p.doc.querySelector('.rf-item').dataset.item, 'SWR-10-2');
+  assert.ok(picks(p).includes('SWR-10-2'), 'the path to it is unfolded');
+});
+
+test('V-needs-filter: Needs you keeps the needing rows and their ancestors; no names; empty sentence; goTo switches it off', async () => {
+  const p = await mount(10, { mode: 'dev' });
+  const buttons = [...p.doc.querySelectorAll('.rf-tree .seg button')];
+  assert.deepEqual(buttons.map((b) => [b.textContent, b.hasAttribute('name')]), [['All', false], ['Needs you', false]]);
+  p.click('Needs you');
+  assert.deepEqual([...new Set(picks(p))], ['BR-10-1', 'STR-10-1', 'SWR-10-2', 'STR-10-3']);
+  assert.equal(p.button('Needs you').getAttribute('aria-pressed'), 'true');
+  p.click('All');
+  assert.equal(p.button('Needs you').getAttribute('aria-pressed'), 'false');
+  const clear = await mount(8, { mode: 'dev' });
+  clear.click('Needs you');
+  assert.deepEqual(picks(clear), []);
+  assert.match(clear.doc.querySelector('.rf-tree').textContent, /Nothing needs you now\./);
+  const f = await mount(8, { mode: 'po' });
+  f.click('Needs you');
+  assert.match(f.doc.querySelector('.rf-tree').textContent, /Nothing needs you now\./);
+  const g = await mount(10, { mode: 'dev' });
+  g.click('Needs you');
+  g.doc.querySelector('.rf-overview .rf-gap').click();
+  assert.equal(g.button('Needs you').getAttribute('aria-pressed'), 'true', 'a visible row keeps the filter');
+});
+
+test('V-poline-unfold: the PO sees no fold button on a stakeholder row; the line reads as one sentence and unfolds the developer rows', async () => {
+  const p = await mount(8, { mode: 'po' });
+  assert.equal(p.doc.querySelector('.rf-node[data-path="/BR-8-1/STR-8-1"] .rf-fold'), null);
+  const line = p.doc.querySelector('.rf-poline');
+  assert.equal(line.textContent, 'Developer: 2 software requirements · 0 of 2 tasks done');
+  assert.ok(line.querySelector('.rf-bar'));
+  assert.equal(line.getAttribute('aria-expanded'), 'false');
+  assert.deepEqual(picks(p), ['BR-8-1', 'STR-8-1']);
+  line.click();
+  assert.equal(p.doc.querySelector('.rf-poline').getAttribute('aria-expanded'), 'true');
+  assert.deepEqual(picks(p), ['BR-8-1', 'STR-8-1', 'SWR-8-1', 'T-8-1', 'SWR-8-2', 'T-8-2']);
+  assert.equal(p.chips('T-8-1')['To do'], 'grey');
+  assert.match(p.doc.querySelector('.rf-tree h2').textContent, /^Requirements$/);
+  assert.equal(p.doc.querySelector('.rf-node[data-path$="/developer/SWR-8-1"]').style.getPropertyValue('--d'), '3');
+  assert.equal((await mount(12, { mode: 'po' })).doc.querySelector('.rf-poline'), null);
+  assert.match((await mount(8, { mode: 'dev' })).doc.querySelector('.rf-tree h2').textContent, /^Requirements and tasks$/);
+});
+
+test('V-goto-poline: a Go to or id button to a developer row opens the PO line above it', async () => {
+  const p = await mount(8, { mode: 'po' });
+  p.doc.querySelector('.rf-poline').click();
+  p.openRow('SWR-8-1');
+  p.doc.querySelector('.rf-poline').click();
+  assert.deepEqual(picks(p), ['BR-8-1', 'STR-8-1']);
+  p.doc.querySelector('.rf-overview-row').click();
+  assert.equal(p.doc.querySelector('.rf-item').dataset.item, undefined);
+  p.view.context();
+});
+
+test('V-next-line: the tint, the kicker, the sentence and the Go to button', async () => {
+  const p = await mount(10, { mode: 'dev' });
+  const line = p.doc.querySelector('.rf-next');
+  assert.ok(line.classList.contains('is-amber'));
+  assert.equal(line.querySelector('.rf-next-kicker').textContent, 'Next step');
+  assert.match(line.querySelector('.rf-next-text').textContent, /^1 requirement to fix and 1 gap to close/);
+  p.click('Go to SWR-10-2');
+  assert.equal(p.doc.querySelector('.rf-item').dataset.item, 'SWR-10-2');
+  const po = await mount(10, { mode: 'po' });
+  assert.ok(po.doc.querySelector('.rf-next').classList.contains('is-blue'));
+  assert.equal(po.doc.querySelector('.rf-next-kicker').textContent, 'With the developer');
+  assert.equal(po.doc.querySelector('.rf-next button'), null);
+  const failed = await building((f) => { f.tasks[0].run = RUN({ status: 'error' }); });
+  assert.ok(failed.doc.querySelector('.rf-next').classList.contains('is-red'));
+  failed.click('Go to T-8-1');
+  assert.equal(failed.doc.querySelector('.rf-item').dataset.item, 'T-8-1');
+  p.click('Documents');
+  assert.ok(p.doc.querySelector('.rf-next'), 'drawn in every view of a feature');
+});
+
+test('V-reset-on-feature: folds, unfolds and the filter reset with another feature; the collapse stays', async () => {
+  const p = await mount(10, { mode: 'dev' });
+  p.doc.querySelector('.rf-node[data-path="/BR-10-1"] .rf-fold').click();
+  p.click('Needs you');
+  await p.view.show('9');
+  await p.view.show('10');
+  assert.equal(p.button('Needs you').getAttribute('aria-pressed'), 'false');
+  assert.ok(picks(p).includes('SWR-10-2'));
+  p.doc.querySelector('.rf-tree-toggle').click();
+  await p.view.show('9');
+  assert.ok(p.doc.querySelector('.rf-tree.is-shut'));
+});
+
+test('V-collapse: the button, the rail, the stored choice, Go to with the tree collapsed', async () => {
+  const p = await mount(10, { mode: 'dev' });
+  const toggle = () => p.doc.querySelector('.rf-tree-toggle');
+  assert.deepEqual([toggle().getAttribute('aria-label'), toggle().title, toggle().getAttribute('aria-expanded')], ['Collapse tree', 'Collapse tree', 'true']);
+  assert.ok(toggle().querySelector('.rf-tree-toggle-line') && toggle().querySelector('.rf-tree-toggle-fill'));
+  toggle().click();
+  assert.deepEqual([toggle().getAttribute('aria-label'), toggle().getAttribute('aria-expanded')], ['Expand tree', 'false']);
+  const tree = p.doc.querySelector('.rf-tree');
+  assert.ok(tree.classList.contains('is-shut'));
+  assert.equal(tree.querySelectorAll('[data-row], .seg, h2').length, 0);
+  assert.ok(p.doc.querySelector('.rf-item'));
+  assert.equal(p.map.get('worca.refinery.tree'), 'shut');
+  const again = await mount(9, { mode: 'dev', map: p.map });
+  assert.ok(again.doc.querySelector('.rf-tree.is-shut'));
+  again.click('Go to SWR-9-2');
+  assert.equal(again.doc.querySelector('.rf-item').dataset.item, 'SWR-9-2');
+  assert.ok(again.doc.querySelector('.rf-tree.is-shut'));
+  again.doc.querySelector('.rf-tree-toggle').click();
+  assert.equal(again.map.get('worca.refinery.tree'), 'open');
+  assert.equal(picks(again).includes('SWR-9-2'), true);
+  assert.equal((await mount(10, { map: new Map([['worca.refinery.tree', 'bogus']]) })).doc.querySelector('.rf-tree.is-shut'), null);
+});
+
+test('V-narrow: no collapse button, the tree drawn even when stored shut, Back to the tree, the item scrolled into view', async () => {
+  const seen = [];
+  const p = await mount(10, { mode: 'dev', narrow: true, map: new Map([['worca.refinery.tree', 'shut']]) });
+  p.window.Element.prototype.scrollIntoView = function scrollIntoView(o) { seen.push([this.className, this.dataset.item ?? this.dataset.row, o.block]); };
+  assert.equal(p.doc.querySelector('.rf-tree-toggle'), null);
+  assert.ok(picks(p).length > 0);
+  assert.equal(p.doc.querySelector('.rf-split.is-shut'), null);
+  p.openRow('SWR-10-2');
+  assert.deepEqual(seen.at(-1), ['rf-item', 'SWR-10-2', 'start']);
+  assert.equal(p.doc.querySelector('.rf-item > .rf-totree').textContent, 'Back to the tree');
+  assert.equal(p.doc.querySelectorAll('.rf-back').length, 1, 'the crumb only');
+  p.click('Back to the tree');
+  assert.equal(seen.at(-1)[1], 'SWR-10-2');
+  const wide = await mount(10, { mode: 'dev' });
+  assert.equal(wide.doc.querySelector('.rf-totree'), null);
+});
+
+test('V-keep-place: the item keeps its scroll for the same row, a new row starts at the top, the focus stays on tree buttons', async () => {
+  const p = await mount(10, { mode: 'dev' });
+  const store = new WeakMap();
+  Object.defineProperty(p.window.HTMLElement.prototype, 'scrollTop', { configurable: true, get() { return store.get(this) ?? 0; }, set(v) { store.set(this, v); } });
+  p.openRow('SWR-10-2');
+  p.doc.querySelector('.rf-item').scrollTop = 70;
+  p.board.features.find((f) => f.n === 10).title = 'Renamed';
+  await p.view.changed();
+  assert.equal(p.doc.querySelector('.rf-item').scrollTop, 70);
+  const pick = [...p.doc.querySelectorAll('.rf-tree [data-row]')].find((x) => x.dataset.row === 'STR-10-3');
+  pick.focus();
+  pick.click();
+  assert.equal(p.doc.querySelector('.rf-item').scrollTop, 0, 'a new row starts at the top');
+  assert.equal(p.doc.activeElement.dataset.row, 'STR-10-3');
+  p.button('Needs you').focus();
+  p.click('Needs you');
+  assert.equal(p.doc.activeElement.dataset.focus, 'needs');
+  p.doc.querySelector('.rf-tree-toggle').focus();
+  p.doc.querySelector('.rf-tree-toggle').click();
+  assert.equal(p.doc.activeElement.dataset.focus, 'toggle');
+  const po = await mount(8, { mode: 'po' });
+  po.doc.querySelector('.rf-poline').focus();
+  po.doc.querySelector('.rf-poline').click();
+  assert.equal(po.doc.activeElement.dataset.focus, 'line:/BR-8-1/STR-8-1/developer');
+});
+
+test('V-idlink-not-drawn: an id the tree does not draw is plain text, one it draws is a button', async () => {
+  const features = seedFeatures();
+  const f = features.find((x) => x.n === 8);
+  const sw = f.requirements.find((r) => r.id === 'SWR-8-1');
+  f.requirements.push({ ...structuredClone(sw), id: 'SYR-8-9', level: 'system', derivesFrom: ['BR-8-1'] });
+  sw.derivesFrom = ['STR-8-1', 'SYR-8-9'];
+  const p = await mount(8, { mode: 'po', features });
+  p.doc.querySelector('.rf-poline').click();
+  p.openRow('SWR-8-1');
+  const dd = [...p.doc.querySelectorAll('.rf-item dt')].find((x) => x.textContent === 'Derives from').nextSibling;
+  assert.deepEqual([...dd.querySelectorAll('button')].map((b) => b.textContent), ['STR-8-1']);
+  assert.ok(dd.textContent.includes('SYR-8-9'));
+});
+
+test('V-fallback: a selected row that is deleted falls back to the Overview; a held load keeps a proposed selection', async () => {
+  const p = await mount(10, { mode: 'dev' });
+  p.openRow('STR-10-3');
+  p.board.features.find((f) => f.n === 10).requirements = p.board.features.find((f) => f.n === 10).requirements.filter((r) => r.id !== 'STR-10-3');
+  await p.view.changed();
+  assert.equal(p.doc.querySelector('.rf-item').dataset.item, undefined);
+  assert.equal(p.view.context().rfRow, null);
+  const q = await proposing();
+  q.send('waiting');
+  q.openRow('SWR-10-3');
+  q.send('applied');
+  assert.equal(q.doc.querySelector('.rf-item').dataset.item, undefined, 'a proposed row that is gone falls back');
+});
+
+test('V-reopened-po: after a PO reopen the Gaps card, the open chip and Go to name only rows the tree draws', async () => {
+  const features = seedFeatures();
+  const f = features.find((x) => x.n === 9);
+  f.stage = 'stakeholder';
+  f.reopened = { from: 'plan', who: 'po', why: 'More to say' };
+  const sys = structuredClone(f.requirements.find((r) => r.id === 'SWR-9-1'));
+  f.requirements.push({ ...sys, id: 'SYR-9-1', level: 'system', derivesFrom: ['STR-9-1'] }, { ...sys, id: 'SWR-9-3', derivesFrom: ['STR-9-9'] });
+  const p = await mount(9, { mode: 'po', features });
+  assert.ok(!picks(p).includes('SYR-9-1') && !picks(p).includes('SWR-9-3'));
+  for (const id of ['SYR-9-1', 'SWR-9-3']) {
+    assert.ok(![...p.doc.querySelectorAll('.rf-gap .rf-id')].some((x) => x.textContent === id), `no Gaps button for ${id}`);
+    assert.equal(p.button(`Go to ${id}`), undefined, `no Go to ${id}`);
+    assert.doesNotMatch(p.doc.querySelector('.rf-next-text').textContent, /gap/);
+  }
+  assert.doesNotMatch(p.doc.querySelector('.rf-overview-row').textContent, /open/);
+});
+
+test('V-add-race: Add selects the row this write made, not another tab\'s earlier new row', async () => {
+  const features = seedFeatures();
+  const fetchImpl = (url, opts, board) => {
+    if (opts?.method !== 'POST') return null;
+    const f = board.features.find((x) => x.n === 12);
+    if (String(url).endsWith('/requirements')) {
+      const base = f.requirements.find((r) => r.level === 'stakeholder');
+      f.requirements.push({ ...structuredClone(base), id: 'STR-12-7', statement: 'Theirs' }, { ...structuredClone(base), id: 'STR-12-8', statement: '' });
+    }
+    return null;
+  };
+  const p = await mount(12, { mode: 'po', features, fetchImpl });
+  p.click('Add a stakeholder requirement');
+  await p.tick();
+  assert.equal(p.doc.querySelector('.rf-item').dataset.item, 'STR-12-8');
+  const d = await mount(9, { mode: 'dev', features: seedFeatures(), fetchImpl: (url, opts, board) => {
+    if (opts?.method !== 'POST' || !String(url).endsWith('/tasks')) return null;
+    const t = board.features.find((x) => x.n === 9).tasks;
+    t.push({ ...structuredClone(t[0]), id: 'T-9-7', title: 'Theirs' }, { ...structuredClone(t[0]), id: 'T-9-8', title: 'Mine', satisfies: ['SWR-9-1'] });
+    return null;
+  } });
+  d.openRow('SWR-9-1');
+  d.click('Add a task below');
+  d.doc.querySelector('.rf-item .rf-addtask [name="title"]').value = 'Mine ';
+  d.submit('.rf-item .rf-addtask');
+  await d.tick();
+  assert.equal(d.doc.querySelector('.rf-item').dataset.item, 'T-9-8');
+});
+
+test('V-fallback-stale: a fallen selection stays gone when the row comes back; a proposed one survives a held reload', async () => {
+  const p = await mount(10, { mode: 'dev' });
+  p.openRow('STR-10-3');
+  const f = p.board.features.find((x) => x.n === 10);
+  const gone = f.requirements.find((r) => r.id === 'STR-10-3');
+  f.requirements = f.requirements.filter((r) => r.id !== 'STR-10-3');
+  await p.view.changed();
+  assert.equal(p.view.context().rfRow, null);
+  f.requirements.push(gone);
+  await p.view.changed();
+  assert.equal(p.view.context().rfRow, null, 'the old selection is not kept behind the fallback');
+  assert.equal(p.doc.querySelector('.rf-item').dataset.item, undefined);
+  const features = seedFeatures();
+  let hold = false;
+  let release;
+  const q = await mount(10, { mode: 'dev', features, fetchImpl: (path) => (hold && path === '/api/refinery' ? new Promise((r) => { release = () => r({ ok: true, status: 200, json: async () => ({ features }) }); }) : null) });
+  const raw = { feature: 10, summary: 'Cover', changes: [{ op: 'add_requirement', level: 'software', statement: 'The report shall name the two snapshots.', rationale: 'Needed.', difficulty: 'Low', risk: 'Low', method: 'Test', criterion: 'Both.', derivesFrom: ['STR-10-2'] }] };
+  const card = previewProposal(features.find((x) => x.n === 10), validateProposal(features.find((x) => x.n === 10), raw));
+  q.doc.dispatchEvent(new q.window.CustomEvent('refinery:proposal', { detail: { feature: 10, cardId: 'c', state: 'waiting', summary: card.summary, changes: card.changes } }));
+  q.openRow('SWR-10-3');
+  hold = true;
+  const reload = q.view.changed();
+  await q.tick();
+  assert.equal(q.doc.querySelector('.rf-item').dataset.item, 'SWR-10-3', 'during the held load');
+  release();
+  await reload;
+  assert.equal(q.doc.querySelector('.rf-item').dataset.item, 'SWR-10-3', 'after it');
+});
+
+test('V-goto-filter-poline: going to a row the filter hides switches it off; going to a developer row unfolds the PO line', async () => {
+  const p = await mount(10, { mode: 'dev' });
+  p.openRow('SWR-10-1');
+  p.click('Needs you');
+  assert.ok(!picks(p).includes('STR-10-2'));
+  [...p.doc.querySelectorAll('.rf-item .rf-idlink')].find((b) => b.textContent === 'STR-10-2').click();
+  assert.equal(p.button('Needs you').getAttribute('aria-pressed'), 'false');
+  assert.ok(picks(p).includes('STR-10-2'));
+  const q = await mount(8, { mode: 'po' });
+  q.doc.querySelector('.rf-poline').click();
+  q.openRow('T-8-1');
+  q.doc.querySelector('.rf-poline').click();
+  assert.deepEqual(picks(q), ['BR-8-1', 'STR-8-1']);
+  [...q.doc.querySelectorAll('.rf-item .rf-idlink')].find((b) => b.textContent === 'SWR-8-1').click();
+  assert.equal(q.doc.querySelector('.rf-poline').getAttribute('aria-expanded'), 'true');
+  assert.ok(picks(q).includes('SWR-8-1'));
+});
+
+test('V-overview-cards: the open chip counts drawn gaps; Work and Nothing-to-do show by stage', async () => {
+  const p = await mount(10, { mode: 'dev' });
+  assert.match(p.doc.querySelector('.rf-overview-row').textContent, /1 open/);
+  const b = await mount(8, { mode: 'dev' });
+  assert.ok([...b.doc.querySelectorAll('.rf-overview h2')].some((x) => x.textContent === 'Work'));
+  assert.ok(b.doc.querySelector('.rf-overview .rf-chip'));
+  const n = await mount(9, { mode: 'dev' });
+  assert.ok(n.doc.querySelector('.rf-overview .rf-addtask'));
+  const e = await mount(11, { mode: 'dev' });
+  assert.match(e.doc.querySelector('.rf-overview').textContent, /Nothing to do here now\./);
 });

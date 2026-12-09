@@ -4,17 +4,23 @@ A page of features behind the **Refinery** switch in Labs. It opens as **columns
 holding the features at that stage as cards; a card opens the feature. The **Columns · List** switch in the head brings
 back the list grouped by whose turn it is (**Your turn**, the other mode, **Done**), where each row shows the feature's
 stage as a track of nine steps. The browser remembers the choice. Open one and the feature has one page: a stage
-line, the title and the need, the gate, and every level on it (business, stakeholder, system and software requirements,
-then tasks), plus a **Documents** view and a **History** view. A requirement or a task opens in place: its checks, its
-chain (what it derives from and what derives from it) and its form. The **Gaps** list names what nothing derives from or
-traces to once that is due. The PO writes business and stakeholder requirements; the Developer derives system and
-software requirements and the tasks. Every row shows rule checks, and a gate moves the feature only when they pass.
+line, the title and the need, the gate, a **Next step** line that says what to do now (with a **Go to** button when
+there is a row to go to), and two columns. On the left is a **tree** of the requirements and tasks: business
+requirements at the top, what derives from each below it, and the tasks under the software requirement they satisfy.
+Every row ends in one state chip, and **All · Needs you** keeps only the rows that need you now. The button at the head
+of the tree collapses it to a narrow rail; the browser remembers the choice. On the right is **one selected item**: a
+requirement or a task with its checks, its facts (each id in **Derives from** goes to that row) and its form. With no
+row selected it shows the **Overview**: what is missing before the gate, the gaps, the work, and the buttons that add
+requirements and tasks. The PO's tree ends at the stakeholder requirements; one line under each says what the
+developer has done with it and unfolds the developer's rows, read only. There is also a **Documents** view and a
+**History** view. The PO writes business and stakeholder requirements; the Developer derives system and software
+requirements and the tasks. Every row shows rule checks, and a gate moves the feature only when they pass.
 The specification documents are generated from the feature, and **Copy as Markdown** copies one. The data is one JSON
 file, `refinery.json`.
 
 ## Building
 
-Once a card's tasks are created it sits in Build. The Developer works on it in the **Tasks** section of the page.
+Once a card's tasks are created it sits in Build. The Developer works on it in the tree: select a task to start it, mark it done by hand or build it again.
 
 **The project.** A card has one project: a git project registered in Worca, picked in Plan or Build, and optionally a
 branch the first task starts from. It cannot change once a run has started.
@@ -34,7 +40,7 @@ is built already and what to leave alone); you can pick the workflow and add a n
 
 The task follows its run without a reload: its state, a link to the run, its cost, its branch and its pull request
 when the run opens one. A pull request link can appear only on the next change of the board or a reload after the run
-is done. When a run waits for an answer, the card shows **Waiting for you**; answer on the run's page. The PO sees the
+is done. When a run waits for an answer, the task's row and item show **Waiting for you**; answer on the run's page. The PO sees the
 same progress in plain words, with no buttons.
 
 **One live run per card.** While a task is being built, no other task of the card starts. A paused run blocks the

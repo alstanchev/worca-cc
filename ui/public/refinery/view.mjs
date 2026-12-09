@@ -2,11 +2,11 @@
 // the opened feature as one page with every level on it plus a Documents and a History view. A PO mode and a Developer
 // mode show the same data; the mode decides whose turn it is and what can be edited. Every write answers with the whole
 // board, so the page repaints from one shape. This file holds the mount, the state, the writes and the repaint; the
-// parts that draw are list.mjs, page.mjs, rows.mjs, form.mjs and tasks.mjs. Nothing here runs at load time.
+// parts that draw are list.mjs, page.mjs, rows.mjs, tree.mjs, form.mjs and tasks.mjs. Nothing here runs at load time.
 
 import { taskState } from '../../../src/shared/refinery/model.mjs';
 import { icon } from '../icons.mjs';
-import { LAYOUT_KEY, MODE_KEY, makeDrafts, makeH, staleFields } from './shared.mjs';
+import { LAYOUT_KEY, MODE_KEY, TREE_KEY, makeDrafts, makeH, staleFields } from './shared.mjs';
 import { proposalApplies, rfTabFor } from './derive.mjs';
 import { listView } from './list.mjs';
 import { featurePage } from './page.mjs';
@@ -25,9 +25,11 @@ export function mountRefineryView(deps = {}) {
   const fetchImpl = deps.fetchImpl || ((...a) => fetch(...a));
   const storage = deps.storage || (typeof localStorage !== 'undefined' ? localStorage : null);
   const s = { shown: false, features: null, error: '', msg: '', mode: 'po', layout: 'columns', open: null, creating: false, view: 'list', kind: 'StRS', copied: null, row: null, editing: null, editNeed: false,
-    proposal: null, proposals: new Map(), scrollTo: null, projects: null, projectsAsked: false, workflows: null, form: null };   // form: { kind: 'start' | 'done' | 'project', taskId?, … }
+    proposal: null, proposals: new Map(), scrollTo: null, projects: null, projectsAsked: false, workflows: null, form: null,
+    treeShut: false, folded: new Set(), unfolded: new Set(), needsOnly: false, narrow: false };   // form: { kind: 'start' | 'done' | 'project', taskId?, … }
   try { if (storage && storage.getItem(MODE_KEY) === 'dev') s.mode = 'dev'; } catch { /* storage refused */ }
   try { if (storage && storage.getItem(LAYOUT_KEY) === 'list') s.layout = 'list'; } catch { /* storage refused */ }
+  try { if (storage && storage.getItem(TREE_KEY) === 'shut') s.treeShut = true; } catch { /* storage refused */ }
   const h = makeH(doc);
   const drafts = makeDrafts({ storage, h });
 
@@ -70,13 +72,19 @@ export function mountRefineryView(deps = {}) {
 
   const current = () => (s.features || []).find((f) => f.n === s.open) || null;
   const ctx = { doc, host, h, s, route, openChat, api, write, current, door, drafts, workflowName: workflowNameOf(s),
-    paint: () => paint(), setMode: (m) => setMode(m), setLayout: (l) => setLayout(l), reset: () => { route?.(''); void write('POST', '/api/refinery/reset', {}, () => drafts.clear()); } };
+    paint: () => paint(), setMode: (m) => setMode(m), setLayout: (l) => setLayout(l), setTreeShut: (v) => setTreeShut(v), reset: () => { route?.(''); void write('POST', '/api/refinery/reset', {}, () => drafts.clear()); } };
   ctx.loadProjects = () => loadProjects(ctx);
   ctx.loadWorkflows = () => loadWorkflows(ctx);
 
   function setLayout(layout) {
     s.layout = layout === 'list' ? 'list' : 'columns';
     try { storage?.setItem(LAYOUT_KEY, s.layout); } catch { /* storage refused */ }
+    paint();
+  }
+
+  function setTreeShut(v) {
+    s.treeShut = !!v;
+    try { storage?.setItem(TREE_KEY, s.treeShut ? 'shut' : 'open'); } catch { /* storage refused */ }
     paint();
   }
 
@@ -115,19 +123,25 @@ export function mountRefineryView(deps = {}) {
     const form = el && el.name && host.contains(el) ? el.closest('form[data-key]') : null;
     const valued = el && (el.type === 'checkbox' || el.tagName === 'BUTTON');
     const focus = form ? { key: form.dataset.key, name: el.name, value: valued ? el.value : null, from: el.selectionStart, to: el.selectionEnd } : null;
+    const treeFocus = !form && el && host.contains(el) && el.closest('.rf-tree') ? el.dataset.focus || null : null;
     const opened = new Set([...host.querySelectorAll('details[data-key][open]')].map((d) => d.dataset.key));
     const top = host.scrollTop;
     const board = host.querySelector('.rf-board')?.scrollLeft;
+    const oldItem = host.querySelector('.rf-item');
+    const item = oldItem ? { id: oldItem.dataset.item ?? null, top: oldItem.scrollTop } : null;   // the item that was drawn, not s.row: a click has changed that already
     const same = lastPlace === `${s.open}|${s.view}`;
     return () => {
       lastPlace = `${s.open}|${s.view}`;
       host.scrollTop = same ? top : 0;
       const now = host.querySelector('.rf-board');
       if (now && same && typeof board === 'number') now.scrollLeft = board;
+      const again = host.querySelector('.rf-item');
+      if (item && same && again && (again.dataset.item ?? null) === item.id) again.scrollTop = item.top;
       for (const d of host.querySelectorAll('details[data-key]')) if (opened.has(d.dataset.key)) d.open = true;
+      if (treeFocus) [...host.querySelectorAll('.rf-tree [data-focus]')].find((x) => x.dataset.focus === treeFocus)?.focus();
       if (!focus) return;
-      const again = [...host.querySelectorAll('form[data-key]')].find((x) => x.dataset.key === focus.key);
-      const target = again && [...again.elements].find((x) => x.name === focus.name && (focus.value === null || x.value === focus.value));
+      const form2 = [...host.querySelectorAll('form[data-key]')].find((x) => x.dataset.key === focus.key);
+      const target = form2 && [...form2.elements].find((x) => x.name === focus.name && (focus.value === null || x.value === focus.value));
       if (!target) return;
       target.focus();
       if (typeof focus.from === 'number') target.setSelectionRange(focus.from, focus.to);
@@ -150,12 +164,27 @@ export function mountRefineryView(deps = {}) {
     }
     host.replaceChildren(h('p', { class: 'rf-msg', 'aria-live': 'polite', text: s.msg }), f ? featurePage(ctx, f) : listView(ctx));
     restore();
+    const page = host.querySelector('.rf-page');
+    if (page) { const room = host.clientHeight - 48; if (room > 0) page.style.setProperty('--rf-host-h', `${room}px`); }
     if (s.scrollTo) {
-      const el = [...host.querySelectorAll('[data-row]')].find((x) => x.dataset.row === s.scrollTo);
-      if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' });
+      const target = s.narrow ? host.querySelector('.rf-item') : [...host.querySelectorAll('.rf-tree [data-row]')].find((x) => x.dataset.row === s.scrollTo);
+      if (target && typeof target.scrollIntoView === 'function') target.scrollIntoView({ block: s.narrow ? 'start' : 'nearest' });
       s.scrollTo = null;
     }
     if (s.mode === 'dev' && f && (f.stage === 'plan' || f.stage === 'build') && !s.projectsAsked) void loadProjects(ctx);
+  }
+
+  // The narrow layout (`rf (max-width:720px)`) is known here too: it needs "Back to the tree" and decides what scrolls (C4).
+  let narrowWatch = null;
+  const Observer = doc?.defaultView?.ResizeObserver;
+  if (Observer && host) {
+    narrowWatch = new Observer((entries) => {
+      const width = entries[entries.length - 1]?.contentRect?.width;
+      if (typeof width !== 'number') return;
+      const narrow = width <= 720;
+      if (narrow !== s.narrow) { s.narrow = narrow; if (s.shown) paint(); }
+    });
+    narrowWatch.observe(host);
   }
 
   const view = {
@@ -163,7 +192,7 @@ export function mountRefineryView(deps = {}) {
     async show(param = '') {
       const n = /^\d+$/.test(String(param)) ? Number(param) : null;
       if (n !== s.open) {
-        Object.assign(s, { open: n, row: null, form: null, msg: '', view: 'list', editing: null, editNeed: false, copied: null, proposal: null });   // the kept proposals stay: they return when the feature opens again
+        Object.assign(s, { open: n, row: null, form: null, msg: '', view: 'list', editing: null, editNeed: false, copied: null, proposal: null, folded: new Set(), unfolded: new Set(), needsOnly: false });   // the kept proposals stay: they return when the feature opens again
         if (n !== null) s.creating = false;
       }
       if (!s.shown) { s.projects = null; s.projectsAsked = false; s.workflows = null; }   // back on the page: they may have changed
@@ -175,13 +204,14 @@ export function mountRefineryView(deps = {}) {
     /** What the page tells Chat about itself (app.js getPageContext): ids only, never what is typed. */
     context() {
       const f = current();
+      const saved = f && s.row && (f.requirements.some((r) => r.id === s.row) || f.tasks.some((t) => t.id === s.row)) ? s.row : null;   // a proposed addition is no saved row
       return { rfFeature: s.open || null, rfTab: s.open ? rfTabFor({ f, mode: s.mode, view: s.view, row: s.view === 'list' ? s.row : null }) : null,
-        rfRow: s.open && s.view === 'list' ? s.row : null, rfMode: s.mode, rfStage: f?.stage ?? null };
+        rfRow: s.open && s.view === 'list' ? saved : null, rfMode: s.mode, rfStage: f?.stage ?? null };
     },
     leave() { s.shown = false; },
     /** Another tab (or this one) wrote to the board. */
     async changed() { if (s.shown) await load(); },
-    destroy() { s.shown = false; doc?.removeEventListener('refinery:proposal', onProposal); host?.replaceChildren(); },
+    destroy() { s.shown = false; narrowWatch?.disconnect(); doc?.removeEventListener('refinery:proposal', onProposal); host?.replaceChildren(); },
   };
   return view;
 }

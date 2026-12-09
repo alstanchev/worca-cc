@@ -1,10 +1,10 @@
 // ui/public/refinery/derive.mjs — what the Refinery page works out from the data, as pure functions: no DOM, no storage,
 // no clock (a `now` is passed). The parts that draw only lay these results out.
 
-import { GATES, LEVELS, MODE_LABELS, STAGES, editableLevels, stageBefore, stageOf, tasksEditable } from '../../../src/shared/refinery/model.mjs';
+import { GATES, LEVELS, MODE_LABELS, PARENT_LEVELS, STAGES, editableLevels, levelOf, stageBefore, stageOf, taskState, taskStateLabel, tasksEditable } from '../../../src/shared/refinery/model.mjs';
 import { checkGate, checkRequirement, failing, summarize, vagueWords } from '../../../src/shared/refinery/checks.mjs';
 import { splitStored, validateProposal } from '../../../src/shared/refinery/proposal.mjs';
-import { cardChips } from '../../../src/shared/refinery/progress.mjs';
+import { autoLine, cardChips } from '../../../src/shared/refinery/progress.mjs';
 import { LATER } from './shared.mjs';
 
 const list = (v) => (Array.isArray(v) ? v : []);
@@ -78,14 +78,19 @@ export function proposalApplies(f, proposal) {
   return JSON.stringify(ids(result.changes)) === JSON.stringify(ids(proposal.changes));
 }
 
-/** What a proposal adds and changes, as the list draws it. `edit_need` is left out: the data has no removal op. */
+/** What a proposal adds and changes, as the tree draws it. `edit_need` is left out: the data has no removal op.
+ *  Each addition keeps its `parents` (what it derives from, or the requirements a task satisfies) and the fields it holds. */
 export function proposedRows(f, proposal) {
   const added = {};
   const changed = {};
+  const copy = (c, keys) => Object.fromEntries(keys.filter((k) => c[k] !== undefined).map((k) => [k, c[k]]));
   for (const c of list(proposal?.changes)) {
-    if (c.op === 'add_requirement') (added[c.level] ||= []).push({ id: c.id, statement: c.statement, level: c.level });
-    else if (c.op === 'add_task') (added.tasks ||= []).push({ id: c.id, title: c.title });
-    else if (c.op === 'edit_requirement' || c.op === 'edit_task') {
+    if (c.op === 'add_requirement') {
+      (added[c.level] ||= []).push({ id: c.id, level: c.level, parents: list(c.resolved?.derivesFrom ?? c.derivesFrom),
+        ...copy(c, ['statement', 'acceptance', 'criterion', 'method', 'type', 'priority', 'owner', 'source', 'rationale', 'risk', 'difficulty']) });
+    } else if (c.op === 'add_task') {
+      (added.tasks ||= []).push({ id: c.id, parents: list(c.resolved?.satisfies ?? c.satisfies), ...copy(c, ['title', 'size', 'description']) });
+    } else if (c.op === 'edit_requirement' || c.op === 'edit_task') {
       const set = c.set || {};
       const key = c.op === 'edit_task' ? 'title' : 'statement';
       changed[c.id] = { text: Object.hasOwn(set, key) ? set[key] : null, before: Object.hasOwn(set, key) ? (c.before?.[key] ?? null) : null, set };
@@ -95,29 +100,6 @@ export function proposedRows(f, proposal) {
 }
 
 // ---- levels, gates ----
-/** The levels the page draws, top down: `[{ key, editable, note, locked }]` (key 'tasks' is the last). */
-export function levelsToDraw(f, mode, proposal) {
-  const can = editableLevels(mode, f.stage);
-  const added = proposal ? proposedRows(f, proposal).added : {};
-  const out = [];
-  for (const level of LEVELS) {
-    const key = level.key;
-    const has = live(f).some((r) => r.level === key) || list(added[key]).length > 0;
-    const editable = can.includes(key);
-    if (!has && !editable) {
-      if (key === 'software' && mode === 'po' && stageBefore(f.stage, 'ready')) out.push({ key, editable: false, note: null, locked: 'Opens once these are agreed.' });
-      continue;
-    }
-    const past = level.mode === 'po' ? !stageBefore(f.stage, 'ready') : fromPlan(f);
-    const note = editable ? null : level.mode !== mode ? `read only: these belong to the ${MODE_LABELS[level.mode]}` : past ? 'agreed · read only' : 'read only';
-    out.push({ key, editable, note, locked: null });
-  }
-  if (fromPlan(f)) out.push({ key: 'tasks', editable: tasksEditable(mode, f.stage), note: null, locked: null });
-  else if (list(f.tasks).length) out.push({ key: 'tasks', editable: false, note: mode === 'dev' ? 'Tasks are written once the software requirements are agreed.' : null, locked: null });   // kept after a reopen
-  else if (mode === 'dev') out.push({ key: 'tasks', editable: false, note: null, locked: 'Tasks are written once the software requirements are agreed.' });
-  return out;
-}
-
 /** The header's gate: `{ gate, label, text, enabled, open, accepted }` (P3). `gate` is set only for this mode's gate. */
 export function gateSummary(f, mode) {
   const entry = Object.entries(GATES).find(([, g]) => g.from.includes(f.stage));
@@ -136,7 +118,7 @@ export function gateSummary(f, mode) {
   return { gate: key, label: g.label, text, enabled: open.length === 0, open, accepted: false };
 }
 
-// ---- trace, gaps ----
+// ---- gates, gaps ----
 const childrenOf = (f, id) => live(f).filter((x) => list(x.derivesFrom).includes(id));
 const tasksOf = (f, id) => list(f.tasks).filter((t) => list(t.satisfies).includes(id));
 
@@ -151,66 +133,12 @@ export function isGap(f, r) {
   return out;
 }
 
-/** The chain of `id` (a requirement or a task): ancestors, itself, descendants, with the gaps (P6). */
-export function chainOf(f, id) {
-  const task = list(f.tasks).find((t) => t.id === id);
-  const text = (x) => x.statement ?? x.title ?? '';
-  if (task) {
-    const ups = list(task.satisfies).map((rid) => live(f).find((r) => r.id === rid)).filter(Boolean);
-    return [...ups.map((r) => ({ id: r.id, statement: text(r), depth: 0, kind: 'up' })), { id, statement: text(task), depth: 1, kind: 'self' }];
-  }
-  const self = live(f).find((r) => r.id === id);
-  if (!self) return [];
-  const dist = new Map();
-  let frontier = [self];
-  for (let d = 1; frontier.length; d++) {
-    const next = [];
-    for (const r of frontier) for (const pid of list(r.derivesFrom)) {
-      const p = live(f).find((x) => x.id === pid);
-      if (p && p.id !== id && !dist.has(p.id)) { dist.set(p.id, d); next.push(p); }
-    }
-    frontier = next;
-  }
-  const top = Math.max(0, ...dist.values());
-  const order = (a, b) => dist.get(b.id) - dist.get(a.id) || LEVELS.findIndex((l) => l.key === a.level) - LEVELS.findIndex((l) => l.key === b.level) || a.id.localeCompare(b.id);
-  const out = live(f).filter((r) => dist.has(r.id)).sort(order).map((r) => ({ id: r.id, statement: text(r), depth: top - dist.get(r.id), kind: 'up' }));
-  const gaps = isGap(f, self);
-  if (gaps.includes('Derives from nothing')) out.push({ id: null, statement: '', depth: Math.max(0, top - 1), kind: 'gap', chip: 'Derives from nothing' });
-  out.push({ id, statement: text(self), depth: top, kind: 'self' });
-  for (const chip of gaps.filter((g) => g !== 'Derives from nothing')) out.push({ id: null, statement: '', depth: top + 1, kind: 'gap', chip });
-  const seen = new Set([id]);
-  const down = (r, depth) => {
-    for (const k of childrenOf(f, r.id)) {
-      if (seen.has(k.id)) continue;
-      seen.add(k.id);
-      out.push({ id: k.id, statement: text(k), depth, kind: 'down' });
-      down(k, depth + 1);
-    }
-    if (r.level === 'software') for (const t of tasksOf(f, r.id)) if (!seen.has(t.id)) { seen.add(t.id); out.push({ id: t.id, statement: text(t), depth, kind: 'down' }); }
-  };
-  down(self, top + 1);
-  return out;
-}
-
 /** The Gaps list: one entry per gap of a live requirement, in level order; empty when the mode may not edit now (P2). */
 export function gapsOf(f, mode) {
   if (!(editableLevels(mode, f.stage).length > 0 || tasksEditable(mode, f.stage))) return [];
   const out = [];
   for (const level of LEVELS) for (const r of live(f).filter((x) => x.level === level.key)) for (const chip of isGap(f, r)) out.push({ id: r.id, statement: r.statement, chip });
   return out;
-}
-
-/** The short trace text of a row (a requirement or a task). */
-export function traceText(f, row) {
-  if (!row.level) return list(row.satisfies).length ? `for ${row.satisfies.join(', ')}` : '';
-  const gaps = isGap(f, row);
-  if (row.level === 'software' && fromPlan(f)) {
-    const ids = tasksOf(f, row.id).map((t) => t.id);
-    return ids.length ? ids.join(' · ') : gaps.includes('No task') ? 'No task' : '';
-  }
-  const kids = childrenOf(f, row.id).map((k) => k.id);
-  if (kids.length) return kids.join(' · ');
-  return gaps.includes('Nothing derives') ? 'Nothing derives' : '';
 }
 
 // ---- a requirement row ----
@@ -227,8 +155,6 @@ export function statusChips(f, r, hasDraft) {
   else out.push({ text: wasAgreed(r) ? 'Changed' : 'Passes', tone: 'ok' });
   return out;
 }
-/** One dot per check: 'pass', 'fail' or 'person'. */
-export const dotsOf = (f, r) => checkRequirement(r, live(f)).map((c) => (c.byPerson ? 'person' : c.ok ? 'pass' : 'fail'));
 
 /** `text` cut into spans; the vague words (the checks' own word lists and boundary rule) are marked. */
 export function vagueSpans(text) {
@@ -283,4 +209,267 @@ export function rfTabFor({ f, mode, view, row }) {
   }
   if (mode === 'po') return live(f).some((r) => r.level === 'stakeholder') ? 'stakeholder' : 'need';
   return fromPlan(f) ? 'plan' : 'software';
+}
+
+// ---- the tree ----
+const poLevel = (key) => levelOf(key)?.mode === 'po';
+const levelIdx = (key) => LEVELS.findIndex((l) => l.key === key);
+const numKey = (id) => String(id).split('-').slice(1).map(Number);
+const byNumber = (a, b) => {
+  const x = numKey(a);
+  const y = numKey(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) - (y[i] ?? 0);
+  return 0;
+};
+const ROW_RE = /(?:BR|STR|SYR|SWR|T)-\d+-\d+/g;
+/** The tasks' state chip tones. */
+export const TONES = Object.freeze({ done: 'ok', working: 'peach', failed: 'red', held: 'warn', check: 'warn', todo: 'grey' });
+const waiting = (t) => !!t.live?.waiting && taskState(t) === 'working';
+
+/** The whole tree of `f` for `mode`, before folding and filtering: `{ roots, group }` of nested nodes (T2, T6, T15). */
+function buildTree(f, mode, proposal) {
+  const { added, changed } = proposedRows(f, proposal);
+  const reqItem = (r) => ({ id: r.id, level: r.level, raw: r, parents: list(r.derivesFrom), added: false, proposed: !!changed[r.id], text: changed[r.id]?.text ?? r.statement ?? '' });
+  const reqs = live(f).map(reqItem);
+  const addedReqs = Object.entries(added).filter(([k]) => k !== 'tasks').flatMap(([, v]) => v).map((a) => ({ id: a.id, level: a.level, raw: a, parents: a.parents, added: true, proposed: true, text: a.statement ?? '' }));
+  const taskItem = (t) => ({ id: t.id, level: undefined, task: true, raw: t, parents: list(t.satisfies), added: false, proposed: !!changed[t.id], text: changed[t.id]?.text ?? t.title ?? '' });
+  const tasks = list(f.tasks).map(taskItem);
+  const addedTasks = list(added.tasks).map((a) => ({ id: a.id, task: true, raw: a, parents: a.parents, added: true, proposed: true, text: a.title ?? '' }));
+  const allReqs = [...reqs, ...addedReqs];
+  const order = (a, b) => levelIdx(a.level) - levelIdx(b.level) || (a.added === b.added ? (a.added ? 0 : byNumber(a.id, b.id)) : a.added ? 1 : -1);
+  const kidReqs = (id) => allReqs.filter((x) => x.parents.includes(id)).sort(order);
+  const kidTasks = (id) => [...tasks, ...addedTasks].filter((x) => x.parents.includes(id));
+  const reached = new Set();
+  const walk = (it, parentKey, depth, path, po) => {
+    const key = `${parentKey}/${it.id}`;
+    reached.add(it.id);
+    const next = new Set(path).add(it.id);
+    const node = { kind: 'node', key, it, depth, kids: [], fold: null };
+    if (!it.task) {
+      const kids = po ? kidReqs(it.id).filter((k) => poLevel(k.level)) : [...kidReqs(it.id), ...kidTasks(it.id)];
+      node.kids = kids.filter((k) => !next.has(k.id)).map((k) => walk(k, key, depth + 1, next, po));
+      if (po && it.level === 'stakeholder' && !stageBefore(f.stage, 'ready')) {
+        const dev = kidReqs(it.id).filter((k) => !poLevel(k.level) && !next.has(k.id));
+        node.fold = { kind: 'fold', key: `${key}/developer`, depth: depth + 1, stakeholder: it.id, kids: dev.map((k) => walk(k, `${key}/developer`, depth + 2, next, false)) };
+      }
+    }
+    return node;
+  };
+  const po = mode === 'po';
+  const pool = po ? allReqs.filter((x) => poLevel(x.level)) : allReqs;
+  const has = (level) => allReqs.some((x) => x.level === level);
+  const isRoot = (x) => x.level === 'business' || !(PARENT_LEVELS[x.level] || []).some(has);
+  const roots = [];
+  for (const it of [...pool].sort(order)) if (isRoot(it) && !reached.has(it.id)) roots.push(walk(it, '', 0, new Set(), po));
+  const group = [];
+  for (const it of [...pool].sort(order)) if (!reached.has(it.id)) group.push(walk(it, 'unlinked', 0, new Set(), po));
+  if (!po) for (const it of [...tasks, ...addedTasks]) if (!reached.has(it.id)) group.push(walk(it, 'unlinked', 0, new Set(), false));
+  return { roots, group };
+}
+
+/** The gaps of `mode` whose row the tree draws: a PO's tree leaves out the developer rows a reopen kept. */
+export function gapsDrawn(f, mode, proposal = null) {
+  const drawn = new Set(treeOrder(f, mode, proposal));
+  return gapsOf(f, mode).filter((g) => drawn.has(g.id));
+}
+
+/** The ids of the tree in order of first appearance, with every branch unfolded (C3). */
+export function treeOrder(f, mode, proposal = null) {
+  const { roots, group } = buildTree(f, mode, proposal);
+  const out = [];
+  const go = (n) => {
+    if (!out.includes(n.it.id)) out.push(n.it.id);
+    n.kids.forEach(go);
+    n.fold?.kids.forEach(go);
+  };
+  [...roots, ...group].forEach(go);
+  return out;
+}
+
+/** Where the first place of `id` is: the keys of the nodes above it and, in the PO's tree, the line it sits under. */
+export function placeOf(f, mode, id, proposal = null) {
+  const { roots, group } = buildTree(f, mode, proposal);
+  const find = (n, keys, line) => {
+    if (n.it.id === id) return { keys, poLine: line };
+    for (const k of n.kids) { const r = find(k, [...keys, n.key], line); if (r) return r; }
+    if (n.fold) for (const k of n.fold.kids) { const r = find(k, [...keys, n.key], n.fold.key); if (r) return r; }
+    return null;
+  };
+  for (const n of [...roots, ...group]) { const r = find(n, [], null); if (r) return r; }
+  return null;
+}
+
+/** The live system and software requirements below stakeholder requirement `id`, and the tasks that satisfy them. */
+export function developerSummary(f, id) {
+  const seen = new Set();
+  const below = [];
+  const queue = [id];
+  while (queue.length) {
+    const at = queue.shift();
+    for (const r of live(f)) if ((r.level === 'system' || r.level === 'software') && list(r.derivesFrom).includes(at) && !seen.has(r.id)) { seen.add(r.id); below.push(r); queue.push(r.id); }
+  }
+  const software = new Set(below.filter((r) => r.level === 'software').map((r) => r.id));
+  const tasks = list(f.tasks).filter((t) => list(t.satisfies).some((x) => software.has(x)));
+  return { system: below.filter((r) => r.level === 'system').length, software: software.size, tasks: tasks.length, done: tasks.filter((t) => taskState(t) === 'done').length };
+}
+
+function developerLine(f, id) {
+  const { system, software, tasks, done } = developerSummary(f, id);
+  const parts = [];
+  if (system) parts.push(`${system} system`);
+  if (software) parts.push(`${software} software`);
+  if (!parts.length && !tasks) return 'Developer: nothing yet';
+  let text = 'Developer: ';
+  if (parts.length) text += `${parts.join(' · ')} ${system + software === 1 ? 'requirement' : 'requirements'}`;
+  if (tasks) text += `${parts.length ? ' · ' : ''}${done} of ${tasks} tasks done`;
+  else if (f.stage === 'software') text += ' · being written';
+  else if (f.stage === 'plan') text += ' · tasks being written';
+  return text;
+}
+
+/** The state chip of a tree row (T3): `{ text, tone } | null`. `row` is a requirement, a task or a proposed addition. */
+export function treeChip(f, row, mode, { proposed = false } = {}) {
+  if (proposed) return { text: 'Proposed', tone: 'blue' };
+  if (row.level) {
+    const gap = gapsOf(f, mode).find((g) => g.id === row.id);
+    if (gap) return { text: gap.chip, tone: 'warn' };
+    return statusChips(f, row, false).at(-1);
+  }
+  if (stageBefore(f.stage, 'plan')) return null;
+  const state = taskState(row);
+  if (row.suspect && state !== 'check') return { text: 'Suspect', tone: 'warn' };
+  if (mode === 'dev' && waiting(row)) return { text: 'Waiting for you', tone: 'warn' };
+  return { text: taskStateLabel(row, mode), tone: TONES[state] || '' };
+}
+
+/** Whether the row needs this mode now (T5). `row` is a requirement, a task, or `{ proposed: true }`. */
+export function needsYou(f, row, mode) {
+  if (row.proposed) return true;
+  if (row.level) {
+    if (gapsOf(f, mode).some((g) => g.id === row.id)) return true;
+    if (!editableLevels(mode, f.stage).includes(row.level)) return false;
+    return row.suspect === true || failing(checkRequirement(row, live(f))).length > 0;
+  }
+  if (mode !== 'dev') return false;
+  if (f.stage === 'plan') return !!row.suspect || list(row.satisfies).length === 0;
+  if (f.stage === 'build') return ['failed', 'held'].includes(taskState(row)) || waiting(row);
+  return false;
+}
+
+/** The visible rows of the tree, in order (T2 to T6, T15). */
+export function treeRows(f, { mode, folded = new Set(), unfolded = new Set(), needsOnly = false, proposal = null, hasDraft = () => false } = {}) {
+  const { roots, group } = buildTree(f, mode, proposal);
+  const kept = new Map();
+  const foldKept = (n) => !needsOnly || (n.fold && unfolded.has(n.fold.key) && n.fold.kids.some(keep));
+  const keep = (n) => {
+    if (!needsOnly) return true;
+    if (!kept.has(n)) kept.set(n, needsYou(f, n.it.proposed ? { proposed: true } : n.it.raw, mode) || n.kids.some(keep) || (!!n.fold && foldKept(n)));
+    return kept.get(n);
+  };
+  const out = [];
+  const emit = (n) => {
+    const hasKids = n.kids.length > 0;
+    const open = hasKids && !folded.has(n.key);
+    const row = { kind: 'node', key: n.key, id: n.it.id, text: n.it.text, depth: n.depth, hasKids, open, chip: treeChip(f, n.it.raw, mode, { proposed: n.it.proposed }), unsaved: !!hasDraft(n.it.id) };
+    if (n.it.level) row.level = n.it.level;
+    if (n.it.proposed) row.proposed = true;
+    out.push(row);
+    if (open) for (const k of n.kids) if (keep(k)) emit(k);
+    if (n.fold && foldKept(n)) {
+      const t = developerSummary(f, n.it.id);
+      const isOpen = unfolded.has(n.fold.key);
+      out.push({ kind: 'fold', key: n.fold.key, text: developerLine(f, n.it.id), summary: developerLine(f, n.it.id), depth: n.fold.depth, hasKids: true, open: isOpen, done: t.done, total: t.tasks });
+      if (isOpen) for (const k of n.fold.kids) if (keep(k)) emit(k);
+    }
+  };
+  for (const n of roots) if (keep(n)) emit(n);
+  const rest = group.filter(keep);
+  if (rest.length) {
+    out.push({ kind: 'group', key: 'unlinked', text: 'Not linked to anything above', depth: 0, hasKids: true, open: true });
+    rest.forEach(emit);
+  }
+  return out;
+}
+
+// ---- the next step, what is missing ----
+const gateOf = (f) => Object.entries(GATES).find(([, g]) => g.from.includes(f.stage)) || null;
+const GATE_LEVELS = Object.freeze({ 'agree-stakeholder': ['business', 'stakeholder'], 'agree-software': ['system', 'software'] });
+const failingOf = (f, r) => failing(checkRequirement(r, live(f)));
+const joinLabels = (a) => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} and ${a.at(-1)}`);
+const count = (n, noun) => `${n} ${noun}${n === 1 ? '' : 's'}`;
+
+/** The saved requirements of this mode's gate that fail a check, in tree order. */
+function failingRows(f, mode, key) {
+  const levels = GATE_LEVELS[key] || [];
+  const order = treeOrder(f, mode);
+  return live(f).filter((r) => levels.includes(r.level) && failingOf(f, r).length).sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+}
+
+/** The "Next step" line (T13, C7 to C9): `{ tone, kicker, text, goTo }`. */
+export function nextStep(f, mode) {
+  const step = (tone, kicker, text, goTo = null) => ({ tone, kicker, text, goTo });
+  if (f.stage === 'done') return step('green', 'Done', 'Accepted.');
+  const entry = gateOf(f);
+  if (!entry) return step('blue', 'Later', LATER);
+  const [key, gate] = entry;
+  if (gate.mode !== mode) return step('blue', gate.mode === 'dev' ? 'With the developer' : 'With the PO', gateSummary(f, mode).text);
+  const tasks = list(f.tasks);
+  if (mode === 'dev' && f.stage === 'build' && tasks.length) {
+    const first = (pred) => tasks.find(pred);
+    const failed = first((t) => taskState(t) === 'failed');
+    if (failed) return step('red', 'Next step', `${failed.id} failed. Start it again or mark it done by hand.`, failed.id);
+    const waits = first((t) => taskState(t) === 'held' || waiting(t));
+    if (waits) return step('amber', 'Next step', `${waits.id} waits for you.`, waits.id);
+    const working = first((t) => taskState(t) === 'working');
+    if (working) return step('blue', 'Next step', `${working.id} is being built.`, working.id);
+    const todo = first((t) => taskState(t) === 'todo');
+    if (todo) {
+      if (!f.project) return step('amber', 'Next step', 'Pick the project.');
+      if (f.auto && autoLine(f)) return step('blue', 'Next step', autoLine(f));
+      return step('amber', 'Next step', `Start ${todo.id}.`, todo.id);
+    }
+    if (tasks.every((t) => taskState(t) === 'done')) return step('green', 'Next step', 'Every task is done. Press Work is done.');
+  }
+  const open = checkGate(key, f).filter((c) => !c.ok);
+  if (!open.length) return step('green', 'Next step', `Every check passes. ${gate.label}.`);
+  const order = treeOrder(f, mode);
+  const gaps = gapsOf(f, mode).filter((g) => order.includes(g.id));
+  const gapIds = new Set(gaps.map((g) => g.id));
+  const fix = failingRows(f, mode, key).filter((r) => !gapIds.has(r.id));
+  const at = (id) => { const i = order.indexOf(id); return i < 0 ? Infinity : i; };
+  if (fix.length || gaps.length) {
+    const parts = [fix.length ? `${count(fix.length, 'requirement')} to fix` : '', gaps.length ? `${count(gaps.length, 'gap')} to close` : ''].filter(Boolean);
+    const goTo = fix[0]?.id ?? [...gaps].sort((a, b) => at(a.id) - at(b.id))[0].id;
+    return step('amber', 'Next step', `${parts.join(' and ')} before you can ${gate.label.toLowerCase()}.`, goTo);
+  }
+  const known = new Set([...live(f).map((r) => r.id), ...tasks.map((t) => t.id)]);
+  const named = (open[0].detail.match(ROW_RE) || []).find((id) => known.has(id) && order.includes(id)) ?? null;
+  return step('amber', 'Next step', `Not yet: ${open[0].label}. ${open[0].detail}`, named);
+}
+
+/** What is missing before this mode's gate (T10, C10): `[{ id, text }]`. */
+export function missingRows(f, mode) {
+  const entry = gateOf(f);
+  if (!entry || entry[1].mode !== mode) return [];
+  const [key] = entry;
+  const open = checkGate(key, f).filter((c) => !c.ok);
+  if (!open.length) return [];
+  const rows = failingRows(f, mode, key).map((r) => ({ id: r.id, text: `${r.id} fails ${joinLabels(failingOf(f, r).map((c) => c.label))}.` }));
+  const named = new Set(rows.map((r) => r.id));
+  const rest = open.filter((c) => !(c.detail.match(ROW_RE) || []).some((id) => named.has(id))).map((c) => ({ id: null, text: `${c.label}. ${c.detail}` }));
+  return [...rows, ...rest];
+}
+
+/** The note beside a level, or 'tasks', that this mode may not edit now (C6): a string or null. */
+export function readOnlyNote(f, mode, levelKey) {
+  if (levelKey === 'tasks') {
+    if (tasksEditable(mode, f.stage)) return null;
+    if (mode === 'po') return `read only: this belongs to the ${MODE_LABELS.dev}`;
+    return stageBefore(f.stage, 'plan') ? 'Tasks are written once the software requirements are agreed.' : null;
+  }
+  if (editableLevels(mode, f.stage).includes(levelKey)) return null;
+  const level = levelOf(levelKey);
+  if (level.mode !== mode) return `read only: this belongs to the ${MODE_LABELS[level.mode]}`;
+  const past = level.mode === 'po' ? !stageBefore(f.stage, 'ready') : fromPlan(f);
+  return past ? 'agreed · read only' : 'read only';
 }

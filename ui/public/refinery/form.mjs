@@ -91,10 +91,9 @@ export function requirementForm(ctx, f, r) {
     const rows = checkRequirement({ ...r, ...collect() }, f.requirements);
     live.replaceChildren(checkChips(ctx, rows));
     if (fix) fix.hidden = failing(rows).length === 0;
-    const chip = form.closest('.rf-row')?.querySelector('.rf-row-head .rf-unsaved');
-    if (chip) chip.hidden = !dirty;
+    for (const el of ctx.host.querySelectorAll('.rf-tree [data-row]')) if (el.dataset.row === r.id) { const chip = el.querySelector('.rf-unsaved'); if (chip) chip.hidden = !dirty; }
   });
-  return h('div', { class: 'rf-row-open' }, form);
+  return h('div', { class: 'rf-item-form' }, form);
 }
 
 /** The need, in place of the title and the need text. */

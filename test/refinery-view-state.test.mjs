@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { mountRefineryView, staleFields } from '../ui/public/refinery/view.mjs';
-import { cardChip, chainOf, columnsOf, dotsOf, gapsOf, gateSummary, groupFeatures, historyDays, isGap, levelsToDraw, proposalApplies, proposedRows, rfTabFor, staleIds, statusChips, trackSteps, traceText, vagueSpans } from '../ui/public/refinery/derive.mjs';
+import { gapsDrawn, cardChip, columnsOf, developerSummary, gapsOf, gateSummary, groupFeatures, historyDays, isGap, missingRows, needsYou, nextStep, placeOf, proposalApplies, proposedRows, readOnlyNote, rfTabFor, staleIds, statusChips, trackSteps, treeChip, treeOrder, treeRows, vagueSpans } from '../ui/public/refinery/derive.mjs';
 import { seedFeatures } from '../src/core/refinery/seed.mjs';
 import { LATER } from '../ui/public/refinery/shared.mjs';
 import { STAGES } from '../src/shared/refinery/model.mjs';
@@ -65,26 +65,6 @@ test('T-L2 trackSteps: nine steps, filled up to the stage', () => {
   assert.deepEqual(trackSteps('done'), Array(9).fill(true));
 });
 
-test('T-R1 levelsToDraw: by mode and stage', () => {
-  const keys = (f, mode, p) => levelsToDraw(f, mode, p).map((l) => l.key);
-  const po = levelsToDraw(seed(12), 'po');
-  assert.deepEqual(po.map((l) => l.key), ['business', 'stakeholder', 'software']);
-  assert.equal(po[2].locked, 'Opens once these are agreed.');
-  assert.ok(po[0].editable && po[1].editable);
-  const ready = levelsToDraw(seed(11), 'dev');
-  assert.deepEqual(ready.map((l) => l.key), ['business', 'stakeholder', 'tasks']);
-  assert.equal(ready[0].note, 'read only: these belong to the PO');
-  assert.equal(ready[2].locked, 'Tasks are written once the software requirements are agreed.');
-  const sw = levelsToDraw(seed(10), 'dev');
-  assert.deepEqual(sw.map((l) => [l.key, l.editable]), [['business', false], ['stakeholder', false], ['system', true], ['software', true], ['tasks', false]]);
-  const build = levelsToDraw(seed(8), 'po');
-  assert.equal(build.find((l) => l.key === 'stakeholder').note, 'agreed · read only');
-  assert.equal(build.find((l) => l.key === 'software').note, 'read only: these belong to the Developer');
-  assert.deepEqual(keys(seed(9), 'dev').at(-1), 'tasks');
-  assert.equal(levelsToDraw(seed(9), 'dev').at(-1).editable, true);
-  assert.ok(!keys(seed(12), 'po').includes('tasks'));
-});
-
 test('T-R2 statusChips: unsaved, version, then the one state', () => {
   const f = seed(12);
   const r = { ...req(f, 'STR-12-1') };
@@ -98,14 +78,6 @@ test('T-R2 statusChips: unsaved, version, then the one state', () => {
   assert.deepEqual(tones({ ...clean, agreedVersion: 1 }), ['Changed|ok']);
 });
 
-test('T-R3 dotsOf: one dot per check', () => {
-  const f = seed(12);
-  const dots = dotsOf(f, req(f, 'STR-12-3'));
-  assert.equal(dots.length, 8);
-  assert.ok(dots.includes('fail') && dots.includes('pass'));
-  assert.equal(dots.at(-1), 'person');
-});
-
 test('T-R4 vagueSpans: the checks\' words, the same boundary, merged, round-trips', () => {
   const text = 'The notification shall be sent quickly and it shall be easy to read.';
   const spans = vagueSpans(text);
@@ -117,22 +89,11 @@ test('T-R4 vagueSpans: the checks\' words, the same boundary, merged, round-trip
   assert.deepEqual(vagueSpans(''), []);
 });
 
-test('T-C1/C2 chainOf: ancestors, the row, descendants; a level-skipping parent is one step', () => {
-  const f = seed(10, { stage: 'plan' });
-  const chain = chainOf(f, 'STR-10-1');
-  assert.deepEqual(chain.filter((x) => x.kind !== 'gap').map((x) => [x.id, x.depth, x.kind]),
-    [['BR-10-1', 0, 'up'], ['STR-10-1', 1, 'self'], ['SWR-10-1', 2, 'down'], ['SWR-10-2', 2, 'down']]);
-  const skip = chainOf(f, 'SWR-10-2');
-  assert.deepEqual(skip.map((x) => [x.id, x.depth, x.kind]), [['BR-10-1', 0, 'up'], ['STR-10-1', 1, 'up'], ['SWR-10-2', 2, 'self'], [null, 3, 'gap']]);
-  assert.equal(skip.at(-1).chip, 'No task');
-});
-
 test('T-C3 nothing below: no chip before Software, "Nothing derives" from Software on; business never', () => {
   const early = seed(12);
   assert.deepEqual(isGap(early, req(early, 'STR-12-1')), []);
   const f = seed(10);
   assert.deepEqual(isGap(f, req(f, 'STR-10-3')), ['Nothing derives']);
-  assert.equal(chainOf(f, 'STR-10-3').at(-1).chip, 'Nothing derives');
   assert.deepEqual(isGap(f, req(f, 'BR-10-1')), []);
   const sys = { ...req(f, 'STR-10-1'), id: 'SYR-10-1', level: 'system', derivesFrom: ['STR-10-1'] };
   assert.deepEqual(isGap({ ...early, requirements: [...early.requirements, { ...sys, id: 'SYR-12-1', derivesFrom: ['STR-12-1'] }] }, { ...sys, id: 'SYR-12-1', derivesFrom: ['STR-12-1'] }), ['Nothing derives']);
@@ -143,18 +104,14 @@ test('T-C4 nothing above: "Derives from nothing" only when the trace check fails
   const r = { ...req(f, 'STR-12-1'), derivesFrom: [] };
   const lone = { ...f, requirements: f.requirements.map((x) => (x.id === r.id ? r : x)) };
   assert.deepEqual(isGap(lone, r), ['Derives from nothing']);
-  assert.deepEqual(chainOf(lone, r.id).map((x) => [x.kind, x.chip]), [['gap', 'Derives from nothing'], ['self', undefined]]);
 });
 
-test('T-C5 "No task" from Plan on, and a task\'s chain', () => {
+test('T-C5 "No task" from Plan on', () => {
   const f = seed(9);
   f.tasks = [];
   assert.deepEqual(isGap(f, req(f, 'SWR-9-1')), ['No task']);
-  assert.equal(traceText(f, req(f, 'SWR-9-1')), 'No task');
   const g = seed(9);
-  assert.equal(traceText(g, req(g, 'SWR-9-1')), 'T-9-1');
-  assert.equal(traceText(g, g.tasks[0]), 'for SWR-9-1');
-  assert.deepEqual(chainOf(g, 'T-9-1').map((x) => [x.id, x.depth, x.kind]), [['SWR-9-1', 0, 'up'], ['T-9-1', 1, 'self']]);
+  assert.deepEqual(isGap(g, req(g, 'SWR-9-1')), []);
   const early = seed(10);
   assert.deepEqual(isGap(early, req(early, 'SWR-10-1')), []);
 });
@@ -247,8 +204,12 @@ test('T-Q4 proposedRows: adds at their level, tasks, edits with and without stat
     { op: 'edit_requirement', id: 'SWR-9-1', set: { statement: 'New' }, before: { statement: 'Old' } },
     { op: 'edit_requirement', id: 'SWR-9-2', set: { rationale: 'x' }, before: { rationale: '' } },
     { op: 'edit_need', set: { need: 'n' }, before: { need: 'm' } }] });
-  assert.deepEqual(rows.added.software, [{ id: 'SWR-9-3', statement: 'S', level: 'software' }]);
-  assert.deepEqual(rows.added.tasks, [{ id: 'T-9-2', title: 'T' }]);
+  assert.deepEqual(rows.added.software, [{ id: 'SWR-9-3', level: 'software', parents: [], statement: 'S' }]);
+  assert.deepEqual(rows.added.tasks, [{ id: 'T-9-2', parents: [], title: 'T' }]);
+  const kept = proposedRows(f, { changes: [{ op: 'add_requirement', id: 'SWR-9-4', level: 'software', statement: 'S', derivesFrom: ['STR-9-1'], resolved: { derivesFrom: ['BR-9-1'] } },
+    { op: 'add_task', id: 'T-9-3', title: 'T', satisfies: ['SWR-9-1'] }] });
+  assert.deepEqual(kept.added.software[0].parents, ['BR-9-1'], 'resolved wins');
+  assert.deepEqual(kept.added.tasks[0].parents, ['SWR-9-1']);
   assert.deepEqual([rows.changed['SWR-9-1'].text, rows.changed['SWR-9-1'].before], ['New', 'Old']);
   assert.equal(rows.changed['SWR-9-2'].text, null);
   assert.deepEqual(Object.keys(rows.changed), ['SWR-9-1', 'SWR-9-2']);
@@ -305,4 +266,248 @@ test('T-B12 the layout is read at mount without showing in context()', () => {
     assert.equal(Object.keys(mount(initial).context()).length, 5);
     assert.ok(!('rfLayout' in mount(initial).context()));
   }
+});
+
+const rowsOf = (f, mode, o = {}) => treeRows(f, { mode, ...o });
+const ids = (rows) => rows.filter((r) => r.kind === 'node').map((r) => r.id);
+const chipOf = (rows, id) => rows.find((r) => r.id === id)?.chip?.text;
+
+test('S-tree-order: roots, children, two parents, numbers, tasks', () => {
+  const rows = rowsOf(seed(10), 'dev');
+  assert.deepEqual(rows.map((r) => [r.id, r.depth]), [['BR-10-1', 0], ['STR-10-1', 1], ['SWR-10-1', 2], ['SWR-10-2', 2], ['STR-10-2', 1], ['SWR-10-1', 2], ['STR-10-3', 1]]);
+  const keys = rows.filter((r) => r.id === 'SWR-10-1').map((r) => r.key);
+  assert.deepEqual(keys, ['/BR-10-1/STR-10-1/SWR-10-1', '/BR-10-1/STR-10-2/SWR-10-1'], 'S-tree-two-parents');
+  assert.deepEqual(rowsOf(seed(9), 'dev').filter((r) => r.id.startsWith('T-')).map((r) => r.id), ['T-9-1']);
+  assert.deepEqual(ids(rowsOf(seed(8), 'dev')).slice(-4), ['SWR-8-1', 'T-8-1', 'SWR-8-2', 'T-8-2']);
+  const f = seed(9);
+  const swr = (id) => ({ ...req(f, 'SWR-9-1'), id, derivesFrom: ['STR-9-1'] });
+  const many = { ...f, requirements: [...f.requirements, swr('SWR-9-10'), swr('SWR-9-3')] };
+  assert.deepEqual(ids(rowsOf(many, 'dev')).filter((i) => i.startsWith('SWR')), ['SWR-9-1', 'SWR-9-2', 'SWR-9-3', 'SWR-9-10']);
+  assert.deepEqual(treeOrder(seed(10), 'dev'), ['BR-10-1', 'STR-10-1', 'SWR-10-1', 'SWR-10-2', 'STR-10-2', 'STR-10-3']);
+});
+
+test('S-tree-no-business and S-tree-unlinked', () => {
+  const f = seed(12);
+  const none = { ...f, requirements: f.requirements.filter((r) => r.level !== 'business').map((r) => ({ ...r, derivesFrom: [] })) };
+  for (const mode of ['po', 'dev']) {
+    const rows = rowsOf(none, mode);
+    assert.ok(rows.every((r) => r.kind === 'node' && r.depth === 0), mode);
+    assert.equal(rows.length, 3);
+  }
+  const g = seed(9);
+  const lone = { ...g, requirements: g.requirements.map((r) => (r.id.startsWith('SWR') ? { ...r, derivesFrom: ['STR-9-9'] } : r)), tasks: [...g.tasks, { ...g.tasks[0], id: 'T-9-2', satisfies: ['SWR-9-9'] }] };
+  const rows = rowsOf(lone, 'dev');
+  const at = rows.findIndex((r) => r.kind === 'group');
+  assert.ok(at > 0 && rows[at].text === 'Not linked to anything above');
+  assert.deepEqual(ids(rows.slice(at)), ['SWR-9-1', 'T-9-1', 'SWR-9-2', 'T-9-2']);
+  assert.ok(ids(rows.slice(0, at)).includes('STR-9-1'));
+  const dropped = { ...lone, requirements: lone.requirements.map((r) => (r.id === 'STR-9-1' ? { ...r, status: 'dropped' } : r)) };
+  assert.ok(!ids(rowsOf(dropped, 'dev')).includes('STR-9-1'), 'dropped rows are never drawn');
+  assert.ok(!rowsOf(seed(10), 'dev').some((r) => r.kind === 'group'));
+  const po = rowsOf({ ...lone, requirements: [...lone.requirements, { ...req(g, 'STR-9-1'), id: 'STR-9-7', derivesFrom: ['BR-9-9'] }] }, 'po');
+  assert.deepEqual(ids(po.slice(po.findIndex((r) => r.kind === 'group'))), ['STR-9-7'], 'PO levels only under the heading');
+});
+
+test('S-tree-cycle: two requirements deriving from each other end the walk, each drawn once', () => {
+  const f = seed(10);
+  const loop = { ...f, requirements: [...f.requirements, { ...req(f, 'SWR-10-2'), id: 'SWR-10-8', derivesFrom: ['SWR-10-9'] }, { ...req(f, 'SWR-10-2'), id: 'SWR-10-9', derivesFrom: ['SWR-10-8'] }] };
+  const rows = rowsOf(loop, 'dev');
+  assert.equal(rows.filter((r) => r.id === 'SWR-10-8').length, 1);
+  assert.equal(rows.filter((r) => r.id === 'SWR-10-9').length, 1);
+  assert.ok(rows.findIndex((r) => r.kind === 'group') < rows.findIndex((r) => r.id === 'SWR-10-8'));
+});
+
+test('S-tree-fold: folding hides the branch at that path only', () => {
+  const rows = rowsOf(seed(10), 'dev', { folded: new Set(['/BR-10-1/STR-10-1']) });
+  assert.deepEqual(ids(rows), ['BR-10-1', 'STR-10-1', 'STR-10-2', 'SWR-10-1', 'STR-10-3']);
+  const row = rows.find((r) => r.id === 'STR-10-1');
+  assert.deepEqual([row.hasKids, row.open], [true, false]);
+  assert.equal(rows.find((r) => r.id === 'STR-10-2').open, true);
+  assert.equal(rows.find((r) => r.id === 'STR-10-3').hasKids, false);
+});
+
+test('S-tree-chips: gaps, state, unsaved, tasks', () => {
+  const rows = rowsOf(seed(10), 'dev', { hasDraft: (id) => id === 'SWR-10-2' });
+  assert.equal(chipOf(rows, 'STR-10-3'), 'Nothing derives');
+  assert.equal(chipOf(rows, 'BR-10-1'), 'Agreed');
+  assert.equal(rows.find((r) => r.id === 'SWR-10-2').unsaved, true);
+  assert.equal(chipOf(rowsOf(seed(9), 'dev'), 'SWR-9-2'), 'No task');
+  const f = seed(12);
+  const lone = { ...f, requirements: f.requirements.map((r) => (r.id === 'STR-12-1' ? { ...r, derivesFrom: [] } : r)) };
+  assert.equal(chipOf(rowsOf(lone, 'po'), 'STR-12-1'), 'Derives from nothing');
+  const g = seed(9);
+  const task = (over) => ({ ...g, tasks: [{ ...g.tasks[0], ...over }] });
+  assert.equal(chipOf(rowsOf(task({ suspect: true }), 'dev'), 'T-9-1'), 'Suspect');
+  const b = seed(8);
+  const wait = { ...b, tasks: [{ ...b.tasks[0], run: { runId: 'r', status: 'running' }, live: { waiting: true } }, b.tasks[1]] };
+  assert.equal(chipOf(rowsOf(wait, 'dev'), 'T-8-1'), 'Waiting for you');
+  assert.equal(chipOf(rowsOf(wait, 'po', { unfolded: new Set(['/BR-8-1/STR-8-1/developer']) }), 'T-8-1'), 'Being built');
+  const early = { ...seed(10), stage: 'software', tasks: [{ ...g.tasks[0], id: 'T-10-1', satisfies: ['SWR-10-1'] }] };
+  assert.equal(chipOf(rowsOf(early, 'dev'), 'T-10-1'), undefined, 'no chip on a task before Plan');
+  assert.equal(treeChip(early, early.tasks[0], 'dev'), null);
+});
+
+test('S-tree-proposed: additions under proposed parents, changes with the proposed text', () => {
+  const f = { ...seed(9), stage: 'software' };
+  const p = { changes: [
+    { op: 'add_requirement', id: 'BR-9-2', level: 'business', statement: 'New business' },
+    { op: 'add_requirement', id: 'STR-9-5', level: 'stakeholder', statement: 'A', derivesFrom: ['BR-9-2'] },
+    { op: 'add_requirement', id: 'STR-9-6', level: 'stakeholder', statement: 'B', resolved: { derivesFrom: ['BR-9-2'] } },
+    { op: 'add_task', id: 'T-9-7', title: 'Task', satisfies: ['SWR-9-1'] },
+    { op: 'edit_requirement', id: 'SWR-9-1', set: { statement: 'Changed text' }, before: { statement: 'x' } }] };
+  const rows = rowsOf(f, 'dev', { proposal: p });
+  const br = rows.findIndex((r) => r.id === 'BR-9-2');
+  assert.deepEqual(rows.slice(br, br + 3).map((r) => [r.id, r.depth, r.proposed, r.chip.text]), [['BR-9-2', 0, true, 'Proposed'], ['STR-9-5', 1, true, 'Proposed'], ['STR-9-6', 1, true, 'Proposed']]);
+  const task = rows.find((r) => r.id === 'T-9-7');
+  assert.deepEqual([task.proposed, task.depth > rows.find((r) => r.id === 'SWR-9-1').depth], [true, true]);
+  const edited = rows.find((r) => r.id === 'SWR-9-1');
+  assert.deepEqual([edited.text, edited.chip.text, edited.proposed], ['Changed text', 'Proposed', true]);
+  assert.ok(treeOrder(f, 'dev', p).includes('STR-9-6'));
+});
+
+test('S-poline: the PO line by stage, once-counted summary, unfolding', () => {
+  const line = (f, o = {}) => rowsOf(f, 'po', o).find((r) => r.kind === 'fold');
+  assert.equal(line(seed(12)), undefined, 'no line before ready');
+  assert.equal(line(seed(11)).text, 'Developer: nothing yet');
+  assert.match(line(seed(10)).text, /being written$/);
+  const nine = seed(9);
+  const noTasks = { ...nine, tasks: [] };
+  assert.match(line(noTasks).text, /tasks being written$/);
+  const eight = line(seed(8));
+  assert.deepEqual([eight.text, eight.done, eight.total], ['Developer: 2 software requirements · 0 of 2 tasks done', 0, 2]);
+  assert.match(line(nine).text, /^Developer: 2 software requirements · 0 of 1 tasks done$/);
+  const one = seed(10, { stage: 'software' });
+  assert.match(line({ ...one, requirements: one.requirements.filter((r) => r.id !== 'SWR-10-2') }).text, /^Developer: 1 software requirement · being written$/);
+  assert.ok(!ids(rowsOf(seed(8), 'po')).includes('SWR-8-1'));
+  const open = rowsOf(seed(8), 'po', { unfolded: new Set(['/BR-8-1/STR-8-1/developer']) });
+  const fold = open.findIndex((r) => r.kind === 'fold');
+  assert.deepEqual(open.slice(fold + 1).map((r) => [r.id, r.depth, r.chip?.text]), [['SWR-8-1', 3, 'Agreed'], ['T-8-1', 4, 'To do'], ['SWR-8-2', 3, 'Agreed'], ['T-8-2', 4, 'To do']]);
+  assert.equal(open[fold].open, true);
+});
+
+test('S-devsummary-once: counted once through two system requirements and a two-requirement task', () => {
+  const f = seed(8);
+  const sw = req(f, 'SWR-8-1');
+  const g = { ...f, requirements: [...f.requirements, { ...sw, id: 'SYR-8-1', level: 'system', derivesFrom: ['STR-8-1'] }, { ...sw, id: 'SYR-8-2', level: 'system', derivesFrom: ['STR-8-1'] }]
+    .map((r) => (r.id === 'SWR-8-1' ? { ...r, derivesFrom: ['SYR-8-1', 'SYR-8-2'] } : r)), tasks: [{ ...f.tasks[0], satisfies: ['SWR-8-1', 'SWR-8-2'] }] };
+  assert.deepEqual(developerSummary(g, 'STR-8-1'), { system: 2, software: 2, tasks: 1, done: 0 });
+});
+
+test('S-needs: each stage keeps what needs the mode and its ancestors', () => {
+  const needs = (f, mode) => ids(rowsOf(f, mode, { needsOnly: true }));
+  assert.deepEqual(needs(seed(10), 'dev'), ['BR-10-1', 'STR-10-1', 'SWR-10-2', 'STR-10-3']);
+  assert.deepEqual(needs(seed(9), 'dev'), ['BR-9-1', 'STR-9-1', 'SWR-9-2']);
+  const nine = seed(9);
+  assert.ok(needs({ ...nine, tasks: [{ ...nine.tasks[0], suspect: true }] }, 'dev').includes('T-9-1'));
+  assert.ok(needs({ ...nine, tasks: [{ ...nine.tasks[0], satisfies: [] }] }, 'dev').includes('T-9-1'));
+  const b = seed(8);
+  const run = (status, extra = {}) => ({ ...b, tasks: [{ ...b.tasks[0], run: { runId: 'r', status }, ...extra }, b.tasks[1]] });
+  for (const status of ['error', 'stopped', 'paused', 'interrupted']) assert.ok(needs(run(status), 'dev').includes('T-8-1'), status);
+  assert.ok(needs(run('running', { live: { waiting: true } }), 'dev').includes('T-8-1'));
+  assert.ok(!needs(run('running'), 'dev').includes('T-8-1'));
+  assert.deepEqual(needs(b, 'dev'), []);
+  assert.deepEqual(needs(seed(12), 'po'), ['BR-12-1', 'STR-12-3']);
+  assert.equal(needsYou(seed(10), req(seed(10), 'SWR-10-2'), 'po'), false, 'a developer row never needs the PO');
+  assert.equal(needsYou(seed(10), { proposed: true }, 'po'), true);
+});
+
+test('S-placeof: the keys above a row and the PO line', () => {
+  assert.deepEqual(placeOf(seed(10), 'dev', 'SWR-10-1'), { keys: ['/BR-10-1', '/BR-10-1/STR-10-1'], poLine: null });
+  assert.deepEqual(placeOf(seed(8), 'po', 'T-8-1'), { keys: ['/BR-8-1', '/BR-8-1/STR-8-1', '/BR-8-1/STR-8-1/developer/SWR-8-1'], poLine: '/BR-8-1/STR-8-1/developer' });
+  assert.equal(placeOf(seed(10), 'dev', 'SWR-0-0'), null);
+});
+
+test('S-next: every case of the next-step line', () => {
+  const n = (f, mode) => nextStep(f, mode);
+  assert.deepEqual(n(seed(5), 'po'), { tone: 'green', kicker: 'Done', text: 'Accepted.', goTo: null });
+  assert.deepEqual([n(seed(7), 'dev').tone, n(seed(7), 'dev').kicker, n(seed(6), 'po').kicker], ['blue', 'Later', 'Later']);
+  assert.deepEqual(n(seed(10), 'po'), { tone: 'blue', kicker: 'With the developer', text: gateSummary(seed(10), 'po').text, goTo: null });
+  assert.equal(n(seed(12), 'dev').kicker, 'With the PO');
+  const five = n(seed(10), 'dev');
+  assert.deepEqual(five, { tone: 'amber', kicker: 'Next step', text: '1 requirement to fix and 1 gap to close before you can agree software requirements.', goTo: 'SWR-10-2' });
+  assert.equal(n(seed(9), 'dev').text, '1 gap to close before you can create tasks.');
+  assert.equal(n(seed(9), 'dev').goTo, 'SWR-9-2');
+  const orphan = { ...seed(10), requirements: seed(10).requirements.map((r) => (r.id === 'SWR-10-2' ? { ...r, derivesFrom: [] } : r)) };
+  assert.equal(n(orphan, 'dev').text, '2 gaps to close before you can agree software requirements.', 'a row that fails and derives from nothing is counted once, as a gap');
+  assert.equal(n(orphan, 'dev').goTo, 'STR-10-3');
+  const f10 = seed(10);
+  const onlyGap = { ...f10, requirements: f10.requirements.map((r) => (r.id === 'SWR-10-2' ? { ...req(f10, 'SWR-10-1'), id: 'SWR-10-2', derivesFrom: ['STR-10-1'] } : r)) };
+  assert.match(n(onlyGap, 'dev').text, /^1 gap to close before/);
+  const syr = { ...req(f10, 'SWR-10-1'), id: 'SYR-10-1', level: 'system', derivesFrom: ['STR-10-1'] };
+  const treeFirst = { ...onlyGap, requirements: [...onlyGap.requirements, syr] };
+  assert.equal(n(treeFirst, 'dev').goTo, 'SYR-10-1', 'the button goes to the first gap in tree order, not level order');
+  const lone = { ...seed(12), requirements: seed(12).requirements.map((r) => (r.id === 'STR-12-3' ? { ...r, statement: 'The system shall notify the owner.', rationale: 'Because.', source: 'Owner', type: 'Functional', owner: 'Maria', priority: 'High', acceptance: 'A notification arrives.' } : { ...r, statement: 'The system shall notify the owner.', rationale: 'Because.', source: 'Owner', type: 'Functional', owner: 'Maria', priority: 'High', acceptance: 'A notification arrives.' })) };
+  const suspect = { ...lone, requirements: lone.requirements.map((r) => (r.id === 'STR-12-2' ? { ...r, suspect: true } : r)) };
+  assert.deepEqual([n(suspect, 'po').text.startsWith('Not yet: Every suspect requirement is confirmed.'), n(suspect, 'po').goTo], [true, 'STR-12-2']);
+  const clear = n({ ...lone, stage: 'ready' }, 'dev');
+  assert.equal(clear.kicker, 'Next step');
+  const ready = nextStep(seed(11), 'dev');
+  assert.deepEqual([ready.tone, ready.text], ['green', 'Every check passes. Pick up.']);
+  const sw = { ...seed(10), requirements: seed(10).requirements.filter((r) => r.id !== 'STR-10-3') };
+  const swFixed = { ...sw, requirements: sw.requirements.map((r) => (r.id === 'SWR-10-2' ? { ...r, ...req(sw, 'SWR-10-1'), id: 'SWR-10-2', derivesFrom: ['STR-10-1'] } : r)) };
+  assert.equal(nextStep(swFixed, 'dev').text, 'Every check passes. Agree software requirements.');
+});
+
+test('S-next-build: failed, waits, built, todo, done, none', () => {
+  const b = seed(8);
+  const [t1, t2] = b.tasks;
+  const withTasks = (tasks, over = {}) => nextStep({ ...b, tasks, ...over }, 'dev');
+  const run = (t, status, extra = {}) => ({ ...t, run: { runId: 'r', status }, ...extra });
+  assert.deepEqual(withTasks([run(t1, 'error'), t2]), { tone: 'red', kicker: 'Next step', text: 'T-8-1 failed. Start it again or mark it done by hand.', goTo: 'T-8-1' });
+  assert.equal(withTasks([run(t1, 'stopped'), t2]).tone, 'red');
+  assert.deepEqual(withTasks([run(t1, 'paused'), t2]).text, 'T-8-1 waits for you.');
+  assert.equal(withTasks([run(t1, 'running', { live: { waiting: true } }), t2]).tone, 'amber');
+  assert.deepEqual([withTasks([run(t1, 'running'), t2]).tone, withTasks([run(t1, 'running'), t2]).text], ['blue', 'T-8-1 is being built.']);
+  assert.deepEqual(withTasks(b.tasks), { tone: 'amber', kicker: 'Next step', text: 'Pick the project.', goTo: null });
+  const project = { key: 'p', name: 'P' };
+  assert.deepEqual(withTasks(b.tasks, { project }), { tone: 'amber', kicker: 'Next step', text: 'Start T-8-1.', goTo: 'T-8-1' });
+  const auto = withTasks(b.tasks, { project, auto: true });
+  assert.deepEqual([auto.tone, auto.goTo], ['blue', null]);
+  assert.match(auto.text, /^T-8-1 starts as soon/);
+  const done = { how: 'hand', by: 'I', at: '2026-12-01' };
+  assert.deepEqual(withTasks(b.tasks.map((t) => ({ ...t, done }))), { tone: 'green', kicker: 'Next step', text: 'Every task is done. Press Work is done.', goTo: null });
+  const none = withTasks([]);
+  assert.deepEqual([none.tone, none.text.startsWith('Not yet: Every task is done. There is no task.')], ['amber', true]);
+  assert.equal(withTasks([{ ...t1, done, suspect: true }, { ...t2, done }]).text.startsWith('Not yet:'), true, 'a task to confirm is not done');
+});
+
+test('S-missing: rows that fail, checks that name none, nothing for the other mode', () => {
+  assert.deepEqual(missingRows(seed(10), 'dev'), [{ id: 'SWR-10-2', text: 'SWR-10-2 fails Verifiable.' },
+    { id: null, text: 'Complete: every stakeholder requirement is derived. Nothing derives from: STR-10-3.' }]);
+  assert.deepEqual(missingRows(seed(10), 'po'), []);
+  const f = seed(10);
+  const bad = { ...f, requirements: f.requirements.map((r) => (r.id === 'SWR-10-1' ? { ...r, statement: 'It shall be fast.', criterion: '' } : r)) };
+  const line = missingRows(bad, 'dev').find((m) => m.id === 'SWR-10-1').text;
+  assert.equal(line, 'SWR-10-1 fails Unambiguous and Verifiable.');
+  const worse = { ...f, requirements: f.requirements.map((r) => (r.id === 'SWR-10-1' ? { ...r, statement: 'fast', criterion: '', rationale: '' } : r)) };
+  assert.equal(missingRows(worse, 'dev').find((m) => m.id === 'SWR-10-1').text, 'SWR-10-1 fails Necessary, Unambiguous, Complete and Verifiable.');
+  assert.deepEqual(missingRows(seed(15), 'po').map((m) => m.id), [null]);
+});
+
+test('S-readonly-note: the notes of a level and of the tasks', () => {
+  assert.equal(readOnlyNote(seed(12), 'po', 'stakeholder'), null);
+  assert.equal(readOnlyNote(seed(11), 'dev', 'business'), 'read only: this belongs to the PO');
+  assert.equal(readOnlyNote(seed(10), 'dev', 'stakeholder'), 'read only: this belongs to the PO');
+  assert.equal(readOnlyNote(seed(8), 'po', 'stakeholder'), 'agreed · read only');
+  assert.equal(readOnlyNote(seed(8), 'po', 'software'), 'read only: this belongs to the Developer');
+  assert.equal(readOnlyNote(seed(8), 'dev', 'software'), 'agreed · read only');
+  assert.equal(readOnlyNote(seed(12), 'po', 'software'), 'read only: this belongs to the Developer');
+  assert.equal(readOnlyNote({ ...seed(10), stage: 'software' }, 'po', 'software'), 'read only: this belongs to the Developer');
+  assert.equal(readOnlyNote(seed(10), 'dev', 'system'), null);
+  assert.equal(readOnlyNote(seed(9), 'dev', 'tasks'), null);
+  assert.equal(readOnlyNote(seed(9), 'po', 'tasks'), 'read only: this belongs to the Developer');
+  assert.equal(readOnlyNote(seed(10), 'dev', 'tasks'), 'Tasks are written once the software requirements are agreed.');
+  assert.equal(readOnlyNote(seed(8), 'dev', 'tasks'), null);
+});
+
+test('S-reopened-po: gaps and the next step leave out rows the PO tree does not draw', () => {
+  const f = seed(9, { stage: 'stakeholder', reopened: { from: 'plan', who: 'po', why: 'x' } });
+  f.requirements = [...f.requirements, { ...req(f, 'SWR-9-1'), id: 'SYR-9-1', level: 'system', derivesFrom: ['STR-9-1'] }, { ...req(f, 'SWR-9-1'), id: 'SWR-9-3', derivesFrom: ['STR-9-9'] }];
+  assert.ok(gapsOf(f, 'po').some((g) => g.id === 'SYR-9-1' || g.id === 'SWR-9-3'), 'the raw gaps do hold them');
+  assert.deepEqual(gapsDrawn(f, 'po').filter((g) => /^S[YW]R/.test(g.id)), []);
+  f.requirements = f.requirements.filter((r) => r.id !== 'STR-9-1');
+  const n = nextStep(f, 'po');
+  assert.match(n.text, /At least one stakeholder requirement/);
+  assert.doesNotMatch(n.text, /gap/);
+  assert.ok(!['SYR-9-1', 'SWR-9-3'].includes(n.goTo));
 });
