@@ -4,9 +4,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { mountRefineryView, staleFields } from '../ui/public/refinery/view.mjs';
-import { chainOf, dotsOf, gapsOf, gateSummary, groupFeatures, historyDays, isGap, levelsToDraw, proposalApplies, proposedRows, rfTabFor, staleIds, statusChips, trackSteps, traceText, vagueSpans } from '../ui/public/refinery/derive.mjs';
+import { cardChip, chainOf, columnsOf, dotsOf, gapsOf, gateSummary, groupFeatures, historyDays, isGap, levelsToDraw, proposalApplies, proposedRows, rfTabFor, staleIds, statusChips, trackSteps, traceText, vagueSpans } from '../ui/public/refinery/derive.mjs';
 import { seedFeatures } from '../src/core/refinery/seed.mjs';
 import { LATER } from '../ui/public/refinery/shared.mjs';
+import { STAGES } from '../src/shared/refinery/model.mjs';
+import { summarize } from '../src/shared/refinery/checks.mjs';
 import { previewProposal, validateProposal } from '../src/shared/refinery/proposal.mjs';
 
 const seed = (n, over = {}) => ({ ...seedFeatures().find((f) => f.n === n), ...over });
@@ -250,4 +252,57 @@ test('T-Q4 proposedRows: adds at their level, tasks, edits with and without stat
   assert.deepEqual([rows.changed['SWR-9-1'].text, rows.changed['SWR-9-1'].before], ['New', 'Old']);
   assert.equal(rows.changed['SWR-9-2'].text, null);
   assert.deepEqual(Object.keys(rows.changed), ['SWR-9-1', 'SWR-9-2']);
+});
+
+test('T-B1 columnsOf: nine columns in stage order, newest first, mine by mode, unknown stage in the last', () => {
+  const cols = columnsOf(seedFeatures(), 'po');
+  assert.deepEqual(cols.map((c) => c.key), STAGES.map((x) => x.key));
+  assert.deepEqual(cols[0].features.map((f) => f.n), [15, 14]);
+  for (const c of cols) assert.ok(c.features.every((f) => f.stage === c.key));
+  assert.equal(cols.flatMap((c) => c.features).length, seedFeatures().length);
+  const mineOf = (mode) => columnsOf([], mode).filter((c) => c.mine).map((c) => c.key);
+  assert.deepEqual(mineOf('po'), ['need', 'stakeholder', 'validate']);
+  assert.deepEqual(mineOf('dev'), ['ready', 'software', 'plan', 'build', 'verify']);
+  assert.equal(cols[2].short, 'Ready');
+  assert.equal(cols[2].label, 'Ready for development');
+  assert.deepEqual(columnsOf([seed(15, { stage: 'archived' })], 'po')[8].features.map((f) => f.n), [15]);
+  const none = columnsOf(null, 'po');
+  assert.equal(none.length, 9);
+  assert.ok(none.every((c) => c.features.length === 0));
+});
+
+test('T-B2 cardChip: each rule wins over the one below it', () => {
+  const build = (tasks, over = {}) => ({ ...seed(8), tasks, ...over });
+  const t0 = seed(8).tasks;
+  const k = summarize(seed(12)).toFix;
+  assert.ok(k > 0);
+  assert.deepEqual(cardChip({ ...seed(12), reopened: true }, 'po'), { text: 'Reopened', tone: 'warn' });
+  assert.deepEqual(cardChip(seed(12), 'po'), { text: `${k} to fix`, tone: 'warn' });
+  const failing = new Set(seed(12).requirements.filter((r) => summarize({ ...seed(12), requirements: [r] }).toFix > 0).map((r) => r.id));
+  const both = { ...seed(12), requirements: seed(12).requirements.map((r) => (failing.has(r.id) ? r : { ...r, suspect: true })) };
+  assert.ok(summarize(both).suspect > 0 && summarize(both).toFix === k);
+  assert.deepEqual(cardChip(both, 'po'), { text: `${k} to fix`, tone: 'warn' });
+  const suspect = seed(5, { requirements: seed(5).requirements.map((r, i) => (i === 0 ? { ...r, suspect: true } : r)) });
+  assert.equal(summarize(suspect).toFix, 0);
+  assert.ok(summarize(suspect).suspect > 0);
+  assert.deepEqual(cardChip(suspect, 'po'), { text: `${summarize(suspect).suspect} suspect`, tone: 'warn' });
+  assert.deepEqual(cardChip(seed(5), 'po'), { text: 'Accepted', tone: 'ok' });
+  assert.equal(cardChip(seed(15), 'po'), null);
+  const waiting = build([{ ...t0[0], run: { runId: 'r', status: 'running' }, live: { waiting: true } }, t0[1]]);
+  assert.deepEqual(cardChip(waiting, 'dev'), { text: 'Waiting for you', tone: 'warn' });
+  assert.deepEqual(cardChip(waiting, 'po'), { text: '0 of 2 done', tone: '' });
+  const failed = build([{ ...t0[0], run: { runId: 'r', status: 'error' } }, t0[1]]);
+  assert.deepEqual(cardChip(failed, 'dev'), { text: 'Failed', tone: 'warn' });
+  assert.deepEqual(cardChip(failed, 'po'), { text: 'Did not finish', tone: 'warn' });
+  assert.deepEqual(cardChip(build([{ ...t0[0], run: { runId: 'r', status: 'paused' } }, t0[1]]), 'dev'), { text: 'Paused', tone: 'warn' });
+  assert.deepEqual(cardChip(build(t0), 'dev'), { text: '0 of 2 done', tone: '' });
+  const done = { how: 'hand', by: 'I', at: 'x' };
+  assert.deepEqual(cardChip(build(t0.map((t) => ({ ...t, done }))), 'dev'), { text: '2 of 2 done', tone: 'ok' });
+});
+
+test('T-B12 the layout is read at mount without showing in context()', () => {
+  for (const initial of [{ 'worca.refinery.layout': 'bogus' }, {}, { 'worca.refinery.layout': 'list' }]) {
+    assert.equal(Object.keys(mount(initial).context()).length, 5);
+    assert.ok(!('rfLayout' in mount(initial).context()));
+  }
 });

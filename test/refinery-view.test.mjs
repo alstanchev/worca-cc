@@ -10,10 +10,11 @@ import { DOORS, DRAFT_TEXT } from '../src/shared/refinery/chat-texts.mjs';
 import { previewProposal, validateProposal } from '../src/shared/refinery/proposal.mjs';
 import { renderDocument } from '../src/shared/refinery/documents.mjs';
 
-async function mount(n, { door = true, mode = 'po', features = seedFeatures(), fetchImpl = null, route = () => {}, answer, map = new Map(), holdLoad = false } = {}) {
+async function mount(n, { door = true, mode = 'po', features = seedFeatures(), fetchImpl = null, route = () => {}, answer, map = new Map(), holdLoad = false, layout } = {}) {
   const { window } = new JSDOM('<!doctype html><body><div id="h"></div></body>');
   const doc = window.document;
   if (!map.has('worca.refinery.mode')) map.set('worca.refinery.mode', mode);
+  if (layout && !map.has('worca.refinery.layout')) map.set('worca.refinery.layout', layout);
   const storage = { getItem: (k) => map.get(k) ?? null, setItem: (k, v) => map.set(k, String(v)), removeItem: (k) => map.delete(k) };
   const board = { features };
   const opened = [];
@@ -163,7 +164,7 @@ test('Interview me: once, on the empty Stakeholder level, for the PO, while ther
 });
 
 test('T-L3 the list: rows are buttons with no current mark; no count chips; New need follows the mode; the card opens in place', async () => {
-  const p = await mount('');
+  const p = await mount('', { layout: 'list' });
   const rows = [...p.doc.querySelectorAll('.rf-lrow')];
   assert.ok(rows.length >= 9 && rows.every((r) => r.tagName === 'BUTTON' && !r.hasAttribute('aria-current')));
   assert.ok(rows.every((r) => !/Your turn|STR \d|SWR \d|Tasks \d/.test(r.textContent)));
@@ -174,10 +175,10 @@ test('T-L3 the list: rows are buttons with no current mark; no count chips; New 
   assert.ok(p.doc.querySelector('.rf-newneed'));
   p.click('Cancel');
   assert.equal(p.doc.querySelector('.rf-newneed'), null);
-  const dev = await mount('', { mode: 'dev' });
+  const dev = await mount('', { mode: 'dev', layout: 'list' });
   assert.equal(dev.button('New need').disabled, true);
   assert.equal(dev.button('New need').title, 'Needs are added in PO mode');
-  const build = await mount('', { mode: 'dev', features: seedFeatures().map((f) => (f.n === 8 ? { ...f, tasks: [{ ...f.tasks[0], done: { how: 'hand', by: 'I', at: 'x' } }, { ...f.tasks[1], run: { runId: 'r', status: 'running' } }] } : f)) });
+  const build = await mount('', { mode: 'dev', layout: 'list', features: seedFeatures().map((f) => (f.n === 8 ? { ...f, tasks: [{ ...f.tasks[0], done: { how: 'hand', by: 'I', at: 'x' } }, { ...f.tasks[1], run: { runId: 'r', status: 'running' } }] } : f)) });
   const chipsOf = [...build.doc.querySelectorAll('.rf-lrow')].find((r) => r.textContent.startsWith('#8')).textContent;
   assert.match(chipsOf, /1 of 2 done/);
   assert.match(chipsOf, /Being built/);
@@ -262,9 +263,11 @@ test('T-R5 a row: id, statement, trace, hidden dots, chips; open: check chips wi
 test('T-R6 no check mark, cross or lone dot is drawn as text anywhere the seed reaches', async () => {
   const lone = (doc) => [...doc.querySelectorAll('*')].filter((el) => [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim() === '·'));
   for (const mode of ['po', 'dev']) {
-    const list = await mount('', { mode });
-    assert.doesNotMatch(list.doc.body.textContent, /[✓✗]/u);
-    assert.equal(lone(list.doc).length, 0);
+    for (const layout of ['columns', 'list']) {
+      const list = await mount('', { mode, layout });
+      assert.doesNotMatch(list.doc.body.textContent, /[✓✗]/u);
+      assert.equal(lone(list.doc).length, 0);
+    }
     for (const n of [5, 6, 7, 8, 9, 10, 11, 12, 14, 15]) {
       const p = await mount(n, { mode });
       for (const head of [...p.doc.querySelectorAll('.rf-row-head')]) { head.click(); }
@@ -735,5 +738,131 @@ test('T-Y1 the stylesheet: tokens only, no .rf-mode, the narrow container rule',
   assert.match(css, /@container rf \(max-width:720px\)/);
   // In the narrow rule the header is a column: the title's 360px flex-basis would become a 360px height.
   assert.match(css.slice(css.indexOf('@container rf')), /\.rf-title\{flex:0 0 auto;\}/);
+  assert.match(css, /#refinery-host>\.rf-list\.is-columns\{max-width:none;\}/);
+  assert.match(css, /\.rf-list\.is-columns>\.rf-newneed\{max-width:880px;\}/);
+  const narrow = css.slice(css.indexOf('@container rf'));
+  assert.match(narrow, /\.rf-board\{flex-direction:column/);
+  assert.match(narrow, /\.rf-col\.is-empty\{display:none;\}/);
+  assert.match(css, /\.rf-lrow:focus-visible,\.rf-bcard:focus-visible/);
   assert.match(css, /^\s*\/\* -+ Refinery \(proof of concept\): the requirements board\. Tokens only\. -+ \*\//m);
+});
+
+const stageList = ['need', 'stakeholder', 'ready', 'software', 'plan', 'build', 'verify', 'validate', 'done'];
+const colStages = (doc, sel = '.rf-col') => [...doc.querySelectorAll(sel)].map((c) => c.dataset.stage);
+
+test('T-B3 the page opens as columns: nine in stage order, no groups', async () => {
+  const p = await mount('');
+  assert.ok(p.doc.querySelector('.rf-board'));
+  assert.deepEqual(colStages(p.doc), stageList);
+  assert.equal(p.doc.querySelector('.rf-group'), null);
+});
+
+test('T-B4 the switch sits before the mode switch, stores the choice, and the choice survives a remount', async () => {
+  const p = await mount('');
+  const pressed = (t) => p.button(t).getAttribute('aria-pressed');
+  assert.equal(pressed('Columns'), 'true');
+  const head = [...p.doc.querySelectorAll('.rf-list-head [aria-label]')].map((e) => e.getAttribute('aria-label'));
+  assert.ok(head.indexOf('View') >= 0 && head.indexOf('View') < head.indexOf('Mode'));
+  const before = p.calls.length;
+  p.click('List');
+  assert.equal(p.calls.length, before);
+  assert.ok(p.doc.querySelectorAll('.rf-group').length);
+  assert.equal(p.doc.querySelector('.rf-board'), null);
+  assert.equal(p.map.get('worca.refinery.layout'), 'list');
+  assert.equal(p.map.get('worca.refinery.mode'), 'po');
+  const again = await mount('', { map: p.map });
+  assert.ok(again.doc.querySelectorAll('.rf-group').length);
+  assert.equal(again.button('List').getAttribute('aria-pressed'), 'true');
+  const odd = await mount('', { map: new Map([['worca.refinery.layout', 'bogus']]) });
+  assert.ok(odd.doc.querySelector('.rf-board'));
+});
+
+test('T-B5 a card is a button that routes, with one chip by precedence, and nothing to drag', async () => {
+  const routed = [];
+  const p = await mount('', { route: (x) => routed.push(x) });
+  const card = (n) => [...p.doc.querySelectorAll('.rf-bcard')].find((c) => c.textContent.startsWith(`#${n}`));
+  assert.equal(card(12).tagName, 'BUTTON');
+  card(12).click();
+  assert.deepEqual(routed, ['12']);
+  const chip = card(12).querySelector('.rf-chip');
+  assert.match(chip.textContent, /^\d+ to fix$/);
+  assert.ok(chip.classList.contains('warn'));
+  const done = card(5).querySelector('.rf-chip');
+  assert.equal(done.textContent, 'Accepted');
+  assert.ok(done.classList.contains('ok'));
+  assert.equal(card(15).querySelector('.rf-chip'), null);
+  const board = p.doc.querySelector('.rf-board');
+  assert.equal(board.querySelector('.rf-track'), null);
+  assert.equal(board.querySelector('[draggable]'), null);
+});
+
+test('T-B6 "Your turn" follows the mode, and each head carries the full label as its title', async () => {
+  const p = await mount('');
+  assert.deepEqual(colStages(p.doc, '.rf-col.is-mine'), ['need', 'stakeholder', 'validate']);
+  assert.ok([...p.doc.querySelectorAll('.rf-col.is-mine')].every((c) => c.querySelector('.rf-chip.blue')?.textContent === 'Your turn'));
+  assert.equal(p.doc.querySelectorAll('.rf-col .rf-chip.blue').length, 3);
+  p.click('Developer');
+  assert.deepEqual(colStages(p.doc, '.rf-col.is-mine'), ['ready', 'software', 'plan', 'build', 'verify']);
+  const ready = p.doc.querySelector('[data-stage="ready"]');
+  assert.equal(ready.querySelector('.rf-col-name').textContent, 'Ready');
+  assert.equal(ready.querySelector('.rf-col-name').title, 'Ready for development');
+  assert.equal(ready.getAttribute('aria-label'), 'Ready for development');
+});
+
+test('T-B7 an empty column says so and counts 0', async () => {
+  const seed = seedFeatures();
+  const features = [{ ...seed.find((f) => f.n === 15) }, { ...seed.find((f) => f.n === 8) }];
+  const p = await mount('', { features });
+  const empty = [...p.doc.querySelectorAll('.rf-col.is-empty')];
+  assert.equal(empty.length, 7);
+  assert.ok(empty.every((c) => c.querySelector('.rf-col-empty').textContent === 'Nothing here' && c.querySelector('.n').textContent === '0'));
+});
+
+test('T-B8 with no feature there is no switch and no board; the intro and New need stay', async () => {
+  const p = await mount('', { features: [] });
+  assert.equal(p.doc.querySelector('[aria-label="View"]'), null);
+  assert.equal(p.doc.querySelector('.rf-board'), null);
+  assert.equal(p.doc.querySelector('.rf-col'), null);
+  assert.ok(p.button('New need'));
+  assert.match(p.text(), /Refine a feature from a need/);
+  assert.ok(!p.doc.querySelector('.rf-list').classList.contains('is-columns'));
+});
+
+test('T-B9 is-columns is on the root only while the board is drawn', async () => {
+  const p = await mount('');
+  assert.ok(p.doc.querySelector('.rf-list').classList.contains('is-columns'));
+  p.click('List');
+  assert.ok(!p.doc.querySelector('.rf-list').classList.contains('is-columns'));
+});
+
+test('T-B10 New need opens above the columns', async () => {
+  const p = await mount('');
+  p.click('New need');
+  const form = p.doc.querySelector('.rf-list > .rf-newneed');
+  const board = p.doc.querySelector('.rf-board');
+  assert.ok(form && board);
+  assert.ok(form.compareDocumentPosition(board) & 4);   // board follows
+});
+
+test('T-B11 a repaint of the same place keeps the board scrolled sideways; a feature page or the list does not', async () => {
+  const p = await mount('');
+  const store = new WeakMap();
+  const proto = p.window.HTMLElement.prototype;
+  Object.defineProperty(proto, 'scrollLeft', { configurable: true, get() { return store.get(this) ?? 0; }, set(v) { store.set(this, v); } });
+  try {
+    const first = p.doc.querySelector('.rf-board');
+    first.scrollLeft = 140;
+    p.board.features = p.board.features.map((f) => (f.n === 15 ? { ...f, title: 'Changed title' } : f));
+    await p.view.changed();
+    const next = p.doc.querySelector('.rf-board');
+    assert.notEqual(next, first);
+    assert.equal(next.scrollLeft, 140);
+    await p.view.show('12');
+    await p.view.show('');
+    assert.equal(p.doc.querySelector('.rf-board').scrollLeft, 0);
+    p.doc.querySelector('.rf-board').scrollLeft = 90;
+    p.click('List');
+    p.click('Columns');
+    assert.equal(p.doc.querySelector('.rf-board').scrollLeft, 0);
+  } finally { delete proto.scrollLeft; }
 });

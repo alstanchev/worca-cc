@@ -22,7 +22,7 @@ body.view-refinery .main{display:flex;flex-direction:column;overflow:hidden;padd
 .rf-newneed{padding:12px;}
 .rf-lrow{display:flex;align-items:center;gap:12px;width:100%;min-height:52px;padding:8px 12px;border:0;background:none;color:var(--ink);font:inherit;text-align:left;cursor:pointer;}
 .rf-lrow:hover{background:var(--field);}
-.rf-lrow:focus-visible,.rf-row-head:focus-visible,.rf-gap:focus-visible,.rf-link:focus-visible,.rf-crumb:focus-visible,.rf-add-row:focus-visible{outline:2px solid var(--ink);outline-offset:-2px;}
+.rf-lrow:focus-visible,.rf-bcard:focus-visible,.rf-row-head:focus-visible,.rf-gap:focus-visible,.rf-link:focus-visible,.rf-crumb:focus-visible,.rf-add-row:focus-visible{outline:2px solid var(--ink);outline-offset:-2px;}
 .rf-ltitle{flex:1 1 0;min-width:0;display:flex;flex-direction:column;}
 .rf-track{display:inline-flex;gap:3px;}
 .rf-step{width:12px;height:4px;border-radius:var(--r-xs);background:var(--line-2);}
@@ -33,6 +33,22 @@ body.view-refinery .main{display:flex;flex-direction:column;overflow:hidden;padd
 .rf-sub{color:var(--ink-2);font-size:var(--fs-caption);}
 .rf-note{margin:0;color:var(--ink-2);font-size:var(--fs-meta);line-height:var(--lh-body);}
 .rf-label{display:block;color:var(--ink-2);font-size:var(--fs-caption);font-weight:600;}
+
+/* The board: one column per stage, a card for each feature. The root is lifted off the 880px page width. */
+#refinery-host>.rf-list.is-columns{max-width:none;}
+.rf-list.is-columns>.rf-newneed{max-width:880px;}
+.rf-board{display:flex;align-items:flex-start;gap:8px;overflow-x:auto;padding-bottom:12px;}
+.rf-col{flex:1 0 160px;min-width:0;display:flex;flex-direction:column;gap:6px;}
+.rf-col-head{display:flex;align-items:center;gap:6px;min-height:20px;padding:0 2px;margin-bottom:2px;}
+.rf-col-name{margin:0;font-size:var(--fs-meta);font-weight:600;color:var(--ink-2);}
+.rf-col.is-mine .rf-col-name{color:var(--ink);}
+.rf-col-head .n{color:var(--ink-2);font-variant-numeric:tabular-nums;}
+.rf-col-head .rf-chip{margin-left:auto;}
+.rf-col-empty{font-size:var(--fs-meta);color:var(--ink-2);padding:0 2px;}
+.rf-bcard{display:flex;flex-direction:column;gap:4px;width:100%;padding:10px 12px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-card);color:var(--ink);font:inherit;text-align:left;cursor:pointer;}
+.rf-bcard:hover{background:var(--field);}
+.rf-bcard-top{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:18px;}
+.rf-bcard-title{overflow-wrap:anywhere;}
 
 /* Chips: 18px high, one quiet shape, the tone in the wash. */
 .rf-chip{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:var(--r-xs);background:var(--field);color:var(--ink-2);font-size:var(--fs-caption);font-weight:500;white-space:nowrap;}
@@ -141,6 +157,9 @@ form.rf-project{display:grid;}
   .rf-title{flex:0 0 auto;}
   .rf-gate{align-items:flex-start;}
   .rf-facts,.rf-form{grid-template-columns:1fr;}
+  .rf-board{flex-direction:column;overflow-x:visible;}
+  .rf-col{flex:0 0 auto;width:100%;}
+  .rf-col.is-empty{display:none;}
 }
 
 /* The chat's Refinery card (refinery/chat-card.mjs): the applied-change card's chrome plus the list of changes. */

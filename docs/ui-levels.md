@@ -439,6 +439,12 @@ sub-path kept; `#providers/…` and `#settings/providers` land on Models › Pro
 Create the brief, Refresh, Look closer and Look again read the code with git: they are hidden while git is
 missing (`data-needs-git`), at every level.
 
+### Refinery (behind the `refinery` flag)
+
+| Element | Level |
+|---|---|
+| The page's Columns · List switch and the board: the stage columns, their counts, "Your turn", the cards and their chip | S — the Refinery page has no level gate; it shows at every level |
+
 ### Statistics, Team metrics, Team policy, Chat, Getting started
 
 | Element | Level |

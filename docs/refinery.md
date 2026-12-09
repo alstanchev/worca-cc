@@ -1,7 +1,9 @@
 # Refinery (proof of concept)
 
-A list of features behind the **Refinery** switch in Labs, grouped by whose turn it is (**Your turn**, the other mode,
-**Done**). Each row shows the feature's stage as a track of nine steps. Open one and the feature has one page: a stage
+A page of features behind the **Refinery** switch in Labs. It opens as **columns**, one per stage from Need to Done, each
+holding the features at that stage as cards; a card opens the feature. The **Columns · List** switch in the head brings
+back the list grouped by whose turn it is (**Your turn**, the other mode, **Done**), where each row shows the feature's
+stage as a track of nine steps. The browser remembers the choice. Open one and the feature has one page: a stage
 line, the title and the need, the gate, and every level on it (business, stakeholder, system and software requirements,
 then tasks), plus a **Documents** view and a **History** view. A requirement or a task opens in place: its checks, its
 chain (what it derives from and what derives from it) and its form. The **Gaps** list names what nothing derives from or

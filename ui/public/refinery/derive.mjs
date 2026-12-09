@@ -2,8 +2,9 @@
 // no clock (a `now` is passed). The parts that draw only lay these results out.
 
 import { GATES, LEVELS, MODE_LABELS, STAGES, editableLevels, stageBefore, stageOf, tasksEditable } from '../../../src/shared/refinery/model.mjs';
-import { checkGate, checkRequirement, failing, vagueWords } from '../../../src/shared/refinery/checks.mjs';
+import { checkGate, checkRequirement, failing, summarize, vagueWords } from '../../../src/shared/refinery/checks.mjs';
 import { splitStored, validateProposal } from '../../../src/shared/refinery/proposal.mjs';
+import { cardChips } from '../../../src/shared/refinery/progress.mjs';
 import { LATER } from './shared.mjs';
 
 const list = (v) => (Array.isArray(v) ? v : []);
@@ -23,6 +24,27 @@ export function groupFeatures(features, mode) {
   }
   for (const g of groups) g.features.sort((a, b) => b.n - a.n);
   return groups.filter((g) => g.features.length);
+}
+
+/** The board's columns, one per stage in order: `{ key, label, short, mine, features }`; newest first. An unknown stage counts as done. */
+export function columnsOf(features, mode) {
+  const cols = STAGES.map((st) => ({ key: st.key, label: st.label, short: shortStage(st.key), mine: st.turn === mode, features: [] }));
+  for (const f of list(features)) (cols.find((c) => c.key === f.stage) || cols[cols.length - 1]).features.push(f);
+  for (const c of cols) c.features.sort((a, b) => b.n - a.n);
+  return cols;
+}
+
+/** The one chip a board card shows, by precedence (R4): `{ text, tone } | null`. */
+export function cardChip(f, mode) {
+  const sum = summarize(f);
+  if (f.reopened) return { text: 'Reopened', tone: 'warn' };
+  if (sum.toFix > 0) return { text: `${sum.toFix} to fix`, tone: 'warn' };
+  if (sum.suspect > 0) return { text: `${sum.suspect} suspect`, tone: 'warn' };
+  if (f.stage === 'done') return { text: 'Accepted', tone: 'ok' };
+  const chips = cardChips(f, mode);
+  const warn = chips.find((c) => c.tone === 'warn');
+  if (warn) return { text: warn.text, tone: 'warn' };
+  return chips.length ? { text: chips[0].text, tone: chips[0].tone === 'ok' ? 'ok' : '' } : null;
 }
 
 /** Nine booleans: step `i` is filled when it is at or before the stage. */

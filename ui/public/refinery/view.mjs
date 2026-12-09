@@ -6,7 +6,7 @@
 
 import { taskState } from '../../../src/shared/refinery/model.mjs';
 import { icon } from '../icons.mjs';
-import { MODE_KEY, makeDrafts, makeH, staleFields } from './shared.mjs';
+import { LAYOUT_KEY, MODE_KEY, makeDrafts, makeH, staleFields } from './shared.mjs';
 import { proposalApplies, rfTabFor } from './derive.mjs';
 import { listView } from './list.mjs';
 import { featurePage } from './page.mjs';
@@ -24,9 +24,10 @@ export function mountRefineryView(deps = {}) {
   const { doc, host, route, openChat } = deps;
   const fetchImpl = deps.fetchImpl || ((...a) => fetch(...a));
   const storage = deps.storage || (typeof localStorage !== 'undefined' ? localStorage : null);
-  const s = { shown: false, features: null, error: '', msg: '', mode: 'po', open: null, creating: false, view: 'list', kind: 'StRS', copied: null, row: null, editing: null, editNeed: false,
+  const s = { shown: false, features: null, error: '', msg: '', mode: 'po', layout: 'columns', open: null, creating: false, view: 'list', kind: 'StRS', copied: null, row: null, editing: null, editNeed: false,
     proposal: null, proposals: new Map(), scrollTo: null, projects: null, projectsAsked: false, workflows: null, form: null };   // form: { kind: 'start' | 'done' | 'project', taskId?, … }
   try { if (storage && storage.getItem(MODE_KEY) === 'dev') s.mode = 'dev'; } catch { /* storage refused */ }
+  try { if (storage && storage.getItem(LAYOUT_KEY) === 'list') s.layout = 'list'; } catch { /* storage refused */ }
   const h = makeH(doc);
   const drafts = makeDrafts({ storage, h });
 
@@ -69,9 +70,15 @@ export function mountRefineryView(deps = {}) {
 
   const current = () => (s.features || []).find((f) => f.n === s.open) || null;
   const ctx = { doc, host, h, s, route, openChat, api, write, current, door, drafts, workflowName: workflowNameOf(s),
-    paint: () => paint(), setMode: (m) => setMode(m), reset: () => { route?.(''); void write('POST', '/api/refinery/reset', {}, () => drafts.clear()); } };
+    paint: () => paint(), setMode: (m) => setMode(m), setLayout: (l) => setLayout(l), reset: () => { route?.(''); void write('POST', '/api/refinery/reset', {}, () => drafts.clear()); } };
   ctx.loadProjects = () => loadProjects(ctx);
   ctx.loadWorkflows = () => loadWorkflows(ctx);
+
+  function setLayout(layout) {
+    s.layout = layout === 'list' ? 'list' : 'columns';
+    try { storage?.setItem(LAYOUT_KEY, s.layout); } catch { /* storage refused */ }
+    paint();
+  }
 
   function setMode(mode) {
     s.mode = mode;
@@ -110,10 +117,13 @@ export function mountRefineryView(deps = {}) {
     const focus = form ? { key: form.dataset.key, name: el.name, value: valued ? el.value : null, from: el.selectionStart, to: el.selectionEnd } : null;
     const opened = new Set([...host.querySelectorAll('details[data-key][open]')].map((d) => d.dataset.key));
     const top = host.scrollTop;
+    const board = host.querySelector('.rf-board')?.scrollLeft;
     const same = lastPlace === `${s.open}|${s.view}`;
     return () => {
       lastPlace = `${s.open}|${s.view}`;
       host.scrollTop = same ? top : 0;
+      const now = host.querySelector('.rf-board');
+      if (now && same && typeof board === 'number') now.scrollLeft = board;
       for (const d of host.querySelectorAll('details[data-key]')) if (opened.has(d.dataset.key)) d.open = true;
       if (!focus) return;
       const again = [...host.querySelectorAll('form[data-key]')].find((x) => x.dataset.key === focus.key);

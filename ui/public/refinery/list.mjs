@@ -5,12 +5,32 @@ import { summarize } from '../../../src/shared/refinery/checks.mjs';
 import { DOORS } from '../../../src/shared/refinery/chat-texts.mjs';
 import { cardChips } from '../../../src/shared/refinery/progress.mjs';
 import { chip, field, INTRO } from './shared.mjs';
-import { groupFeatures, trackSteps } from './derive.mjs';
+import { cardChip, columnsOf, groupFeatures, trackSteps } from './derive.mjs';
 
 /** The two-button switch between the PO's and the developer's view. */
 export function modeSwitch(ctx) {
   const { h, s } = ctx;
   return h('div', { class: 'seg', role: 'group', 'aria-label': 'Mode' }, MODES.map((m) => h('button', { type: 'button', 'aria-pressed': s.mode === m ? 'true' : 'false', text: MODE_LABELS[m], onclick: () => ctx.setMode(m) })));
+}
+
+/** The two-button switch between the board's columns and the list. */
+export function layoutSwitch(ctx) {
+  const { h, s } = ctx;
+  return h('div', { class: 'seg', role: 'group', 'aria-label': 'View' }, [['columns', 'Columns'], ['list', 'List']].map(([v, text]) => h('button', { type: 'button', 'aria-pressed': s.layout === v ? 'true' : 'false', text, onclick: () => ctx.setLayout(v) })));
+}
+
+/** The board: one column per stage, a card for each feature in it. */
+export function boardColumns(ctx) {
+  const { h, s, route } = ctx;
+  return h('div', { class: 'rf-board' }, columnsOf(s.features || [], s.mode).map((c) => h('section', { class: `rf-col${c.mine ? ' is-mine' : ''}${c.features.length ? '' : ' is-empty'}`, 'data-stage': c.key, 'aria-label': c.label },
+    h('div', { class: 'rf-col-head' }, h('h2', { class: 'rf-col-name', title: c.label, text: c.short }), h('span', { class: 'n', text: String(c.features.length) }), c.mine ? chip(h, 'Your turn', 'blue') : null),
+    c.features.map((f) => {
+      const k = cardChip(f, s.mode);
+      return h('button', { type: 'button', class: 'rf-bcard', onclick: () => route?.(String(f.n)) },
+        h('span', { class: 'rf-bcard-top' }, h('span', { class: 'rf-id', text: `#${f.n}` }), k ? chip(h, k.text, k.tone) : null),
+        h('span', { class: 'rf-bcard-title', text: f.title }));
+    }),
+    c.features.length ? null : h('span', { class: 'rf-col-empty', text: 'Nothing here' }))));
 }
 
 function listRow(ctx, f) {
@@ -53,12 +73,14 @@ export function listView(ctx) {
   const features = s.features || [];
   const head = h('div', { class: 'rf-list-head' },
     h('div', { class: 'rf-list-title' }, h('h1', { text: 'Requirements' }), h('p', { class: 'rf-note', text: features.length ? 'Every feature, from a need to accepted.' : INTRO })),
+    features.length ? layoutSwitch(ctx) : null,
     modeSwitch(ctx),
     h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Reset sample', onclick: () => ctx.reset() }),
     h('button', { type: 'button', class: 'btn btn-sm btn-primary', text: 'New need', disabled: s.mode !== 'po', title: s.mode !== 'po' ? `Needs are added in ${MODE_LABELS.po} mode` : null,
       onclick: () => { s.creating = true; route?.(''); ctx.paint(); } }));
-  return h('div', { class: 'rf-list' }, head, s.creating ? newNeedCard(ctx) : null,
-    groupFeatures(features, s.mode).map((g) => h('section', { class: 'rf-group', 'data-group': g.key },
+  const board = s.layout === 'columns' && features.length > 0;
+  return h('div', { class: board ? 'rf-list is-columns' : 'rf-list' }, head, s.creating ? newNeedCard(ctx) : null,
+    board ? boardColumns(ctx) : groupFeatures(features, s.mode).map((g) => h('section', { class: 'rf-group', 'data-group': g.key },
       h('h2', { class: 'rf-h' }, g.label, h('span', { class: 'n', text: String(g.features.length) })),
       h('div', { class: 'rf-card' }, g.features.map((f) => listRow(ctx, f))))));
 }

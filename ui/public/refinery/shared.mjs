@@ -2,6 +2,7 @@
 // typing, and the small builders and constants. Nothing here runs at load time.
 
 export const MODE_KEY = 'worca.refinery.mode';
+export const LAYOUT_KEY = 'worca.refinery.layout';
 const DRAFTS_KEY = 'worca.refinery.drafts';
 const BASES_KEY = 'worca.refinery.draftBases';
 export const FIELD_LABELS = Object.freeze({ statement: 'Statement', type: 'Type', priority: 'Stakeholder priority', owner: 'Owner', source: 'Source', rationale: 'Rationale', risk: 'Risk',
