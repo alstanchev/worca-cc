@@ -49,10 +49,11 @@ export function questionDeferredPrompt({ cardId, card, questionId }) {
 }
 
 /** The event that continues an interview after Apply or Dismiss on its proposal. */
-export function refineryCardEventPrompt({ cardId, state, feature, written }) {
+export function refineryCardEventPrompt({ cardId, state, feature, written, edited }) {
   if (state === 'applied') {
     const ids = Array.isArray(written) && written.length ? ` Written: ${written.join(', ')}.` : '';
-    return `[worca event] refinery card ${cardId} applied on #${feature}.${ids} Continue.`;
+    const by = edited ? ' The person edited it before applying.' : '';
+    return `[worca event] refinery card ${cardId} applied on #${feature}.${ids}${by} Continue.`;
   }
   return `[worca event] refinery card ${cardId} dismissed on #${feature}. Continue.`;
 }

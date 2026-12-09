@@ -2,10 +2,10 @@
 // Overview, the item selected when no row is.
 
 import { editableLevels, levelOf, reopenTarget, taskState, taskStateLabel, tasksEditable } from '../../../src/shared/refinery/model.mjs';
-import { DOORS, DRAFT_TEXT } from '../../../src/shared/refinery/chat-texts.mjs';
+import { DOORS, DRAFT_TEXT, resolveText } from '../../../src/shared/refinery/chat-texts.mjs';
 import { icon } from '../icons.mjs';
 import { chip } from './shared.mjs';
-import { TONES, gapsDrawn, gateSummary, missingRows, treeOrder, treeRows } from './derive.mjs';
+import { TONES, gapsDrawn, gateSummary, missingRows, treeOrder, treeRows, underivedStakeholder } from './derive.mjs';
 import { reopenForm } from './form.mjs';
 import { addRequirement, goTo } from './rows.mjs';
 import { addTaskForm, autoSwitch, projectLine } from './tasks.mjs';
@@ -63,10 +63,45 @@ export function treePanel(ctx, f) {
       s.needsOnly && !rows.length ? h('p', { class: 'rf-note', text: 'Nothing needs you now.' }) : null));
 }
 
+const gapKey = (g) => `${g.id}|${g.chip}`;
+/** The "Resolve in Chat" button under the Gaps: all the gaps, or the ones picked. It keeps its own text in step with the picks. */
+function resolveButton(ctx, f) {
+  const { h, s, openChat } = ctx;
+  if (!openChat) return { el: null, update() {} };
+  const chosen = () => gapsDrawn(f, s.mode, s.proposal).filter((g) => s.gapPicks.has(gapKey(g)));
+  const text = () => (s.gapPicks.size ? `Resolve ${chosen().length} in Chat` : 'Resolve all in Chat');
+  const button = h('button', { type: 'button', class: 'btn btn-sm btn-primary rf-resolve', text: text(),
+    onclick: () => { const picked = chosen(); openChat({ text: resolveText(picked.length ? picked : gapsDrawn(f, s.mode, s.proposal)) }); } });
+  const el = h('div', { class: 'rf-resolve-row' }, button, h('span', { class: 'rf-note', text: 'Chat asks what it needs, one gap at a time, and proposes each change.' }));
+  return { el, update: () => { button.textContent = text(); } };
+}
+/** One gap of the Overview: its toggle, then the button that opens the row. The toggle never repaints the page. */
+function gapRow(ctx, g, resolve) {
+  const { h, doc, s, openChat } = ctx;
+  const open = h('button', { type: 'button', class: 'rf-gap', onclick: () => goTo(ctx, g.id) },
+    h('span', { class: 'rf-id', text: g.id }), h('span', { class: 'rf-stmt', text: g.statement || 'No statement yet' }), chip(h, g.chip, 'warn'));
+  if (!openChat) return open;
+  const box = h('span', { class: 'rf-gap-box' });
+  const paintBox = (on) => { box.replaceChildren(...(on ? [icon(doc, 'check', 12)] : [])); };
+  const on = s.gapPicks.has(gapKey(g));
+  const pick = h('button', { type: 'button', class: 'rf-gap-pick', 'aria-pressed': on ? 'true' : 'false', 'aria-label': `Select ${g.id}: ${g.chip}`,
+    onclick: () => {
+      const now = !s.gapPicks.delete(gapKey(g));
+      if (now) s.gapPicks.add(gapKey(g));
+      pick.setAttribute('aria-pressed', now ? 'true' : 'false');
+      paintBox(now);
+      resolve.update();
+    } }, box);
+  paintBox(on);
+  return h('div', { class: 'rf-gaprow' }, pick, open);
+}
+
 /** The Overview: what is missing, the gaps, the work, the reopen form and the adds; each card only when it has something. */
 export function overview(ctx, f) {
-  const { h, doc, s, door } = ctx;
-  const card = (title, ...kids) => h('div', {}, h('h2', { class: 'rf-h', text: title }), h('div', { class: 'rf-card' }, kids));
+  const { h, doc, s, door, openChat } = ctx;
+  const resolve = resolveButton(ctx, f);
+  const cardNoted = (title, note, ...kids) => h('div', {}, note ? h('div', { class: 'rf-h-row' }, h('h2', { class: 'rf-h', text: title }), h('span', { class: 'rf-h-note', text: note })) : h('h2', { class: 'rf-h', text: title }), h('div', { class: 'rf-card' }, kids));
+  const card = (title, ...kids) => cardNoted(title, null, ...kids);
   const out = [];
   const missing = missingRows(f, s.mode);
   const order = treeOrder(f, s.mode, s.proposal);
@@ -77,8 +112,7 @@ export function overview(ctx, f) {
   }
   const gaps = gapsDrawn(f, s.mode, s.proposal);
   if (gaps.length) {
-    out.push(card('Gaps', gaps.map((g) => h('button', { type: 'button', class: 'rf-gap', onclick: () => goTo(ctx, g.id) },
-      h('span', { class: 'rf-id', text: g.id }), h('span', { class: 'rf-stmt', text: g.statement || 'No statement yet' }), chip(h, g.chip, 'warn')))));
+    out.push(cardNoted('Gaps', openChat ? 'Select the ones to resolve, or resolve all.' : null, gaps.map((g) => gapRow(ctx, g, resolve)), openChat ? resolve.el : null));
   }
   const asked = questionsCard(ctx, f);
   if (asked) out.push(asked);
@@ -97,7 +131,8 @@ export function overview(ctx, f) {
       const none = !f.requirements.some((r) => r.level === l && r.status !== 'dropped');
       return h('div', { class: 'rf-add' },
         h('button', { type: 'button', class: 'rf-add-row', onclick: () => void addRequirement(ctx, f, { level: l }) }, icon(doc, 'plus', 14), `Add a ${levelOf(l).label.toLowerCase()}`),
-        none && DRAFT_TEXT[l] ? door('Draft in Chat', () => ({ text: DRAFT_TEXT[l] })) : null,
+        l === 'software' ? (none || underivedStakeholder(f) ? door('Derive in Chat', () => ({ text: DRAFT_TEXT.software })) : null)
+          : none && DRAFT_TEXT[l] ? door('Draft in Chat', () => ({ text: DRAFT_TEXT[l] })) : null,
         none && l === 'stakeholder' ? door('Interview me', () => ({ text: DOORS.interview })) : null);
     }), can && !f.tasks.length ? h('div', { class: 'rf-add' }, door('Draft in Chat', () => ({ text: DOORS.draftTasks }))) : null, can ? addTaskForm(ctx, f) : null));
   }

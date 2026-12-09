@@ -182,3 +182,79 @@ test('a feature without questions gets no questions key from a proposal that add
   applyProposal(15, stored(15, BR), { who: 'Ann' });
   assert.equal(Object.hasOwn(card(15), 'questions'), false);
 });
+
+// ---- removal, answers, a held card, reviseProposal ----
+import { holdCard, reviseProposal } from '../src/core/refinery/store.mjs';
+
+/** Card #10 with a loose draft software requirement stored on the board. */
+function withLoose() {
+  resetSample();
+  const data = JSON.parse(readFileSync(file(), 'utf8'));
+  const f = data.features.find((x) => x.n === 10);
+  f.requirements.push({ ...f.requirements.find((r) => r.id === 'SWR-10-2'), id: 'SWR-10-3', derivesFrom: [], statement: 'The service shall keep a loose row.' });
+  writeFileSync(file(), JSON.stringify(data));
+}
+const RM = { op: 'remove_requirement', id: 'SWR-10-3' };
+
+test('Apply removes a requirement and records it; a removal whose target got a parent since is refused as stale', () => {
+  withLoose();
+  const proposal = stored(10, RM);
+  const { written } = applyProposal(10, proposal, { who: 'Ann' });
+  assert.deepEqual(written, ['SWR-10-3']);
+  assert.equal(card(10).requirements.some((r) => r.id === 'SWR-10-3'), false);
+  assert.equal(card(10).events.at(-1).what, 'SWR-10-3 removed (proposed in Chat)');
+  withLoose();
+  const again = stored(10, RM);
+  updateRequirement(10, 'SWR-10-3', { mode: 'dev', who: 'Ann', derivesFrom: ['STR-10-1'] });
+  const before = bytes();
+  assert.match(refused(10, again).message, /SWR-10-3 changed since this was proposed\./);
+  assert.equal(bytes(), before);
+});
+
+test('Apply answers an open question, replaces an answer, and refuses one whose answer changed since', () => {
+  resetSample();
+  const open = stored(10, { op: 'answer_question', id: 'Q-10-1', text: 'Both parts.' });
+  const { written } = applyProposal(10, open, { who: 'Ann' });
+  assert.deepEqual(written, ['Q-10-1']);
+  const q = card(10).questions.find((x) => x.id === 'Q-10-1');
+  assert.deepEqual([q.answer.text, q.answer.by, typeof q.answer.at], ['Both parts.', 'Ann', 'string']);
+  assert.equal(card(10).events.at(-1).what, 'Q-10-1 answered (proposed in Chat)');
+  const replace = stored(10, { op: 'answer_question', id: 'Q-10-1', text: 'Only one part.' });
+  applyProposal(10, replace, { who: 'Ann' });
+  assert.equal(card(10).questions.find((x) => x.id === 'Q-10-1').answer.text, 'Only one part.');
+  const late = stored(10, { op: 'answer_question', id: 'Q-10-1', text: 'A third.' });
+  applyProposal(10, stored(10, { op: 'answer_question', id: 'Q-10-1', text: 'Moved on.' }), { who: 'Ann' });
+  const before = bytes();
+  assert.match(refused(10, late).message, /Q-10-1 changed since this was proposed\./);
+  assert.equal(bytes(), before);
+});
+
+test('Apply while the card is held is refused and writes nothing; the same card applies after the release', () => {
+  resetSample();
+  const proposal = stored(15, BR);
+  const before = bytes();
+  const release = holdCard(15);
+  try {
+    const err = refused(15, proposal);
+    assert.deepEqual(err.status, 409);
+    assert.equal(err.message, 'A start is in progress for this card.');
+  } finally { release(); }
+  assert.equal(bytes(), before);
+  assert.deepEqual(applyProposal(15, proposal, { who: 'Ann' }).written, ['BR-15-1']);
+});
+
+test('reviseProposal returns the edited card and writes nothing; refuses a stale card and a card whose warnings moved', () => {
+  resetSample();
+  const proposal = { ...stored(12, { op: 'edit_requirement', id: 'STR-12-3', set: { statement: 'The notification shall be sent within 60 seconds.', acceptance: 'Measured in the test environment.' } }), then: 'continue' };
+  const before = bytes();
+  const next = reviseProposal(12, proposal, { index: 0, set: { acceptance: 'Measured twice.' } });
+  assert.equal(bytes(), before);
+  assert.deepEqual([next.edited, next.result, next.then, next.changes[0].set.acceptance], [true, null, 'continue', 'Measured twice.']);
+  const refuse = (p, a) => { try { reviseProposal(12, p, a); } catch (e) { return e; } assert.fail('refused'); };
+  const bad = refuse(proposal, { index: 0, set: { statement: 'x' } });
+  assert.equal(bad.code, 'REFINERY_EDIT_REFUSED');
+  assert.ok(bad.reasons.length >= 1);
+  updateRequirement(12, 'STR-12-3', { mode: 'po', who: 'Ann', statement: 'The notification shall change.' });
+  assert.deepEqual(refuse(proposal, { index: 0, set: { acceptance: 'Again.' } }).reasons, ['STR-12-3 changed since this was proposed.']);
+  assert.equal(refuse({ ...proposal, warnings: ['x'] }, { index: 0, set: { acceptance: 'Again.' } }).code, 'REFINERY_EDIT_REFUSED');
+});

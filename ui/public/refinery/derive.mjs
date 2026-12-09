@@ -1,9 +1,9 @@
 // ui/public/refinery/derive.mjs — what the Refinery page works out from the data, as pure functions: no DOM, no storage,
 // no clock (a `now` is passed). The parts that draw only lay these results out.
 
-import { GATES, LEVELS, MODE_LABELS, PARENT_LEVELS, STAGES, editableLevels, levelOf, stageBefore, stageOf, taskState, taskStateLabel, tasksEditable } from '../../../src/shared/refinery/model.mjs';
+import { GATES, LEVELS, MODE_LABELS, PARENT_LEVELS, STAGES, editableLevels, levelOf, stageBefore, stageOf, taskState, taskStateLabel, tasksEditable, wasAgreed } from '../../../src/shared/refinery/model.mjs';
 import { checkGate, checkRequirement, failing, summarize, vagueWords } from '../../../src/shared/refinery/checks.mjs';
-import { splitStored, validateProposal } from '../../../src/shared/refinery/proposal.mjs';
+import { splitStored, staleChanges, validateProposal } from '../../../src/shared/refinery/proposal.mjs';
 import { autoLine, cardChips } from '../../../src/shared/refinery/progress.mjs';
 import { LATER } from './shared.mjs';
 
@@ -55,48 +55,41 @@ export function trackSteps(stage) {
 
 // ---- proposals ----
 /** The ids (or 'need') whose stored `before` no longer matches `f`: somebody changed the row since it was proposed. */
-export function staleIds(f, changes, befores) {
-  const out = [];
-  list(changes).forEach((c, i) => {
-    const before = befores?.[i];
-    if (!before) return;
-    const target = c.op === 'edit_need' ? f : (c.op === 'edit_task' ? list(f.tasks) : list(f.requirements)).find((x) => x.id === c.id);
-    if (!target) return;   // gone: the validation names it
-    if (Object.entries(before).some(([k, v]) => JSON.stringify(target[k] ?? (Array.isArray(v) ? [] : '')) !== JSON.stringify(v))) out.push(c.op === 'edit_need' ? 'need' : c.id);
-  });
-  return [...new Set(out)];
-}
+export const staleIds = staleChanges;
 
 /** Whether a waiting proposal (`{ feature, cardId, summary, changes }`) would still apply to `f` as it is now. */
 export function proposalApplies(f, proposal) {
   if (!f || !proposal || proposal.feature !== f.n) return false;
   const { raw, befores } = splitStored({ feature: f.n, summary: proposal.summary, changes: proposal.changes });
-  if (staleIds(f, raw.changes, befores).length) return false;
+  if (staleChanges(f, raw.changes, befores).length) return false;
   const result = validateProposal(f, { ...raw, feature: f.n });
   if (!result.ok) return false;
   const ids = (changes) => list(changes).filter((c) => String(c.op).startsWith('add_') && c.op !== 'add_question').map((c) => c.id);
   return JSON.stringify(ids(result.changes)) === JSON.stringify(ids(proposal.changes));
 }
 
-/** What a proposal adds and changes, as the tree draws it. `edit_need` is left out: the data has no removal op.
+/** What a proposal adds and changes, as the tree draws it. `edit_need`, `add_question` and `answer_question` are left out.
  *  Each addition keeps its `parents` (what it derives from, or the requirements a task satisfies) and the fields it holds. */
 export function proposedRows(f, proposal) {
   const added = {};
   const changed = {};
+  const removed = {};
   const copy = (c, keys) => Object.fromEntries(keys.filter((k) => c[k] !== undefined).map((k) => [k, c[k]]));
-  for (const c of list(proposal?.changes)) {
+  list(proposal?.changes).forEach((c, index) => {
     if (c.op === 'add_requirement') {
-      (added[c.level] ||= []).push({ id: c.id, level: c.level, parents: list(c.resolved?.derivesFrom ?? c.derivesFrom),
+      (added[c.level] ||= []).push({ index, ...(c.ref !== undefined ? { ref: c.ref } : {}), id: c.id, level: c.level, parents: list(c.resolved?.derivesFrom ?? c.derivesFrom),
         ...copy(c, ['statement', 'acceptance', 'criterion', 'method', 'type', 'priority', 'owner', 'source', 'rationale', 'risk', 'difficulty']) });
     } else if (c.op === 'add_task') {
-      (added.tasks ||= []).push({ id: c.id, parents: list(c.resolved?.satisfies ?? c.satisfies), ...copy(c, ['title', 'size', 'description']) });
+      (added.tasks ||= []).push({ index, ...(c.ref !== undefined ? { ref: c.ref } : {}), id: c.id, parents: list(c.resolved?.satisfies ?? c.satisfies), ...copy(c, ['title', 'size', 'description']) });
     } else if (c.op === 'edit_requirement' || c.op === 'edit_task') {
       const set = c.set || {};
       const key = c.op === 'edit_task' ? 'title' : 'statement';
-      changed[c.id] = { text: Object.hasOwn(set, key) ? set[key] : null, before: Object.hasOwn(set, key) ? (c.before?.[key] ?? null) : null, set };
+      changed[c.id] = { index, resolved: c.resolved || {}, text: Object.hasOwn(set, key) ? set[key] : null, before: Object.hasOwn(set, key) ? (c.before?.[key] ?? null) : null, set };
+    } else if (c.op === 'remove_requirement') {
+      removed[c.id] = { index, statement: c.before?.statement ?? '' };
     }
-  }
-  return { added, changed };
+  });
+  return { added, changed, removed };
 }
 
 // ---- levels, gates ----
@@ -142,7 +135,7 @@ export function gapsOf(f, mode) {
 }
 
 // ---- a requirement row ----
-export const wasAgreed = (r) => r.status !== 'draft' || r.agreedVersion !== undefined;
+export { wasAgreed };
 /** The chips of a requirement row, in order: [{ text, tone }]. */
 export function statusChips(f, r, hasDraft) {
   const out = [];
@@ -228,8 +221,8 @@ const waiting = (t) => !!t.live?.waiting && taskState(t) === 'working';
 
 /** The whole tree of `f` for `mode`, before folding and filtering: `{ roots, group }` of nested nodes (T2, T6, T15). */
 function buildTree(f, mode, proposal) {
-  const { added, changed } = proposedRows(f, proposal);
-  const reqItem = (r) => ({ id: r.id, level: r.level, raw: r, parents: list(r.derivesFrom), added: false, proposed: !!changed[r.id], text: changed[r.id]?.text ?? r.statement ?? '' });
+  const { added, changed, removed } = proposedRows(f, proposal);
+  const reqItem = (r) => ({ id: r.id, level: r.level, raw: r, parents: list(r.derivesFrom), added: false, proposed: !!changed[r.id], removed: !!removed[r.id], text: changed[r.id]?.text ?? r.statement ?? '' });
   const reqs = live(f).map(reqItem);
   const addedReqs = Object.entries(added).filter(([k]) => k !== 'tasks').flatMap(([, v]) => v).map((a) => ({ id: a.id, level: a.level, raw: a, parents: a.parents, added: true, proposed: true, text: a.statement ?? '' }));
   const taskItem = (t) => ({ id: t.id, level: undefined, task: true, raw: t, parents: list(t.satisfies), added: false, proposed: !!changed[t.id], text: changed[t.id]?.text ?? t.title ?? '' });
@@ -328,8 +321,9 @@ function developerLine(f, id) {
 }
 
 /** The state chip of a tree row (T3): `{ text, tone } | null`. `row` is a requirement, a task or a proposed addition. */
-export function treeChip(f, row, mode, { proposed = false } = {}) {
+export function treeChip(f, row, mode, { proposed = false, removed = false } = {}) {
   if (proposed) return { text: 'Proposed', tone: 'blue' };
+  if (removed) return { text: 'Proposed: remove', tone: 'blue' };
   if (row.level) {
     const gap = gapsOf(f, mode).find((g) => g.id === row.id);
     if (gap) return { text: gap.chip, tone: 'warn' };
@@ -370,9 +364,10 @@ export function treeRows(f, { mode, folded = new Set(), unfolded = new Set(), ne
   const emit = (n) => {
     const hasKids = n.kids.length > 0;
     const open = hasKids && !folded.has(n.key);
-    const row = { kind: 'node', key: n.key, id: n.it.id, text: n.it.text, depth: n.depth, hasKids, open, chip: treeChip(f, n.it.raw, mode, { proposed: n.it.proposed }), unsaved: !!hasDraft(n.it.id) };
+    const row = { kind: 'node', key: n.key, id: n.it.id, text: n.it.text, depth: n.depth, hasKids, open, chip: treeChip(f, n.it.raw, mode, { proposed: n.it.proposed, removed: n.it.removed }), unsaved: !!hasDraft(n.it.id) };
     if (n.it.level) row.level = n.it.level;
     if (n.it.proposed) row.proposed = true;
+    if (n.it.removed) row.removed = true;
     out.push(row);
     if (open) for (const k of n.kids) if (keep(k)) emit(k);
     if (n.fold && foldKept(n)) {
@@ -472,4 +467,13 @@ export function readOnlyNote(f, mode, levelKey) {
   if (level.mode !== mode) return `read only: this belongs to the ${MODE_LABELS[level.mode]}`;
   const past = level.mode === 'po' ? !stageBefore(f.stage, 'ready') : fromPlan(f);
   return past ? 'agreed · read only' : 'read only';
+}
+
+/** Whether a live stakeholder requirement has nothing deriving from it yet (the Software level's "Derive in Chat"). */
+export const underivedStakeholder = (f) => live(f).some((r) => r.level === 'stakeholder' && isGap(f, r).includes('Nothing derives'));
+
+/** The additions of a proposal before change `index` that carry a ref: what a form of change `index` may derive from or satisfy. */
+export function proposalRefs(proposal, index) {
+  return list(proposal?.changes).slice(0, index).filter((c) => String(c.op).startsWith('add_') && c.ref)
+    .map((c) => ({ id: c.id, ref: c.ref, level: c.op === 'add_requirement' ? c.level : null }));
 }

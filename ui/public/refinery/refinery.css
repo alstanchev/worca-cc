@@ -223,3 +223,17 @@ form.rf-project{display:grid;}
 .rf-question-reply{margin:0;font-size:var(--fs-body);line-height:var(--lh-body);overflow-wrap:anywhere;}
 .rf-question-answer{display:flex;align-items:center;gap:8px;}
 .rf-question-answer input{flex:1 1 auto;min-width:0;}
+
+/* The gap toggles, Resolve in Chat, the edited-by-you line and a gap line's button. */
+.rf-h-row{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;}
+.rf-h-note{font-size:var(--fs-meta);color:var(--ink-3);}
+.rf-gaprow{display:flex;align-items:stretch;}
+.rf-gaprow>.rf-gap{flex:1 1 auto;min-width:0;width:auto;}
+.rf-gap-pick{flex:0 0 44px;display:flex;align-items:center;justify-content:center;padding:0;border:0;background:none;color:inherit;cursor:pointer;}
+.rf-gap-pick:focus-visible{outline:2px solid var(--ink);outline-offset:-2px;}
+.rf-gap-box{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border-radius:var(--r-xs);border:1.5px solid var(--ink-3);}
+.rf-gap-pick[aria-pressed="true"] .rf-gap-box{background:var(--ink);border-color:var(--ink);color:var(--on-ink);}
+.rf-resolve-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 12px;}
+.rf-gapline{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px;}
+.rf-reasons{margin:0;padding-left:18px;}
+.ask-rfcard-edited{font-size:var(--fs-meta);color:var(--ink-3);}

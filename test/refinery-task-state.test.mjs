@@ -1,7 +1,7 @@
 // Refinery: a task's state, the "Work is done" checks and the page's words about work (src/shared/refinery).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { GATES, TASK_STATES, taskState, taskStateLabel } from '../src/shared/refinery/model.mjs';
+import { GATES, TASK_STATES, taskEditable, taskState, taskStateLabel, untaskedBy } from '../src/shared/refinery/model.mjs';
 import { checkBuild, checkGate, summarize } from '../src/shared/refinery/checks.mjs';
 import { seedFeatures } from '../src/core/refinery/seed.mjs';
 import { autoLine, cardChips, earlierNotDone, liveTask, nextTask, runLine, sourceOf } from '../src/shared/refinery/progress.mjs';
@@ -145,4 +145,28 @@ test('cardChips adds the open-questions chip last, in Developer mode from Ready 
   const chips = cardChips({ ...build, questions: [open('Q-8-1')] }, 'dev');
   assert.equal(chips[0].text.endsWith('done'), true);
   assert.deepEqual(chips.at(-1), { text: '1 question', tone: '' });
+});
+
+test('taskEditable: the developer, in Plan any task, in Build a task with no run, no earlier runs and not done', () => {
+  assert.equal(taskEditable('dev', 'plan', task('T-1', { done: done() })), true);
+  assert.equal(taskEditable('dev', 'build', task('T-1')), true);
+  assert.equal(taskEditable('dev', 'build', task('T-1', { run: run('error') })), false);
+  assert.equal(taskEditable('dev', 'build', task('T-1', { runs: [run('error')] })), false);
+  assert.equal(taskEditable('dev', 'build', task('T-1', { done: done() })), false);
+  assert.equal(taskEditable('po', 'build', task('T-1')), false);
+  assert.equal(taskEditable('po', 'plan', task('T-1')), false);
+  for (const stage of ['need', 'stakeholder', 'ready', 'software', 'verify', 'done']) assert.equal(taskEditable('dev', stage, task('T-1')), false, stage);
+});
+
+test('untaskedBy: live software requirements that had a task and have none now', () => {
+  const reqs = [
+    { id: 'SWR-1', level: 'software', status: 'agreed' }, { id: 'SWR-2', level: 'software', status: 'agreed' },
+    { id: 'SWR-3', level: 'software', status: 'dropped' }, { id: 'SWR-4', level: 'software', status: 'agreed' }, { id: 'STR-1', level: 'stakeholder', status: 'agreed' },
+  ];
+  const t = (id, ...satisfies) => ({ id, satisfies });
+  const before = [t('A', 'SWR-1'), t('B', 'SWR-2', 'SWR-3')];
+  assert.deepEqual(untaskedBy(reqs, before, [t('A', 'SWR-1')]), ['SWR-2']);
+  assert.deepEqual(untaskedBy(reqs, before, [t('A', 'SWR-1'), t('B', 'SWR-2')]), []);
+  assert.deepEqual(untaskedBy(reqs, before, []), ['SWR-1', 'SWR-2']);
+  assert.deepEqual(untaskedBy(reqs, [t('A', 'SWR-1')], [t('A', 'SWR-1')]), [], 'SWR-4 had no task before');
 });

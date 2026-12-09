@@ -1,7 +1,7 @@
 // Refinery: a Chat proposal checked against a card (src/shared/refinery/proposal.mjs). Pure.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PROPOSAL_LIMITS, changeMode, normalizeProposal, previewProposal, splitStored, validateProposal } from '../src/shared/refinery/proposal.mjs';
+import { PROPOSAL_LIMITS, changeMode, checkStored, editStoredChange, normalizeProposal, previewProposal, splitStored, staleChanges, validateProposal } from '../src/shared/refinery/proposal.mjs';
 import { seedFeatures } from '../src/core/refinery/seed.mjs';
 import { checkRows } from './helpers/rows.mjs';
 
@@ -57,7 +57,7 @@ test('each refusal names itself, and its twin without the refused part validates
     closed('tasks after plan', stage(9, 'build'), TASK, 'plan', 'The tasks are created. The developer has to reopen the software requirements before tasks can change.'),
     closed('need closed', stage(15, 'software'), { op: 'edit_need', set: { title: 'Shorter' } }, 'need', 'The need is agreed and closed.'),
     closed('edit of an agreed STR', stage(12, 'ready'), editStr(fix), 'stakeholder', 'The stakeholder requirements are agreed. The PO has to reopen them before they can change.'),
-    closed('edit of a task after plan', stage(9, 'build'), editTask({ title: 'n' }), 'plan', 'The tasks are created. The developer has to reopen the software requirements before tasks can change.'),
+    closed('edit of a task after plan', stage(9, 'verify'), editTask({ title: 'n' }), 'plan', 'The tasks are created. The developer has to reopen the software requirements before tasks can change.'),
     row('no-op need', 15, [{ op: 'edit_need', set: { title: card(15).title } }], [{ op: 'edit_need', set: { title: 'T' } }], 'Change 1: the need sets nothing new.'),
     row('unknown field in set', 12, [editStr({ ...fix, status: 'agreed' })], [editStr(fix)], 'Change 1: unknown field "status".'),
     row('ref of a refused change', 15, [{ ...BR, priority: 'Urgent' }, STR], [BR, STR], 'Change 2: ref "a" names a change that was refused.'),
@@ -71,7 +71,7 @@ test('each refusal names itself, and its twin without the refused part validates
     row('too long', 15, [{ ...BR, statement: long }], [BR], 'Change 1: statement is longer than 4000 characters.'),
     row('enum', 15, [{ ...BR, priority: 'Urgent' }], [BR], 'Change 1: priority must be one of High, Medium, Low.'),
     row('unknown op', 15, [{ op: 'pass_gate' }], [BR], 'Change 1: unknown op "pass_gate".'),
-    row('remove op', 12, [{ op: 'remove_requirement', id: 'STR-12-3' }], [editStr(fix)], 'Change 1: unknown op "remove_requirement".'),
+    row('remove of an id the card does not have', 12, [{ op: 'remove_requirement', id: 'STR-12-9' }], [editStr(fix)], 'Change 1: unknown requirement STR-12-9.'),
     row('unknown key', 15, [{ ...BR, status: 'agreed' }], [BR], 'Change 1: unknown field "status".'),
     row('field not of the level', 15, [{ ...BR, acceptance: 'x' }], [BR], 'Change 1: acceptance does not belong on a business requirement.'),
     row('business derives', 15, [BR, { ...BR, ref: 'c', derivesFrom: ['a'] }], [BR, { ...BR, ref: 'c' }], 'Change 2: a business requirement derives from nothing.'),
@@ -228,4 +228,141 @@ test('a proposal with a then key is still refused by normalizeProposal', () => {
   const r = normalizeProposal({ ...prop(15, BR), then: 'continue' });
   assert.equal(r.ok, false);
   assert.match(r.errors[0], /Unknown field "then"/);
+});
+
+// ---- remove_requirement, answer_question, edit_task in Build, editStoredChange ----
+/** Card #10 with a software requirement that derives from nothing (the only kind Chat may propose to remove). */
+const withLoose = (over = {}, extra = {}) => {
+  const f = card(10);
+  f.requirements.push({ ...f.requirements.find((r) => r.id === 'SWR-10-2'), id: 'SWR-10-3', derivesFrom: [], statement: 'The service shall keep a loose row.', ...over });
+  Object.assign(f, extra);
+  return f;
+};
+const RM = { op: 'remove_requirement', id: 'SWR-10-3' };
+const errorsOf = (f, ...changes) => validateProposal(f, prop(f.n, ...changes)).errors;
+
+test('remove_requirement: valid for a loose draft, with before and the row gone; every refusal beside its twin', () => {
+  const f = withLoose();
+  const ok = validateProposal(f, prop(10, RM));
+  assert.deepEqual(ok.errors, []);
+  assert.equal(ok.next.requirements.some((r) => r.id === 'SWR-10-3'), false);
+  assert.equal(f.requirements.some((r) => r.id === 'SWR-10-3'), true, 'the input is untouched');
+  assert.deepEqual(ok.changes[0].before, { statement: 'The service shall keep a loose row.', derivesFrom: [] });
+  assert.equal(ok.changes[0].mode, 'dev');
+  const refusals = [
+    ['a business requirement', card(10), { op: 'remove_requirement', id: 'BR-10-1' }, 'Change 1: BR-10-1 is a business requirement: only the person removes it.'],
+    ['a live parent', card(10), { op: 'remove_requirement', id: 'SWR-10-2' }, 'Change 1: SWR-10-2 derives from STR-10-1: only a requirement that derives from nothing is removed.'],
+    ['a child', withLoose(), { op: 'remove_requirement', id: 'SWR-10-3' }, 'Change 1: SWR-10-3 has SWR-10-9 below it.'],
+    ['a task', withLoose(), { op: 'remove_requirement', id: 'SWR-10-3' }, 'Change 1: SWR-10-3 has T-10-1 below it.'],
+    ['agreed', withLoose({ status: 'agreed' }), RM, 'Change 1: SWR-10-3 was agreed: only the person removes it.'],
+    ['agreed once', withLoose({ agreedVersion: 1 }), RM, 'Change 1: SWR-10-3 was agreed: only the person removes it.'],
+    ['dropped', withLoose({ status: 'dropped' }), RM, 'Change 1: SWR-10-3 is dropped.'],
+    ['unknown', withLoose(), { op: 'remove_requirement', id: 'SWR-10-8' }, 'Change 1: unknown requirement SWR-10-8.'],
+  ];
+  refusals[2][1].requirements.push({ ...refusals[2][1].requirements.find((r) => r.id === 'SWR-10-2'), id: 'SWR-10-9', derivesFrom: ['SWR-10-3'] });
+  refusals[3][1].tasks.push({ id: 'T-10-1', title: 'T', size: 'M', satisfies: ['SWR-10-3'] });
+  for (const [name, f, change, expected] of refusals) {
+    assert.deepEqual(validateProposal(f, prop(10, change)).errors, [expected], name);
+  }
+  // A row added earlier in the same proposal that derives from the removed one is below it too (and its twin: the add alone is fine).
+  const sys = () => { const f = withLoose({ level: 'system', id: 'SWR-10-7' }); return f; };
+  const kid = { ...SWR, derivesFrom: ['SWR-10-7'] };
+  assert.deepEqual(errorsOf(sys(), kid), [], 'the twin: the added row alone');
+  assert.deepEqual(errorsOf(sys(), kid, { op: 'remove_requirement', id: 'SWR-10-7' }), ['Change 2: SWR-10-7 has SWR-10-3 below it.'], 'a row added earlier');
+  const closedCard = withLoose({}, { stage: 'plan' });
+  assert.deepEqual(errorsOf(closedCard, RM), ['The software requirements are agreed. The developer has to reopen them before they can change.']);
+  assert.deepEqual(errorsOf(withLoose(), RM), []);
+  assert.equal(changeMode({ op: 'remove_requirement', id: 'STR-12-3' }), 'po');
+  assert.deepEqual(errorsOf(card(12), { op: 'remove_requirement', id: 'STR-12-3' }), ['Change 1: STR-12-3 is a business requirement: only the person removes it.'].slice(1).concat(errorsOf(card(12), { op: 'remove_requirement', id: 'STR-12-3' })).slice(0, 1));
+});
+
+test('remove_requirement: a later change naming the removed id is unknown, in a derivesFrom, a set and a second removal', () => {
+  const f = withLoose();
+  const edit = (set) => ({ op: 'edit_requirement', id: 'SWR-10-1', set });
+  assert.deepEqual(errorsOf(f, RM, edit({ derivesFrom: ['STR-10-1', 'SWR-10-3'] })), ['Change 2: unknown requirement SWR-10-3.']);
+  assert.deepEqual(errorsOf(f, RM, { op: 'edit_requirement', id: 'SWR-10-3', set: { rationale: 'x' } }), ['Change 2: unknown requirement SWR-10-3.']);
+  assert.deepEqual(errorsOf(f, RM, RM), ['Change 2: unknown requirement SWR-10-3.']);
+});
+
+test('answer_question: valid, replaces an answer, and refuses one fault at a time', () => {
+  const ans = (id, text) => ({ op: 'answer_question', id, text });
+  const ok = validateProposal(card(10), prop(10, ans('Q-10-1', ' Both parts. ')));
+  assert.deepEqual(ok.errors, []);
+  assert.deepEqual([ok.changes[0].mode, ok.changes[0].before, ok.changes[0].text], ['dev', { answer: '' }, 'Both parts.']);
+  assert.equal(ok.changes[0].shown.question, card(10).questions[0].text);
+  assert.equal(ok.next.questions[0].answer.text, 'Both parts.');
+  assert.equal(card(10).questions[0].answer, null, 'the input is untouched');
+  const old = card(10).questions[1].answer.text;
+  assert.deepEqual(validateProposal(card(10), prop(10, ans('Q-10-2', 'A new answer'))).changes[0].before, { answer: old });
+  assert.deepEqual(errorsOf(card(10), ans('Q-10-2', old)), ['Change 1: Q-10-2 sets nothing new.']);
+  assert.deepEqual(errorsOf(card(10), ans('Q-10-7', 'x')), ['Change 1: unknown question Q-10-7.']);
+  assert.deepEqual(errorsOf(card(10), ans('Q-10-1', '  ')), ['Change 1: Write an answer (up to 2000 characters).']);
+  assert.deepEqual(errorsOf(card(10), ans('Q-10-1', 'x'.repeat(2001))), ['Change 1: Write an answer (up to 2000 characters).']);
+  assert.deepEqual(errorsOf(card(10), ans('Q-10-1', 'x'.repeat(2000))), []);
+  const early = { ...card(10), stage: 'stakeholder' };
+  assert.deepEqual(errorsOf(early, ans('Q-10-1', 'x')), ['Questions are answered from Ready for development to Validate.']);
+  assert.deepEqual(errorsOf({ ...card(10), stage: 'done' }, ans('Q-10-1', 'x')), ['Card #10 is done. A change to an accepted feature is a new need.']);
+  assert.deepEqual(normalizeProposal(prop(10, { op: 'answer_question', id: 'Q-10-1', text: 'x', set: {} })).errors, ['Change 1: unknown field "set".']);
+});
+
+test('staleChanges: an answer that moved since the proposal; an unchanged one is not stale', () => {
+  const ch = [{ op: 'answer_question', id: 'Q-10-2', text: 'n' }];
+  assert.deepEqual(staleChanges(card(10), ch, [{ answer: card(10).questions[1].answer.text }]), []);
+  assert.deepEqual(staleChanges(card(10), ch, [{ answer: 'something else' }]), ['Q-10-2']);
+  assert.deepEqual(staleChanges(card(10), [{ op: 'edit_need', set: {} }, { op: 'edit_need', set: {} }], [{ title: 'x' }, { title: 'y' }]), ['need']);
+});
+
+test('edit_task in Build: allowed before work starts, refused for a run, earlier runs or done, and when it leaves a requirement untasked', () => {
+  const build = (mark) => { const f = card(8); if (mark) mark(f.tasks[0]); return f; };
+  const edit = (set, id = 'T-8-1') => ({ op: 'edit_task', id, set });
+  assert.deepEqual(validateProposal(build(), prop(8, edit({ title: 'Renamed' }))).errors, []);
+  for (const mark of [(t) => { t.run = { status: 'error' }; }, (t) => { t.runs = [{ status: 'error' }]; }, (t) => { t.done = { how: 'hand' }; }]) {
+    assert.deepEqual(validateProposal(build(mark), prop(8, edit({ title: 'Renamed' }))).errors, ['Change 1: T-8-1 has started: a task is edited before its work starts.']);
+  }
+  assert.deepEqual(validateProposal(build((t) => { t.run = { status: 'error' }; }), prop(8, edit({ title: 'Renamed' }, 'T-8-2'))).errors, [], 'the twin without a run');
+  assert.deepEqual(errorsOf(build(), edit({ satisfies: ['SWR-8-2'] })), ['Every software requirement needs a task: SWR-8-1 would have none.']);
+  const two = build();
+  two.tasks[1].satisfies = ['SWR-8-1', 'SWR-8-2'];
+  assert.deepEqual(errorsOf(two, edit({ satisfies: ['SWR-8-2'] })), []);
+  assert.deepEqual(errorsOf(build(), { op: 'add_task', title: 'New', satisfies: ['SWR-8-1'] }), ['The tasks are created. The developer has to reopen the software requirements before tasks can change.']);
+});
+
+test('editStoredChange: an add, an edit and a task take the fields; every refusal is one sentence', () => {
+  const f = card(15);
+  const stored = previewProposal(f, validateProposal(f, prop(15, BR, STR)));
+  const added = editStoredChange(stored, 0, { statement: 'The organisation shall see every waiting review in one list.' });
+  assert.equal(added.ok, true);
+  assert.equal(added.stored.changes[0].statement, 'The organisation shall see every waiting review in one list.');
+  assert.equal(stored.changes[0].statement, BR.statement, 'the input is not mutated');
+  assert.deepEqual(Object.keys(added.stored.changes[1]).sort(), Object.keys(stored.changes[1]).sort(), 'no new field');
+  const g = card(12);
+  const fix = { statement: 'The notification shall be sent within 60 seconds.', acceptance: 'Measured in the test environment.' };
+  const es = previewProposal(g, validateProposal(g, prop(12, { op: 'edit_requirement', id: 'STR-12-3', set: fix, })));
+  const edited = editStoredChange(es, 0, { rationale: 'Because.' });
+  assert.deepEqual(edited.stored.changes[0].set, { ...fix, rationale: 'Because.' });
+  const t = card(9);
+  const ts = previewProposal(t, validateProposal(t, prop(9, { op: 'edit_task', id: 'T-9-1', set: { title: 'A' } })));
+  assert.deepEqual(editStoredChange(ts, 0, { size: 'L' }).stored.changes[0].set, { title: 'A', size: 'L' });
+  const no = (...args) => editStoredChange(...args).errors;
+  assert.deepEqual(no(stored, 0, { level: 'system' }), ['Change 1: unknown field "level".']);
+  assert.deepEqual(no(stored, 0, { ref: 'z' }), ['Change 1: unknown field "ref".']);
+  assert.deepEqual(no(ts, 0, { satisfies: ['SWR-9-1'], derivesFrom: [] }), ['Change 1: unknown field "derivesFrom".']);
+  assert.deepEqual(no(stored, 5, { statement: 'x' }), ['There is no change 6 on this card.']);
+  assert.deepEqual(no(stored, 0, {}), ['Change 1: nothing to change.']);
+  assert.deepEqual(no(stored, 0, [1]), ['Change 1: nothing to change.']);
+  const q = { ...stored, changes: [{ op: 'add_question', text: 'x', id: 'Q-1' }] };
+  assert.deepEqual(no(q, 0, { text: 'y' }), ['Change 1: a add_question change is not edited on the page.']);
+});
+
+test('a real card re-validates after editStoredChange, and checkStored notices a row that moved or warnings that differ', () => {
+  const g = card(12);
+  const stored = previewProposal(g, validateProposal(g, prop(12, { op: 'edit_requirement', id: 'STR-12-3', set: { statement: 'The notification shall be sent within 60 seconds.', acceptance: 'Measured in the test environment.' } })));
+  assert.deepEqual(checkStored(g, stored).reasons, []);
+  const moved = card(12);
+  moved.requirements.find((r) => r.id === 'STR-12-3').statement = 'The notification shall be sent now.';
+  assert.deepEqual(checkStored(moved, stored).reasons, ['STR-12-3 changed since this was proposed.']);
+  const edited = editStoredChange(stored, 0, { acceptance: 'Measured twice.' }).stored;
+  assert.deepEqual(checkStored(moved, edited).reasons.length, 1, 'still noticed after an edit of the stored card');
+  assert.deepEqual(checkStored(g, { ...stored, warnings: ['x'] }).reasons, ['What applying this would change is different now. Ask Chat to propose it again.']);
+  assert.deepEqual(splitStored({ changes: [{ op: 'answer_question', id: 'Q', text: 't', mode: 'dev', before: { answer: '' }, shown: { question: 'q' } }] }).raw.changes, [{ op: 'answer_question', id: 'Q', text: 't' }]);
 });

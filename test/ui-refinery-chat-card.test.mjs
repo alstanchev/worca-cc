@@ -98,3 +98,77 @@ test('an add_question change is drawn as a question for the developer, with the 
   const { el } = build({ id: 'card_1', state: 'proposed', card: previewProposal(f, r) });
   assert.match(el.textContent, /Q-15-1.*Question for the developer.*Which queue does the list read\?.*About.*BR-15-1/s);
 });
+
+// ---- editing a proposed row, answer and removal changes ----
+const flush = () => new Promise((r) => setImmediate(r));
+/** One document holding `n` builds of one block; `fire` sends the page's edit event and collects the answers. */
+function editDoc(block, postCards) {
+  const { window } = new JSDOM('<!doctype html><body></body>');
+  const doc = window.document;
+  const built = postCards.map((postCard) => buildRefineryCard(block, { doc, postCard, appendToComposer: () => {}, focusComposer: () => {} }));
+  const results = [];
+  const proposals = [];
+  doc.addEventListener('refinery:proposal-edit-result', (e) => results.push(e.detail));
+  doc.addEventListener('refinery:proposal', (e) => proposals.push(e.detail.state));
+  const fire = (detail) => {
+    const d = { cardId: block.id, index: 0, set: { criterion: 'Changed.' }, taken: false, ...detail };
+    doc.dispatchEvent(new window.CustomEvent('refinery:proposal-edit', { detail: d }));
+    return d;
+  };
+  return { built, results, proposals, fire, doc };
+}
+
+test('the card takes refinery:proposal-edit for its own id once, posts { edit } and answers with the result', async () => {
+  const posted = [];
+  const block = { id: 'card_1', state: 'proposed', card: card() };
+  const h = editDoc(block, [async (b, body) => { posted.push(body); return {}; }]);
+  assert.equal(h.fire({ cardId: 'card_2' }).taken, false);
+  assert.equal(h.fire({ taken: true }).taken, true);
+  assert.deepEqual(posted, [], 'another card, and an event already taken');
+  assert.equal(h.fire().taken, true);
+  await flush();
+  assert.deepEqual(posted, [{ edit: { index: 0, set: { criterion: 'Changed.' } } }]);
+  assert.deepEqual(h.results, [{ cardId: 'card_1', index: 0, ok: true }]);
+});
+
+test('two builds of one block post once; a disposed card does not take the event', async () => {
+  const posted = [];
+  const post = async (b, body) => { posted.push(body); return {}; };
+  const h = editDoc({ id: 'card_1', state: 'proposed', card: card() }, [post, post]);
+  h.fire();
+  await flush();
+  assert.equal(posted.length, 1);
+  for (const b of h.built) b.dispose();
+  assert.equal(h.fire().taken, false);
+});
+
+test('an edit refused with reasons shows "Not changed:" without Ask again, tells no refusal; another failure answers with the message', async () => {
+  const block = { id: 'card_1', state: 'proposed', card: card() };
+  const h = editDoc(block, [async () => { throw Object.assign(new Error('x'), { body: { reasons: ['Too long.'] } }); }]);
+  h.fire();
+  await flush();
+  assert.match(h.built[0].el.textContent, /Not changed:.*Too long\./s);
+  assert.equal([...h.built[0].el.querySelectorAll('button')].some((b) => b.textContent === 'Ask again'), false);
+  assert.deepEqual(h.results, [{ cardId: 'card_1', index: 0, ok: false, reasons: ['Too long.'] }]);
+  assert.deepEqual(h.proposals, [], 'no refinery:proposal after the build');
+  assert.equal(h.built[0].el.querySelector('.ask-rfcard-apply').disabled, false);
+  const o = editDoc(block, [async () => { throw new Error('offline'); }]);
+  o.fire();
+  await flush();
+  assert.deepEqual(o.results, [{ cardId: 'card_1', index: 0, ok: false, error: 'offline' }]);
+});
+
+test('Edited by you, an answer and a removal are drawn, and the written text says Answered and Removed', () => {
+  const f = { ...seedFeatures().find((x) => x.n === 10) };
+  f.requirements.push({ ...f.requirements.find((r) => r.id === 'SWR-10-2'), id: 'SWR-10-3', derivesFrom: [], statement: 'The service shall keep a loose row.' });
+  const r = validateProposal(f, { feature: 10, summary: 'Tidy', changes: [{ op: 'answer_question', id: 'Q-10-2', text: 'A new answer' }, { op: 'remove_requirement', id: 'SWR-10-3' }] });
+  assert.deepEqual(r.errors, []);
+  const stored = { ...previewProposal(f, r), edited: true };
+  const { el } = build({ id: 'card_1', state: 'proposed', card: stored });
+  assert.equal(el.querySelector('.ask-rfcard-edited').textContent, 'Edited by you');
+  assert.match(el.textContent, /Q-10-2.*Answer.*A new answer.*SWR-10-3.*Remove/s);
+  assert.equal([...el.querySelectorAll('del')].at(-1).textContent, 'The service shall keep a loose row.');
+  assert.equal(build({ id: 'card_1', state: 'proposed', card: card() }).el.querySelector('.ask-rfcard-edited'), null);
+  const done = build({ id: 'card_1', state: 'applied', card: { ...stored, result: { ok: true, written: ['Q-10-2', 'SWR-10-3'] } } });
+  assert.match(done.el.textContent, /Answered Q-10-2\. Removed SWR-10-3\./);
+});

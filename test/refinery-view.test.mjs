@@ -8,7 +8,7 @@ import { mountRefineryView } from '../ui/public/refinery/view.mjs';
 import { proposalApplies } from '../ui/public/refinery/derive.mjs';
 import { seedFeatures } from '../src/core/refinery/seed.mjs';
 import { DOORS, DRAFT_TEXT } from '../src/shared/refinery/chat-texts.mjs';
-import { previewProposal, validateProposal } from '../src/shared/refinery/proposal.mjs';
+import { editStoredChange, previewProposal, splitStored, validateProposal } from '../src/shared/refinery/proposal.mjs';
 import { renderDocument } from '../src/shared/refinery/documents.mjs';
 
 async function mount(n, { door = true, mode = 'po', features = seedFeatures(), fetchImpl = null, route = () => {}, answer, map = new Map(), holdLoad = false, layout, narrow = false } = {}) {
@@ -92,8 +92,9 @@ test('Draft in Chat appears once, on the empty stakeholder, software and task le
   const f = features.find((x) => x.n === 9);
   Object.assign(f, { stage: 'software', requirements: f.requirements.filter((r) => r.level !== 'software'), tasks: [] });
   const dev = await mount(9, { mode: 'dev', features });
-  assert.equal(dev.count('Draft in Chat'), 1);
-  dev.click('Draft in Chat');
+  assert.equal(dev.count('Draft in Chat'), 0, 'the Software level says Derive in Chat');
+  assert.equal(dev.count('Derive in Chat'), 1);
+  dev.click('Derive in Chat');
   assert.deepEqual(dev.opened[0], { text: DRAFT_TEXT.software });
   f.stage = 'plan';
   const plan = await mount(9, { mode: 'dev', features });
@@ -309,7 +310,7 @@ test('T-G2 the Overview lists the gaps and opens the row; "Derives from" ids are
   assert.deepEqual(gaps.map((b) => [b.textContent.slice(0, 8), b.querySelector('.rf-chip').textContent]), [['STR-10-3', 'Nothing derives']]);
   gaps[0].click();
   assert.equal(g.doc.querySelector('.rf-item').dataset.item, 'STR-10-3');
-  assert.equal(g.doc.querySelector('.rf-gapline').textContent, 'Nothing derives: no requirement below serves this one yet.');
+  assert.equal(g.doc.querySelector('.rf-gapline span').textContent, 'Nothing derives: no requirement below serves this one yet.');
   assert.equal((await mount(12)).doc.querySelector('.rf-gap'), null);
 });
 
@@ -608,10 +609,15 @@ test('T-T4 task edit in Plan: Edit, the form, PATCH with title, description, siz
   const patch = p.calls.find((c) => c.method === 'PATCH');
   assert.equal(patch.path, '/api/refinery/features/9/tasks/T-9-1');
   assert.deepEqual(patch.body, { title: 'Renamed task', description: '', size: features.find((f) => f.n === 9).tasks[0].size, satisfies: ['SWR-9-1', 'SWR-9-2'], mode: 'dev' });
-  const build = await building();
+  const build = await building((f) => { f.tasks[1].run = RUN(); });
   build.openRow('T-8-1');
-  assert.ok(!build.openButtons().includes('Edit'));
+  assert.ok(build.openButtons().includes('Edit'), 'a task with no run is edited in Build');
+  build.openRow('T-8-2');
+  assert.ok(!build.openButtons().includes('Edit'), 'a started task is not');
   assert.equal(build.doc.querySelector('.rf-addtask'), null);
+  const done1 = await building((f) => { f.tasks[0].done = done; });
+  done1.openRow('T-8-1');
+  assert.ok(!done1.openButtons().includes('Edit'), 'a done task is not');
 });
 
 test('the project line: pick one, set, none registered, and the PO sentence', async () => {
@@ -787,14 +793,15 @@ test('V-proposed-selected: a proposed addition is read only, says it is not save
   assert.match(item.textContent, /Not saved yet: it is written when you apply it in Chat\./);
   assert.match(item.textContent, /The report shall name the two snapshots\./);
   assert.deepEqual([...item.querySelectorAll('.rf-idlink')].map((b) => b.textContent), ['STR-10-2']);
-  assert.equal(p.openButtons().filter((t) => t === 'Edit' || /below$/.test(t)).length, 0);
+  assert.equal(p.openButtons().filter((t) => /below$/.test(t)).length, 0);
   assert.equal(item.querySelector('form'), null);
+  assert.ok(p.openButtons().includes('Edit'), 'the developer owns a software requirement: Edit opens the proposal form');
   assert.equal(p.view.context().rfRow, null);
   p.openRow('SWR-10-1');
   assert.equal(p.view.context().rfRow, 'SWR-10-1');
 });
 
-test('T-Q2 the rows go on applied, dismissed, refused and when the feature closes; another feature draws nothing; no Edit, no form', async () => {
+test('T-Q2 the rows go on applied, dismissed, refused and when the feature closes; another feature draws nothing; Edit, but no form until pressed', async () => {
   const p = await proposing();
   p.send('waiting', { feature: 12 });
   assert.equal(proposed(p).length, 0);
@@ -803,8 +810,8 @@ test('T-Q2 the rows go on applied, dismissed, refused and when the feature close
   p.send('dismissed', { feature: 12, cardId: 'card_2' });
   assert.equal(proposed(p).length, 2, 'another feature\'s events leave these rows alone');
   p.openRow('SWR-10-1');
-  assert.ok(!p.openButtons().includes('Edit'));
-  assert.equal(p.doc.querySelector('.rf-item form'), null);
+  assert.ok(p.openButtons().includes('Edit'));
+  assert.equal(p.doc.querySelector('.rf-item form'), null, 'closed until Edit is pressed');
   for (const state of ['applied', 'dismissed', 'refused']) {
     p.send('waiting');
     assert.equal(proposed(p).length, 2, state);
@@ -1420,4 +1427,183 @@ test('Q-5 D15: a waiting proposal with an add_question still applies after "Ask 
   assert.equal(proposalApplies(f, prop), true);
   const later = { ...f, seq: { ...f.seq, question: 1 }, questions: [{ id: 'Q-15-1', text: 'Another', about: null, by: 'PO', at: null, answer: null }] };
   assert.equal(proposalApplies(later, prop), true, 'the predicted id shifted to Q-15-2 and the proposal is kept');
+});
+
+// ---- Derive in Chat, the gap toggles, editing a proposed row ----
+const gapsDoc = (p) => [...p.doc.querySelectorAll('.rf-gaprow')];
+const resolveButton = (p) => p.doc.querySelector('.rf-resolve');
+
+test('Derive in Chat: on an empty Software level and with a stakeholder row nothing derives from; not in PO mode; without openChat none', async () => {
+  const some = await mount(10, { mode: 'dev' });
+  assert.equal(some.count('Derive in Chat'), 1, 'STR-10-3 has nothing derived');
+  some.click('Derive in Chat');
+  assert.deepEqual(some.opened[0], { text: DRAFT_TEXT.software });
+  const features = seedFeatures();
+  const f = features.find((x) => x.n === 10);
+  f.requirements = f.requirements.map((r) => (r.id === 'SWR-10-2' ? { ...r, derivesFrom: ['STR-10-1', 'STR-10-3'] } : r));
+  f.requirements.find((r) => r.id === 'SWR-10-1').derivesFrom = ['STR-10-1', 'STR-10-2'];
+  const all = await mount(10, { mode: 'dev', features });
+  assert.equal(all.count('Derive in Chat'), 0, 'every stakeholder requirement has something below it');
+  assert.equal((await mount(10, { mode: 'dev', door: false })).count('Derive in Chat'), 0);
+  assert.equal((await mount(12)).count('Derive in Chat'), 0);
+});
+
+test('the gap toggles flip apart; the button says all, k, and the composer gets the picked gaps in order; none without openChat', async () => {
+  const features = seedFeatures();
+  const f = features.find((x) => x.n === 10);
+  f.requirements = f.requirements.map((r) => (r.id === 'SWR-10-2' ? { ...r, derivesFrom: [] } : r));   // a second gap: derives from nothing
+  const p = await mount(10, { mode: 'dev', features });
+  const rows = gapsDoc(p);
+  assert.ok(rows.length >= 2, rows.length);
+  assert.equal(resolveButton(p).textContent, 'Resolve all in Chat');
+  const picks = rows.map((r) => r.querySelector('.rf-gap-pick'));
+  assert.equal(picks[0].getAttribute('aria-label').startsWith('Select '), true);
+  picks[1].click();
+  assert.deepEqual(picks.map((b) => b.getAttribute('aria-pressed')), ['false', 'true', ...picks.slice(2).map(() => 'false')]);
+  assert.equal(resolveButton(p).textContent, 'Resolve 1 in Chat');
+  picks[0].click();
+  assert.equal(resolveButton(p).textContent, 'Resolve 2 in Chat');
+  resolveButton(p).click();
+  const id = (r) => r.querySelector('.rf-id').textContent;
+  assert.match(p.opened[0].text, new RegExp(`^Resolve these gaps with me, one at a time: ${id(rows[0])} \\(.*\\), ${id(rows[1])} \\(`));
+  picks[0].click(); picks[1].click();
+  assert.equal(resolveButton(p).textContent, 'Resolve all in Chat');
+  resolveButton(p).click();
+  assert.equal(p.opened[1].text.split(', ').length >= rows.length, true);
+  const bare = await mount(10, { mode: 'dev', features, door: false });
+  assert.equal(bare.doc.querySelector('.rf-gap-pick'), null);
+  assert.equal(bare.doc.querySelector('.rf-resolve'), null);
+  assert.equal(bare.doc.querySelectorAll('.rf-gap').length, rows.length);
+});
+
+test('a picked gap that goes away on a board change is dropped from the picks: the button says all again', async () => {
+  const features = seedFeatures();
+  const f = features.find((x) => x.n === 10);
+  f.requirements = f.requirements.map((r) => (r.id === 'SWR-10-2' ? { ...r, derivesFrom: [] } : r));
+  const p = await mount(10, { mode: 'dev', features });
+  const picks = gapsDoc(p).map((r) => r.querySelector('.rf-gap-pick'));
+  assert.ok(picks.length >= 2);
+  picks[1].click();
+  assert.equal(resolveButton(p).textContent, 'Resolve 1 in Chat');
+  const gone = gapsDoc(p)[1].querySelector('.rf-id').textContent;
+  f.requirements = f.requirements.map((r) => (r.id === gone ? { ...r, derivesFrom: ['STR-10-1'] } : r));
+  await p.view.changed();
+  assert.equal(gapsDoc(p).some((r) => r.querySelector('.rf-id').textContent === gone), false, 'the gap closed');
+  assert.equal(resolveButton(p).textContent, 'Resolve all in Chat');
+});
+
+test('a gap toggle repaints nothing: the focus stays on it; the single gap line has its own Resolve in Chat', async () => {
+  const p = await mount(10, { mode: 'dev' });
+  const pick = p.doc.querySelector('.rf-gap-pick');
+  pick.focus();
+  pick.click();
+  assert.equal(p.doc.activeElement, pick);
+  assert.equal(p.doc.querySelector('.rf-gap-pick'), pick, 'the same element: no repaint');
+  p.doc.querySelector('.rf-gap').click();
+  p.click('Resolve in Chat');
+  assert.match(p.opened[0].text, /^Resolve these gaps with me, one at a time: STR-10-3 \(nothing derives\)\. Ask me what you need, then propose each change\.$/);
+});
+
+test('editing a proposed row: Edit opens the form, Save sends only what changed to the card, success closes it, refusal and no chat show why', async () => {
+  const p = await proposing();
+  p.send('waiting');
+  p.openRow('SWR-10-3');
+  const sent = [];
+  p.doc.addEventListener('refinery:proposal-edit', (e) => { sent.push(e.detail); e.detail.taken = true; });
+  p.click('Edit');
+  assert.equal(p.doc.querySelector('.rf-item.is-proposed form').querySelector('[name="statement"]').value, 'The report shall name the two snapshots.');
+  p.type('statement', 'The report shall name both snapshots.');
+  p.submit('.rf-item form');
+  assert.equal(sent.length, 1);
+  assert.deepEqual([sent[0].cardId, sent[0].index, sent[0].set], ['card_1', 1, { statement: 'The report shall name both snapshots.' }]);
+  assert.equal(p.doc.querySelector('.rf-item form [type="submit"]').disabled, true, 'busy while the card answers');
+  const answer = (detail) => p.doc.dispatchEvent(new p.window.CustomEvent('refinery:proposal-edit-result', { detail: { cardId: 'card_1', index: 1, ...detail } }));
+  answer({ ok: false, reasons: ['Change 2: statement is longer than 4000 characters.'] });
+  assert.match(p.doc.querySelector('.rf-item form').textContent, /Not saved:.*longer than 4000/s);
+  assert.equal(p.doc.querySelector('.rf-item form [name="statement"]').value, 'The report shall name both snapshots.', 'the typing stays');
+  p.submit('.rf-item form');
+  answer({ ok: true });
+  assert.equal(p.doc.querySelector('.rf-item form'), null, 'saved: the form closes');
+  assert.equal(p.map.get('worca.refinery.drafts') === undefined || !/prop:card_1:1/.test(p.map.get('worca.refinery.drafts')), true);
+});
+
+test('B.6 an addition that derives from another addition keeps its ref link; the pressed predicted id goes back as the ref, and an untouched link is not sent', async () => {
+  const features = seedFeatures();
+  const f = features.find((x) => x.n === 12);
+  const BR = { op: 'add_requirement', ref: 'a', level: 'business', statement: 'The organisation shall see every waiting review.', rationale: 'Waiting reviews block releases.', source: 'Retrospective' };
+  const STR = { op: 'add_requirement', ref: 'b', level: 'stakeholder', statement: 'A reviewer shall see the age of every waiting review.', rationale: 'Old reviews are picked first.', acceptance: 'The review list shows the age in hours.', derivesFrom: ['a'] };
+  const result = validateProposal(f, { feature: 12, summary: 'Two levels', changes: [BR, STR] });
+  assert.deepEqual(result.errors, []);
+  const card = previewProposal(f, result);
+  const p = await mount(12, { mode: 'po', features });
+  const sent = [];
+  p.doc.addEventListener('refinery:proposal-edit', (e) => { sent.push(e.detail); e.detail.taken = true; });
+  p.doc.dispatchEvent(new p.window.CustomEvent('refinery:proposal', { detail: { feature: 12, cardId: 'card_1', state: 'waiting', summary: card.summary, changes: card.changes } }));
+  const added = card.changes.map((c) => c.id);
+  p.openRow(added[1]);
+  p.editRow();
+  const press = (id) => p.doc.querySelector(`.rf-item form .rf-picks button[value="${id}"]`);
+  assert.equal(press(added[0]).getAttribute('aria-pressed'), 'true', 'the link to the other addition is shown pressed');
+  p.type('statement', 'A reviewer shall see the age of each waiting review.');
+  p.submit('.rf-item form');
+  assert.deepEqual([sent[0].index, sent[0].set], [1, { statement: 'A reviewer shall see the age of each waiting review.' }], 'links that did not change are left out');
+  const saved = f.requirements.find((r) => r.level === 'business' && r.status !== 'dropped');
+  assert.ok(saved, 'a saved parent to press');
+  p.doc.dispatchEvent(new p.window.CustomEvent('refinery:proposal-edit-result', { detail: { cardId: 'card_1', index: 1, ok: false, reasons: ['x'] } }));
+  press(saved.id).click();
+  p.submit('.rf-item form');
+  assert.deepEqual([...sent[1].set.derivesFrom].sort(), ['a', saved.id].sort(), 'the predicted id of the addition goes back as its ref');
+  // The edited card resolves `a` to the new row's id.
+  const edited = editStoredChange(card, 1, { derivesFrom: sent[1].set.derivesFrom });
+  assert.equal(edited.ok, true);
+  const again = validateProposal(f, splitStored(edited.stored).raw);
+  assert.deepEqual(again.errors, []);
+  assert.deepEqual([...previewProposal(f, again).changes[1].resolved.derivesFrom].sort(), [added[0], saved.id].sort());
+});
+
+test('editing a proposed row with no chat that takes the event says so; no change closes the form; a typing never opens on the saved row', async () => {
+  const p = await proposing();
+  p.send('waiting');
+  p.openRow('SWR-10-3');
+  p.click('Edit');
+  p.type('statement', 'Another text of the same row.');
+  p.submit('.rf-item form');
+  assert.match(p.doc.querySelector('.rf-item form').textContent, /Open the chat that proposed this to edit it\./);
+  p.click('Cancel');
+  p.click('Edit');
+  p.submit('.rf-item form');
+  assert.equal(p.doc.querySelector('.rf-item form'), null, 'nothing differs: the form closes');
+  p.click('Edit');
+  p.type('statement', 'Typed and then the proposal goes.');
+  p.send('applied');
+  assert.equal(p.map.get('worca.refinery.drafts') === undefined || !/prop:card_1/.test(p.map.get('worca.refinery.drafts')), true, 'the typing goes with the proposal');
+  p.openRow('SWR-10-1');
+  assert.equal(p.doc.querySelector('.rf-item form'), null);
+});
+
+test('a proposed removal is struck through with the chip Proposed: remove and no Edit', async () => {
+  const features = seedFeatures();
+  const f = features.find((x) => x.n === 10);
+  f.requirements.push({ ...f.requirements.find((r) => r.id === 'SWR-10-2'), id: 'SWR-10-3', derivesFrom: [], statement: 'The service shall keep a loose row.' });
+  const p = await mount(10, { mode: 'dev', features });
+  const card = previewProposal(f, validateProposal(f, { feature: 10, summary: 'Tidy', changes: [{ op: 'remove_requirement', id: 'SWR-10-3' }] }));
+  p.doc.dispatchEvent(new p.window.CustomEvent('refinery:proposal', { detail: { feature: 10, cardId: 'card_1', state: 'waiting', summary: card.summary, changes: card.changes } }));
+  p.openRow('SWR-10-3');
+  const item = p.doc.querySelector('.rf-item');
+  assert.equal(item.querySelector('.rf-statement del').textContent, 'The service shall keep a loose row.');
+  assert.equal(item.querySelector('.rf-chip.blue').textContent, 'Proposed: remove');
+  assert.ok(!p.openButtons().includes('Edit'));
+  assert.equal(p.doc.querySelector('.rf-tree [data-row="SWR-10-3"] .rf-chip.blue').textContent, 'Proposed: remove');
+});
+
+test('a saved edit of a task in Build closes an open start form of that task', async () => {
+  const p = await building();
+  p.openRow('T-8-1');
+  p.click('Start work');
+  assert.ok(p.doc.querySelector('.rf-startform'));
+  p.click('Edit');
+  p.type('title', 'Renamed task');
+  p.submit('.rf-item form');
+  await p.tick();
+  assert.equal(p.doc.querySelector('.rf-startform'), null);
 });

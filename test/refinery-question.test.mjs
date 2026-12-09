@@ -46,6 +46,7 @@ test('the event texts', () => {
     '[worca event] question card card_1 passed to the developer as Q-15-1. The question was "Which \\"queue\\"?". Do not ask it again.');
   assert.equal(refineryCardEventPrompt({ cardId: 'card_2', state: 'applied', feature: 15, written: ['BR-15-1', 'Q-15-1'] }), '[worca event] refinery card card_2 applied on #15. Written: BR-15-1, Q-15-1. Continue.');
   assert.equal(refineryCardEventPrompt({ cardId: 'card_2', state: 'applied', feature: 15, written: [] }), '[worca event] refinery card card_2 applied on #15. Continue.');
+  assert.equal(refineryCardEventPrompt({ cardId: 'card_2', state: 'applied', feature: 15, written: ['BR-15-1'], edited: true }), '[worca event] refinery card card_2 applied on #15. Written: BR-15-1. The person edited it before applying. Continue.');
   assert.equal(refineryCardEventPrompt({ cardId: 'card_2', state: 'dismissed', feature: 15 }), '[worca event] refinery card card_2 dismissed on #15. Continue.');
 });
 

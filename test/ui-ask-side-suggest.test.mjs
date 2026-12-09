@@ -52,7 +52,7 @@ test('Refinery: the board, then the open card by its tab', () => {
   assert.deepEqual(sideSuggestions({ view: 'refinery', rfMode: 'po' }), { heading: 'Ask about this board', items: ['What should I work on next?', 'Which cards are stuck, and why?'] });
   assert.deepEqual(at('need'), { heading: 'Ask about this need', items: ['Interview me about this need', 'Help me sharpen this need', 'What would the stakeholder requirements be?'] });
   assert.deepEqual(at('stakeholder'), { heading: 'Ask about these requirements', items: ['Draft the stakeholder requirements from the need', 'Interview me about this need', 'What is missing here?', 'Fix the requirements that fail'] });
-  assert.deepEqual(at('software'), { heading: 'Ask about these requirements', items: ['Derive the software requirements', 'What is missing here?', 'Fix the requirements that fail'] });
+  assert.deepEqual(at('software'), { heading: 'Ask about these requirements', items: ['Derive the software requirements with me: ask me what you need first, then go through the stakeholder requirements one at a time.', 'What is missing here?', 'Fix the requirements that fail'] });
   assert.deepEqual(at('plan'), { heading: 'Ask about this plan', items: ['Draft the tasks', 'Is every requirement covered?'] });
   for (const tab of ['traces', 'documents']) assert.deepEqual(at(tab), { heading: 'Ask about this card', items: ['Where are the gaps in this card?'] });
   const inBuild = (rfTab) => sideSuggestions({ view: 'refinery', rfFeature: 8, rfTab, rfStage: 'build', rfMode: 'dev' });

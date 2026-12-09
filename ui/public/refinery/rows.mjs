@@ -3,11 +3,11 @@
 
 import { PARENT_LEVELS, editableLevels, levelOf, tasksEditable } from '../../../src/shared/refinery/model.mjs';
 import { checkRequirement, failing } from '../../../src/shared/refinery/checks.mjs';
-import { DOORS } from '../../../src/shared/refinery/chat-texts.mjs';
+import { DOORS, resolveText } from '../../../src/shared/refinery/chat-texts.mjs';
 import { icon } from '../icons.mjs';
 import { chip } from './shared.mjs';
 import { gapsOf, placeOf, proposedRows, readOnlyNote, statusChips, treeOrder, treeRows, vagueSpans } from './derive.mjs';
-import { checkChips, requirementForm, suspectWhy } from './form.mjs';
+import { checkChips, proposalForm, requirementForm, suspectWhy } from './form.mjs';
 import { addTaskForm } from './tasks.mjs';
 
 const live = (f) => f.requirements.filter((r) => r.status !== 'dropped');
@@ -55,21 +55,26 @@ export async function addRequirement(ctx, f, body) {
 /** The selected requirement: its form, or its read view (T7, T9, T11, T15). */
 export function selectedRequirement(ctx, f, r) {
   const { h, s, drafts, paint, door } = ctx;
-  const changed = s.proposal ? proposedRows(f, s.proposal).changed[r.id] : null;
+  const rows = s.proposal ? proposedRows(f, s.proposal) : null;
+  const changed = rows?.changed[r.id] || null;
+  const removed = rows?.removed[r.id] || null;
   const editable = editableLevels(s.mode, f.stage).includes(r.level);
   const key = `req:${f.n}:${r.id}`;
-  if (editable && !changed && (s.editing === r.id || drafts.hasDraft(key))) return h('section', { class: 'rf-item', 'data-item': r.id }, requirementForm(ctx, f, r));
+  const pkey = changed ? `prop:${s.proposal.cardId}:${changed.index}` : null;
+  if (editable && !changed && !removed && (s.editing === r.id || drafts.hasDraft(key))) return h('section', { class: 'rf-item', 'data-item': r.id }, requirementForm(ctx, f, r));
+  if (editable && changed && (s.editing === pkey || drafts.hasDraft(pkey))) return h('section', { class: 'rf-item is-proposed', 'data-item': r.id }, requirementForm(ctx, f, r, { change: changed, index: changed.index, key: pkey }));
   const dev = levelOf(r.level).mode === 'dev';
   const typed = changed ? { ...r, ...changed.set } : r;
-  const rows = checkRequirement(typed, live(f));
+  const checks = checkRequirement(typed, live(f));
   const chips = statusChips(f, r, drafts.hasDraft(key));
   if (changed) chips[chips.length - 1] = { text: 'Proposed', tone: 'blue' };
+  if (removed) chips[chips.length - 1] = { text: 'Proposed: remove', tone: 'blue' };
   const note = readOnlyNote(f, s.mode, r.level);
   const facts = [['Type', r.type], ['Version', String(r.version)], ['Owner', r.owner], ['Source', r.source], ['Stakeholder priority', r.priority], ['Rationale', r.rationale], ['Risk', r.risk],
     ...(dev ? [['Difficulty', r.difficulty], ['Verification method', r.method]] : [])];
   const said = r.level === 'stakeholder' ? ['Accepted when', r.acceptance] : dev ? ['Passes when', r.criterion] : null;
-  const fix = failing(rows).length ? door('Fix this in Chat', () => ({ text: DOORS.fix,
-    quote: { text: `${r.id}: ${r.statement}\n\nFailing checks:\n${failing(rows).map((c) => `- ${c.label}: ${c.detail}`).join('\n')}`, src: `Refinery ${r.id}` } })) : null;
+  const fix = failing(checks).length ? door('Fix this in Chat', () => ({ text: DOORS.fix,
+    quote: { text: `${r.id}: ${r.statement}\n\nFailing checks:\n${failing(checks).map((c) => `- ${c.label}: ${c.detail}`).join('\n')}`, src: `Refinery ${r.id}` } })) : null;
   const below = editableLevels(s.mode, f.stage).filter((l) => (PARENT_LEVELS[l] || []).includes(r.level));
   const taskBelow = r.level === 'software' && tasksEditable(s.mode, f.stage);
   const taskOpen = s.form?.kind === 'task-below' && s.form.reqId === r.id;
@@ -77,10 +82,12 @@ export function selectedRequirement(ctx, f, r) {
   return h('section', { class: 'rf-item', 'data-item': r.id },
     h('div', { class: 'rf-item-head' }, h('span', { class: 'rf-tag', text: `${levelOf(r.level).label} · ${r.id}` }), chips.map((c) => chip(h, c.text, c.tone)),
       note ? h('span', { class: 'rf-note', text: note }) : null,
-      editable && !changed ? h('button', { type: 'button', class: 'btn btn-sm', text: 'Edit', onclick: () => { s.editing = r.id; paint(); } }) : null, fix),
-    h('p', { class: 'rf-statement' }, changed?.text != null ? [changed.text, h('del', { text: r.statement })] : vagueSpans(r.statement || '').map((p) => (p.mark ? h('mark', { text: p.text }) : p.text))),
-    gapsOf(f, s.mode).filter((g) => g.id === r.id).map((g) => h('p', { class: 'rf-gapline', text: GAP_TEXT[g.chip] || g.chip })),
-    checkChips(ctx, rows),
+      editable && !changed && !removed ? h('button', { type: 'button', class: 'btn btn-sm', text: 'Edit', onclick: () => { s.editing = r.id; paint(); } }) : null,
+      editable && changed ? h('button', { type: 'button', class: 'btn btn-sm', text: 'Edit', onclick: () => { s.editing = pkey; paint(); } }) : null, fix),
+    h('p', { class: 'rf-statement' }, removed ? h('del', { text: r.statement }) : changed?.text != null ? [changed.text, h('del', { text: r.statement })] : vagueSpans(r.statement || '').map((p) => (p.mark ? h('mark', { text: p.text }) : p.text))),
+    gapsOf(f, s.mode).filter((g) => g.id === r.id).map((g) => h('p', { class: 'rf-gapline' }, h('span', { text: GAP_TEXT[g.chip] || g.chip }),
+      door('Resolve in Chat', () => ({ text: resolveText([g]) })))),
+    checkChips(ctx, checks),
     said ? h('div', { class: 'rf-said' }, h('span', { class: 'rf-label', text: said[0] }), h('p', { text: said[1] || 'Not said yet' })) : null,
     h('dl', { class: 'rf-facts' }, facts.map(([k, v]) => [h('dt', { text: k }), h('dd', { text: v || '–' })]),
       h('dt', { text: 'Derives from' }), h('dd', {}, parents.length ? parents.map((id) => idLink(ctx, f, id)) : '–')),
@@ -93,14 +100,18 @@ export function selectedRequirement(ctx, f, r) {
 
 /** A row a waiting proposal would add: read only (T15). `item` is an entry of `proposedRows(...).added`. */
 export function selectedProposed(ctx, f, item) {
-  const { h } = ctx;
+  const { h, s, drafts, paint } = ctx;
   const task = !item.level;
+  const key = `prop:${s.proposal.cardId}:${item.index}`;
+  const mine = task ? s.mode === 'dev' : levelOf(item.level).mode === s.mode;
+  if (s.editing === key || drafts.hasDraft(key)) return h('section', { class: 'rf-item is-proposed', 'data-item': item.id }, proposalForm(ctx, f, item, { change: item, index: item.index, key }));
   const facts = [['Acceptance', item.acceptance], ['Passes when', item.criterion], ['Verification method', item.method], ['Type', item.type], ['Stakeholder priority', item.priority], ['Owner', item.owner],
     ['Source', item.source], ['Rationale', item.rationale], ['Risk', item.risk], ['Difficulty', item.difficulty], ['Size', item.size], ['Description', item.description]].filter(([, v]) => v);
   const ids = (list) => (list.length ? list.map((id) => idLink(ctx, f, id)) : '–');
   return h('section', { class: 'rf-item is-proposed', 'data-item': item.id },
     h('div', { class: 'rf-item-head' }, h('span', { class: 'rf-tag', text: `${task ? 'Task' : levelOf(item.level).label} · ${item.id}` }), chip(h, 'Proposed', 'blue'),
-      h('span', { class: 'rf-note', text: 'Not saved yet: it is written when you apply it in Chat.' })),
+      h('span', { class: 'rf-note', text: 'Not saved yet: it is written when you apply it in Chat.' }),
+      mine ? h('button', { type: 'button', class: 'btn btn-sm', text: 'Edit', onclick: () => { s.editing = key; paint(); } }) : null),
     h('p', { class: 'rf-statement', text: (task ? item.title : item.statement) || 'No statement yet' }),
     h('dl', { class: 'rf-facts' }, facts.map(([k, v]) => [h('dt', { text: k }), h('dd', { text: v })]),
       h('dt', { text: task ? 'Satisfies' : 'Derives from' }), h('dd', {}, ids(item.parents || []))));

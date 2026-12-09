@@ -65,6 +65,7 @@ while Refinery was not listening (during a restart).
 **Done by hand** marks a task finished outside Worca, with a note saying what was done and where; **Undo** takes it
 back. Editing a done task, or one whose run is live, marks it suspect: in Plan, **Still holds** keeps it done and
 **Build again** sets it back to do. A task that has a run is not removed.
+In Build the developer edits a task that has no run, no earlier runs and is not done (title, description, size, what it satisfies); every software requirement that had a task still has one afterwards, and every task satisfies one. A task that has started is not edited, and nothing is edited while a start is in progress for the card. Adding and removing a task stay in Plan.
 
 **Work is done** moves the card to Verify once every task is done and the tasks still cover every software requirement.
 Verification and acceptance are not part of Refinery yet.
@@ -89,12 +90,14 @@ applies as PO or as Developer, and has **Apply** and **Dismiss**.
 Apply writes all the changes at once, or none. It checks the proposal again against the card as it is then: if a row
 changed since the proposal was made, a level was agreed meanwhile, or the new versions and suspect rows are no longer
 the ones the card warned of, the card says why, stays proposed and offers **Ask again**, which fills the composer. A changed agreed requirement becomes a new version in draft, and what traces
-to it becomes suspect. Chat never passes a gate, reopens a level or removes anything. Neither Apply nor Dismiss starts
+to it becomes suspect. Chat never passes a gate or reopens a level; the one removal it may propose (`remove_requirement`) is written only when the person applies it. Neither Apply nor Dismiss starts
 another reply, except on the proposal of an interview (below), which goes on with the next question.
 
 **Doors from the page.** **Ask in Chat** on the feature, **Fix this in Chat** on a requirement with a failing check
 (it quotes what is typed, saved or not), **Ask in Chat what is missing** under a closed gate, **Draft in Chat** on
-an empty stakeholder or software level and on an empty plan, **Add and interview** in the new-need card (it adds the
+an empty stakeholder level and on an empty plan, **Derive in Chat** on the Software level when it is empty or a
+stakeholder requirement has nothing derived from it, **Resolve all in Chat** / **Resolve {k} in Chat** under the Gaps
+(the toggle in front of each gap picks it) and **Resolve in Chat** on the gap line of a selected requirement, **Add and interview** in the new-need card (it adds the
 need first), and **Interview me** on the empty Stakeholder level while the PO's feature has no stakeholder requirement.
 Each only fills the composer.
 
@@ -102,6 +105,22 @@ Each only fills the composer.
 rows marked **Proposed** at the end of their level, and a changed requirement or task with the new text and the saved
 text struck. Nothing is written; **Apply** and **Dismiss** stay on the chat card. The rows go when the card is applied,
 dismissed or refused, when the feature closes, and when the proposal no longer applies to the feature as it is.
+
+**Deriving with Chat.** On a card in Software requirements, **Derive in Chat** starts an interview of the developer: at
+most five questions about decisions that touch several requirements (the parts involved, interfaces, errors, kept data,
+limits), each with a suggested answer, and every open question from the PO. An answer is proposed as an `answer_question`
+change on a card in the chat; Apply writes it and the Overview's questions card shows it. Then Chat takes the stakeholder
+requirements that nothing derives from, one at a time, and proposes the system and software requirements below each.
+
+**Resolving gaps.** Chat takes the gaps in the order given, one at a time, asks one question and proposes the change. For
+a requirement that derives from nothing it may propose `remove_requirement`, only when it derives from nothing, nothing
+derives from it, no task satisfies it and it was never agreed, and only after you said nothing asks for it. Apply writes
+the removal; until then the row shows **Proposed: remove**.
+
+**Editing a proposal.** A proposed row has **Edit** on the page when its level is yours (and a changed row too). The form
+saves into the proposal on the chat card, not into the board: the card then reads **Edited by you**, and Apply writes the
+edited text. The edit is checked like Apply; a refusal shows **Not changed:** with the reasons and leaves the card as it
+was. The chat has to be open to take the edit. After Apply, Chat is told you edited it and reads the card again.
 
 **The interview.** Press **Add and interview** or **Interview me**, then send what is in the composer. Chat asks one
 question per reply, each as a card you answer with a click or a short text: who has the need and who else it touches,

@@ -13,7 +13,7 @@ import { useTempHome } from './helpers/temp-home.mjs';
 import { _resetForTests as closeDbForTests } from '../src/core/db.mjs';
 import { seedFeatures } from '../src/core/refinery/seed.mjs';
 import { previewProposal, validateProposal } from '../src/shared/refinery/proposal.mjs';
-import { DOORS } from '../src/shared/refinery/chat-texts.mjs';
+import { DOORS, DRAFT_TEXT } from '../src/shared/refinery/chat-texts.mjs';
 
 useTempHome(after);
 
@@ -205,8 +205,8 @@ const answer = ({ threadId, cardId }, choice = 'users') => post(`/api/ask/thread
 const doneMessage = (threadId, id) => waitFor(async () => (await snapshot(threadId)).messages.find((m) => m.id === id && m.status === 'done'));
 const cardsOf = (message, type) => (message.blocks || []).filter((b) => b.kind === 'card' && b.card.type === type);
 /** Answers a question card and waits for the reply it starts. */
-async function answered(at) {
-  const res = await answer(at);
+async function answered(at, choice) {
+  const res = await answer(at, choice);
   const body = await res.json();
   assert.equal(res.status, 200, JSON.stringify(body));
   assert.deepEqual([body.block.state, typeof body.turn.assistantMessageId], ['answered', 'string']);
@@ -379,4 +379,95 @@ test('defer from inside the container is refused by the global gate', async () =
     assert.deepEqual([r.status, (await r.json()).code], [403, 'AGENT_CALLER_BLOCKED']);
   } finally { delete process.env.WORCA_AGENT_USER; delete process.env.WORCA_AGENT_HOME; }
   assert.equal(existsSync(boardFile), false);
+});
+
+// ---- a person's edit of one proposed row ----
+const edit = (at, index, set) => post(`/api/ask/threads/${at.threadId}/cards/${at.cardId}`, { edit: { index, set } });
+
+test('an edit stores the new text, keeps proposed and then, starts no turn and leaves the board as it was; Apply writes it and the event says so', async () => {
+  const at = await seedCard(withThen());
+  const bytes = existsSync(boardFile) ? readFileSync(boardFile, 'utf8') : null;
+  const before = (await snapshot(at.threadId)).messages.length;
+  const res = await edit(at, 0, { statement: 'The organisation shall see every waiting review today.' });
+  const body = await res.json();
+  assert.equal(res.status, 200, JSON.stringify(body));
+  const block = await blockOf(at);
+  assert.deepEqual([block.state, block.card.then, block.card.edited, block.card.result, block.error ?? null], ['proposed', 'continue', true, null, null]);
+  assert.equal(block.card.changes[0].statement, 'The organisation shall see every waiting review today.');
+  assert.equal(existsSync(boardFile) ? readFileSync(boardFile, 'utf8') : null, bytes, 'the board is as it was');
+  assert.equal((await snapshot(at.threadId)).messages.length, before, 'no turn');
+  const applied = await act(at, 'applied');
+  assert.equal(applied.status, 200);
+  assert.equal((await card15()).requirements[0].statement, 'The organisation shall see every waiting review today.');
+  assert.match(userTexts(at.threadId).at(-1), /Written: BR-15-1\. The person edited it before applying\. Continue\./);
+});
+
+test('a failing edit answers 409 REFINERY_EDIT_REFUSED with the reasons and leaves the card as it was', async () => {
+  const at = await seedCard();
+  const was = JSON.stringify(await blockOf(at));
+  const res = await edit(at, 0, { statement: 'The organisation shall see easy reviews.' });
+  const body = await res.json();
+  assert.equal(res.status, 409);
+  assert.equal(body.code, 'REFINERY_EDIT_REFUSED');
+  assert.ok(body.reasons.length >= 1);
+  assert.equal(JSON.stringify(await blockOf(at)), was);
+  assert.equal((await edit(at, 4, { statement: 'x' })).status, 409);
+  assert.equal((await edit(at, 0, 'x')).status, 400);
+  assert.equal(JSON.stringify(await blockOf(at)), was);
+});
+
+test('a row changed on the board, then an edit of another change: refused, and Apply still refuses', async () => {
+  const f = seedFeatures().find((x) => x.n === 12);
+  const fix = { statement: 'The notification shall be sent within 60 seconds.', acceptance: 'Measured in the test environment.' };
+  const r = validateProposal(f, { feature: 12, summary: 'Fix', changes: [{ op: 'edit_requirement', id: 'STR-12-3', set: fix }] });
+  assert.deepEqual(r.errors, []);
+  const at = await seedCard(previewProposal(f, r));
+  const moved = await fetch(`${base}/api/refinery/features/12/requirements/STR-12-3`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'po', statement: 'The notification shall change.' }) });
+  assert.equal(moved.status, 200);
+  const was = JSON.stringify(await blockOf(at));
+  const res = await edit(at, 0, { acceptance: 'Measured twice.' });
+  assert.equal(res.status, 409);
+  assert.deepEqual((await res.json()).reasons, ['STR-12-3 changed since this was proposed.']);
+  assert.equal(JSON.stringify(await blockOf(at)), was);
+  assert.equal((await act(at, 'applied')).status, 409);
+});
+
+test('an edit after a refused Apply clears the error, so the card tells waiting again', async () => {
+  const f = seedFeatures().find((x) => x.n === 12);
+  const was = f.requirements.find((r) => r.id === 'STR-12-3').statement;
+  const fix = { statement: 'The notification shall be sent within 60 seconds.', acceptance: 'Measured in the test environment.' };
+  const r = validateProposal(f, { feature: 12, summary: 'Fix', changes: [{ op: 'edit_requirement', id: 'STR-12-3', set: fix }] });
+  const at = await seedCard(previewProposal(f, r));
+  const patch = (statement) => fetch(`${base}/api/refinery/features/12/requirements/STR-12-3`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'po', statement }) });
+  assert.equal((await patch('The notification shall change.')).status, 200);
+  assert.equal((await act(at, 'applied')).status, 409);
+  const refused = await blockOf(at);
+  assert.ok(refused.error, 'the refused Apply left an error');
+  assert.equal((await patch(was)).status, 200);
+  const res = await edit(at, 0, { acceptance: 'Measured twice.' });
+  assert.equal(res.status, 200, JSON.stringify(await res.json()));
+  const block = await blockOf(at);
+  assert.deepEqual([block.state, block.error, block.card.result], ['proposed', null, null]);
+});
+
+test('an edit of a card that is no longer waiting is refused', async () => {
+  const at = await seedCard();
+  assert.equal((await act(at, 'dismissed')).status, 200);
+  const res = await edit(at, 0, { statement: 'The organisation shall see every waiting review today.' });
+  assert.equal(res.status, 409);
+  assert.deepEqual([(await res.json()).code], ['REFINERY_EDIT_REFUSED']);
+});
+
+test('offline "with me": the developer\'s first question has a suggestion and writes nothing; its answer gives the proposal', async () => {
+  const thread = await newThread();
+  const sent = await post(`/api/ask/threads/${thread.id}/messages`, { text: DRAFT_TEXT.software, model: 'claude-opus-5-5', effort: 'high',
+    context: { view: 'refinery', rfFeature: 15, rfTab: 'software', rfMode: 'dev' } });
+  assert.ok(sent.ok, await sent.clone().text());
+  const asked = await waitFor(async () => (await snapshot(thread.id)).messages.find((m) => m.role === 'assistant' && m.status === 'done'));
+  const questions = cardsOf(asked, 'question');
+  assert.deepEqual(questions.map((b) => [b.card.question, b.card.refinery.suggested]), [['Which parts of the software are involved?', 'service']], JSON.stringify(asked.blocks));
+  assert.equal(cardsOf(asked, 'refinery-change').length, 0);
+  assert.equal(existsSync(boardFile), false);
+  const reply = await answered({ threadId: thread.id, cardId: questions[0].id }, 'service');
+  assert.deepEqual(cardsOf(reply, 'refinery-change').map((b) => b.card.then), ['continue']);
 });

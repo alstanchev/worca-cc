@@ -1,12 +1,12 @@
 // ui/public/refinery/form.mjs — the forms of a requirement and of the need, the reopen form, and the toggles that pick
 // the requirements a row derives from or a task satisfies. Every write is the one the page always made.
 
-import { GRADES, METHODS, PARENT_LEVELS, TYPES, levelOf, reopenTarget } from '../../../src/shared/refinery/model.mjs';
+import { GRADES, METHODS, PARENT_LEVELS, SIZES, TYPES, levelOf, reopenTarget } from '../../../src/shared/refinery/model.mjs';
 import { checkRequirement, failing } from '../../../src/shared/refinery/checks.mjs';
 import { DOORS } from '../../../src/shared/refinery/chat-texts.mjs';
 import { icon } from '../icons.mjs';
 import { field, pressedIds, select } from './shared.mjs';
-import { wasAgreed } from './derive.mjs';
+import { proposalRefs, wasAgreed } from './derive.mjs';
 
 /** Why a requirement is suspect: the parents that are in draft again, or were changed since it was written. */
 export function suspectWhy(f, r) {
@@ -37,7 +37,8 @@ export function toggles(ctx, name, options, pressed) {
   }));
 }
 
-export function requirementForm(ctx, f, r) {
+export function requirementForm(ctx, f, r, prop = null) {
+  if (prop) return proposalForm(ctx, f, r, prop);
   const { h, s, drafts, write, paint, door } = ctx;
   const dev = levelOf(r.level).mode === 'dev';
   const all = f.requirements.filter((p) => p.status !== 'dropped');
@@ -122,4 +123,86 @@ export function reopenForm(ctx, f, target) {
     h('div', { class: 'rf-actions' }, h('button', { type: 'submit', class: 'btn btn-sm', text: `Reopen ${name}` })));
   drafts.remember(form, key);
   return [h('p', { class: 'rf-note', text: `Agreed. To change one or add more, reopen the ${name}: the card moves back to the ${target === 'stakeholder' ? 'Stakeholder requirements' : 'Software requirements'} stage, and everything already written is kept.` }), form];
+}
+
+const PROP_TEXT = ['statement', 'type', 'priority', 'source', 'rationale', 'risk', 'difficulty', 'acceptance', 'method', 'criterion'];
+const PROP_TASK = ['title', 'description', 'size'];
+
+/**
+ * The form of a proposed row: a requirement or task a waiting Chat proposal adds, or the saved row a proposed change
+ * edits. `row` is the saved row (for a change) or the proposed addition (an entry of proposedRows().added); `prop` is
+ * `{ change, index, key }` where `change` carries the proposed `set` (a change) or the fields themselves (an add).
+ * Saving sends only the fields that differ from the proposal to the chat card (ctx.editProposal); nothing is written.
+ */
+export function proposalForm(ctx, f, row, { change, key }) {
+  const { h, s, drafts, paint } = ctx;
+  const task = !row.level;
+  const isChange = !!change.set;
+  const index = change.index;
+  const refs = proposalRefs(s.proposal, index);
+  const base = isChange ? { ...row, ...change.set } : row;
+  const now = (k) => String(base[k] ?? (k === 'type' ? 'Functional' : k === 'priority' ? 'Medium' : k === 'size' ? 'M' : ''));
+  const listKey = task ? 'satisfies' : 'derivesFrom';
+  // What the proposal links to, as ids: a ref a form entry names is read through `resolved`.
+  const linked = isChange ? (change.resolved?.[listKey] ?? row[listKey] ?? []) : (row.parents || []);
+  const savedOptions = task
+    ? f.requirements.filter((r) => r.level === 'software' && r.status !== 'dropped')
+    : f.requirements.filter((r) => r.status !== 'dropped' && (PARENT_LEVELS[row.level] || []).includes(r.level));
+  const refOptions = refs.filter((x) => (task ? x.level === 'software' : x.level && (PARENT_LEVELS[row.level] || []).includes(x.level)));
+  const options = [...savedOptions, ...refOptions.map((x) => ({ id: x.id, statement: `Proposed (${x.ref})` }))];
+  const dev = task || levelOf(row.level).mode === 'dev';
+  const status = h('div', { class: 'rf-wide', 'aria-live': 'polite' });
+  const edit = s.propEdit && s.propEdit.key === key ? s.propEdit : null;
+  const save = h('button', { type: 'submit', class: 'btn btn-sm btn-primary', text: 'Save', disabled: !!edit?.busy });
+  const close = () => { drafts.dropDraft(key); if (s.editing === key) s.editing = null; if (s.propEdit?.key === key) s.propEdit = null; };
+  const discard = h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Discard changes', onclick: () => { drafts.dropDraft(key); paint(); } });
+  const unsaved = h('span', { class: 'rf-note', text: 'Not saved yet: it is written when you apply it in Chat.' });
+  const fields = task
+    ? [field(h, 'Title', h('input', { type: 'text', name: 'title', value: now('title') }), true),
+      field(h, 'Description', h('textarea', { name: 'description', value: now('description') }), true),
+      field(h, 'Size', select(h, 'size', SIZES, now('size'))),
+      field(h, 'Satisfies', toggles(ctx, 'satisfies', options, linked), true)]
+    : [field(h, 'Statement', h('textarea', { name: 'statement', value: now('statement'), placeholder: 'The <subject> shall <action> …' }), true),
+      row.level === 'stakeholder' ? field(h, 'Accepted when', h('textarea', { name: 'acceptance', value: now('acceptance') }), true) : null,
+      dev ? field(h, 'Verification method', select(h, 'method', METHODS, now('method'), true)) : null,
+      dev ? field(h, 'Passes when', h('textarea', { name: 'criterion', value: now('criterion') }), true) : null,
+      h('details', { class: 'rf-more rf-wide', 'data-key': `more:${key}` }, h('summary', { text: 'More fields' }),
+        h('div', { class: 'rf-form' },
+          field(h, 'Type', select(h, 'type', TYPES, now('type'))),
+          field(h, 'Stakeholder priority', select(h, 'priority', GRADES, now('priority'))),
+          field(h, 'Source', h('input', { type: 'text', name: 'source', value: now('source') })),
+          field(h, 'Rationale', h('textarea', { name: 'rationale', value: now('rationale') }), true),
+          field(h, 'Risk', select(h, 'risk', GRADES, now('risk'), true)),
+          dev ? field(h, 'Difficulty', select(h, 'difficulty', GRADES, now('difficulty'), true)) : null,
+          options.length ? field(h, 'Derives from', toggles(ctx, 'derivesFrom', options, linked), true) : null))];
+  const diff = () => {
+    const data = new FormData(form);
+    const set = {};
+    for (const k of task ? PROP_TASK : PROP_TEXT) if (data.has(k) && String(data.get(k)) !== now(k)) set[k] = String(data.get(k));
+    if (task || options.length) {
+      const pressed = pressedIds(form, listKey);
+      const shown = linked.filter((id) => options.some((o) => o.id === id));
+      if (JSON.stringify([...pressed].sort()) !== JSON.stringify([...shown].sort())) {
+        set[listKey] = pressed.map((id) => refOptions.find((x) => x.id === id)?.ref ?? id);   // an addition of this proposal is named by its ref
+      }
+    }
+    return set;
+  };
+  const form = h('form', { class: 'rf-form', onsubmit: (e) => {
+    e.preventDefault();
+    const set = diff();
+    if (!Object.keys(set).length) { close(); paint(); return; }
+    ctx.editProposal(change, set);
+  } },
+  fields,
+  status,
+  h('div', { class: 'rf-actions' }, save, h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Cancel', onclick: () => { close(); paint(); } }), discard, unsaved));
+  const show = () => {
+    if (!edit) return;
+    status.replaceChildren(...(edit.reasons ? [h('p', { class: 'rf-note rf-stale', role: 'alert', text: 'Not saved:' }), h('ul', { class: 'rf-reasons' }, edit.reasons.map((r) => h('li', { text: r })))]
+      : edit.error ? [h('p', { class: 'rf-note rf-stale', role: 'alert', text: edit.error })] : []));
+  };
+  drafts.remember(form, key, (dirty) => { discard.hidden = !dirty; });
+  show();
+  return h('div', { class: 'rf-item-form' }, form);
 }

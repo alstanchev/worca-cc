@@ -6,9 +6,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { worcaHome } from '../projects.mjs';
 import { writeJsonAtomic } from '../json-atomic.mjs';
-import { GATES, LEVELS, MODE_LABELS, SIZES, STATUSES, editableLevels, levelOf, reopenTarget, stageBefore, stageOf, taskState, taskStateLabel, tasksEditable, unsettledBy } from '../../shared/refinery/model.mjs';
+import { GATES, LEVELS, MODE_LABELS, SIZES, STATUSES, editableLevels, levelOf, reopenTarget, stageBefore, stageOf, taskEditable, taskState, taskStateLabel, tasksEditable, unsettledBy, untaskedBy, wasAgreed } from '../../shared/refinery/model.mjs';
 import { checkGate } from '../../shared/refinery/checks.mjs';
-import { splitStored, validateProposal } from '../../shared/refinery/proposal.mjs';
+import { checkStored, editStoredChange, previewProposal, splitStored, validateProposal } from '../../shared/refinery/proposal.mjs';
 import { ANSWER_MAX, QUESTIONS_MAX, QUESTION_TEXT_MAX, openQuestions } from '../../shared/refinery/question.mjs';
 import { seedFeatures } from './seed.mjs';
 
@@ -128,9 +128,6 @@ function applyRequirement(r, body) {
   return JSON.stringify([...REQ_FIELDS, ...LIST_FIELDS].map((k) => r[k])) !== before;
 }
 
-/** A requirement that has been agreed at least once: it is changed by version, never removed. */
-const wasAgreed = (r) => r.status !== 'draft' || r.agreedVersion !== undefined;
-
 /** What traces directly to `r` may no longer hold: the requirements derived from it and the tasks that satisfy it. */
 function markSuspect(f, r) {
   for (const x of f.requirements) if (x !== r && x.status !== 'dropped' && (x.derivesFrom || []).includes(r.id)) x.suspect = true;
@@ -230,9 +227,16 @@ function applyTask(t, body) {
 export function saveTask(n, id, { mode, who, remove, confirm, rebuild, ...body }) {
   return mutate((data) => {
     const f = find(data, n);
-    if (!tasksEditable(modeOf(mode), f.stage)) throw new RefineryError('Tasks are written by the developer while the card is in Plan', 409);
+    const plainEdit = !!id && !remove && confirm !== true && rebuild !== true;
+    const notPlan = new RefineryError('Tasks are written by the developer while the card is in Plan', 409);
+    if (!plainEdit && !tasksEditable(modeOf(mode), f.stage)) throw notPlan;
     if (id) {
       const t = taskOf(f, id);
+      if (plainEdit) {
+        refuseHeld(held.has(f.n));
+        if (f.stage === 'build' && (t.run || t.runs?.length || t.done)) throw new RefineryError(`${id} has started: a task is edited before its work starts.`, 409);
+        if (!taskEditable(modeOf(mode), f.stage, t)) throw notPlan;
+      }
       if (remove) {
         refuseHeld(held.has(f.n));
         if (t.run || t.runs?.length) throw new RefineryError('A task that has a run is not removed.', 409);
@@ -251,7 +255,13 @@ export function saveTask(n, id, { mode, who, remove, confirm, rebuild, ...body }
       }
       if (confirm === true) { if (t.suspect) { delete t.suspect; event(f, who, `${id} confirmed: still holds`); } return f; }
       const before = { ...t };
+      const tasksBefore = f.tasks.map((x) => ({ ...x }));
       applyTask(t, body);
+      if (f.stage === 'build') {
+        if (!t.satisfies.length) throw new RefineryError('A task has to satisfy a software requirement.', 409);
+        const bare = untaskedBy(f.requirements, tasksBefore, f.tasks);
+        if (bare.length) throw new RefineryError(`Every software requirement needs a task: ${bare.join(', ')} would have none.`, 409);
+      }
       if (unsettledBy(before, t)) t.suspect = true;
       return f;
     }
@@ -433,25 +443,10 @@ export function workIndex() {
     .map((t) => ({ n: f.n, taskId: t.id, runId: t.run.runId, pipelineId: t.run.pipelineId || null, status: t.run.status })));
 }
 
-/** The reasons a stored `before` no longer matches the card: somebody changed the row since the proposal was made. */
-function staleReasons(f, changes, befores) {
-  const out = [];
-  changes.forEach((c, i) => {
-    const before = befores[i];
-    if (!before) return;
-    const target = c.op === 'edit_need' ? f : (c.op === 'edit_task' ? f.tasks : f.requirements).find((x) => x.id === c.id);
-    if (!target) return;   // gone: the validation names it
-    if (Object.entries(before).some(([k, v]) => JSON.stringify(target[k] ?? (Array.isArray(v) ? [] : '')) !== JSON.stringify(v))) {
-      out.push(`${c.op === 'edit_need' ? 'The need' : c.id} changed since this was proposed.`);
-    }
-  });
-  return [...new Set(out)];
-}
-
 /**
  * Apply a Chat proposal (the stored card's `feature`, `summary`, `changes` and `warnings`): all of it in one write, or nothing.
- * It is validated again against the card as it is now. It never passes a gate, reopens or removes. Synchronous: there
- * is no await between the check and the write.
+ * It is validated again against the card as it is now. It never passes a gate or reopens; the one removal it writes is
+ * a remove_requirement the person applied. Synchronous: there is no await between the check and the write.
  * @param {number} n @param {object} stored @param {{who: string | ((mode: 'po'|'dev') => string)}} opts
  * @returns {{feature: object, written: string[]}}
  */
@@ -459,30 +454,27 @@ export function applyProposal(n, stored, { who } = {}) {
   const whoOf = typeof who === 'function' ? who : (mode) => who || MODE_LABELS[mode];
   return mutate((data) => {
     const f = find(data, n);
-    const { raw, befores } = splitStored(stored);
-    const result = validateProposal(f, { ...raw, feature: f.n }, { who: whoOf });
-    const reasons = [...staleReasons(f, raw.changes, befores), ...result.errors];
-    // The person pressed Apply on a preview: its stated consequences (a new version, what becomes suspect) must still hold.
-    if (!reasons.length && JSON.stringify(result.warnings) !== JSON.stringify(stored?.warnings || [])) {
-      reasons.push('What applying this would change is different now. Ask Chat to propose it again.');
-    }
-    if (reasons.length) {
-      const err = new RefineryError(reasons.join(' '), 409);
-      err.reasons = reasons;
-      throw err;
-    }
+    refuseHeld(held.has(f.n));
+    const { reasons, result } = checkStored(f, stored, { who: whoOf });
+    if (reasons.length) throw refused(reasons);
     const versioned = new Set(f.requirements.filter((r) => r.status !== 'draft').map((r) => r.id));
     const { requirements, tasks, seq, stage, title, need } = result.next;
     Object.assign(f, { requirements, tasks, seq, stage, title, need });
     if (Array.isArray(result.next.questions)) {
       const known = new Set((f.questions || []).map((q) => q.id));
       const now = new Date().toISOString();
-      f.questions = result.next.questions.map((q) => (known.has(q.id) ? q : { ...q, at: now }));
+      const before = new Map((f.questions || []).map((q) => [q.id, q.answer?.text ?? '']));
+      f.questions = result.next.questions.map((q) => {
+        if (!known.has(q.id)) return { ...q, at: now };
+        return q.answer && q.answer.text !== before.get(q.id) ? { ...q, answer: { ...q.answer, at: now } } : q;
+      });
     }
     const written = result.changes.map((c) => {
       const by = whoOf(c.mode);
       if (c.op === 'edit_need') { event(f, by, 'Need changed (proposed in Chat)'); return 'need'; }
       if (c.op === 'add_question') { event(f, by, `${c.id} passed to the developer`); return c.id; }
+      if (c.op === 'answer_question') { event(f, by, `${c.id} answered (proposed in Chat)`); return c.id; }
+      if (c.op === 'remove_requirement') { event(f, by, `${c.id} removed (proposed in Chat)`); return c.id; }
       let what = c.op.startsWith('add_') ? 'added' : 'changed';
       if (c.op === 'edit_requirement' && versioned.delete(c.id)) what = `changed: version ${f.requirements.find((r) => r.id === c.id).version}`;
       event(f, by, `${c.id} ${what} (proposed in Chat)`);
@@ -490,6 +482,30 @@ export function applyProposal(n, stored, { who } = {}) {
     });
     return { feature: f, written };
   });
+}
+
+const refused = (reasons, code = null) => {
+  const err = new RefineryError(reasons.join(' '), 409, code);
+  err.reasons = reasons;
+  return err;
+};
+
+/**
+ * The card a person's edit of one proposed change makes: checked like Apply (on the unedited card first, so a row that
+ * moved on the board is still noticed), edited, validated again and previewed. Writes nothing.
+ * @returns {object} the new stored card: `edited: true`, `result: null`, `then` kept
+ */
+export function reviseProposal(n, stored, { index, set } = {}) {
+  const f = find(read(), n);
+  const stop = (reasons) => refused(reasons, 'REFINERY_EDIT_REFUSED');
+  const first = checkStored(f, stored);
+  if (first.reasons.length) throw stop(first.reasons);
+  const edit = editStoredChange(stored, index, set);
+  if (!edit.ok) throw stop(edit.errors);
+  const { raw } = splitStored(edit.stored);
+  const result = validateProposal(f, { ...raw, feature: f.n });
+  if (!result.ok) throw stop(result.errors);
+  return { ...previewProposal(f, result), ...(stored.then ? { then: stored.then } : {}), edited: true, result: null };
 }
 
 /**

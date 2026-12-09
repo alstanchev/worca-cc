@@ -49,6 +49,9 @@ test('the readers: the board, one card with failing rows, gate, gaps and editabl
   assert.deepEqual(out.editable, { po: [], dev: ['system', 'software'], tasks: false });
   assert.equal(out.reopened, null);
   assert.equal((await tools.call('get_refinery_feature', { feature: 9 })).feature.n, 9);
+  assert.ok(out.tasks.every((t) => typeof t.editable === 'boolean'), 'every task says whether the developer may edit it');
+  const build = await tools.call('get_refinery_feature', { feature: 8 });
+  assert.deepEqual(build.tasks.map((t) => t.editable), [true, true], 'in Build a task with no run is editable');
   assert.equal(out.feature.project, null);
   const built = real();
   const boardNow = built.listFeatures();

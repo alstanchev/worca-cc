@@ -87,6 +87,17 @@ export function editableLevels(mode, stage) {
   return [];
 }
 export const tasksEditable = (mode, stage) => mode === 'dev' && stage === 'plan';
+/** Whether `mode` edits `task` in `stage`: in Plan any task, in Build one with no run, no earlier runs and not done. */
+export const taskEditable = (mode, stage, task) => mode === 'dev' && (stage === 'plan' || (stage === 'build' && !task?.run && !(task?.runs?.length) && !task?.done));
+/** A requirement that has been agreed at least once: it is changed by version, never removed. */
+export const wasAgreed = (r) => r.status !== 'draft' || r.agreedVersion !== undefined;
+/** Ids of the live software requirements that a task in `before` satisfies and no task in `after` does. */
+export function untaskedBy(requirements, before, after) {
+  const covered = (tasks) => new Set(tasks.flatMap((t) => t.satisfies || []));
+  const had = covered(before);
+  const has = covered(after);
+  return requirements.filter((r) => r.level === 'software' && r.status !== 'dropped' && had.has(r.id) && !has.has(r.id)).map((r) => r.id);
+}
 
 const stageIndex = (key) => STAGES.findIndex((s) => s.key === key);
 /** True when stage `a` comes before stage `b` on the board. */

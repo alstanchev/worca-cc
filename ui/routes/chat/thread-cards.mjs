@@ -23,7 +23,7 @@ import { checkQuestionAnswer, questionEventPrompt, questionNoticeText } from '..
 import { questionDeferredPrompt, questionLine, refineryCardEventPrompt } from '../../../src/shared/refinery/question.mjs';
 import { applyProxyChange } from '../../../src/core/ask/proxy-deps.mjs';
 import { applyEnvironmentChange } from '../../../src/core/ask/env-proposal.mjs';
-import { RefineryError, addQuestion, applyProposal } from '../../../src/core/refinery/store.mjs';
+import { RefineryError, addQuestion, applyProposal, reviseProposal } from '../../../src/core/refinery/store.mjs';
 import { MODE_LABELS } from '../../../src/shared/refinery/model.mjs';
 import { startEnvironmentBuild, publicBuildJob } from '../../../src/core/exec-env/build.mjs';
 import { mockEnabled } from '../../../src/core/claude-runner.mjs';
@@ -867,6 +867,25 @@ async function askCardHandler(req, res) {
       // whole proposal is validated against the board as it is now and written at once, or refused with the reasons (the
       // card stays proposed). A card with then "continue" (an interview's proposal) starts the next chat turn on Apply or
       // Dismiss; any other card starts none.
+      if (body.edit !== undefined) {
+        // A person's edit of one proposed row: the card is stored again (not the board), and a refusal leaves it as it was.
+        if (found.block.state !== 'proposed') return res.status(409).json({ error: `card is ${found.block.state}`, code: 'REFINERY_EDIT_REFUSED', reasons: [`This card is ${found.block.state}.`] });
+        if (askCardBusy.has(cardId)) return res.status(409).json({ error: 'card is being applied' });
+        if (!flagEnabled('refinery')) return res.status(404).json({ error: 'Refinery is off.', code: 'REFINERY_OFF' });
+        if (agentMayBeCaller(req)) return res.status(403).json({ error: 'Refinery proposals cannot be applied from inside the container while agent isolation is on. Open Worca through its published address.', code: 'REFINERY_AGENT_BLOCKED' });
+        const edit = body.edit;
+        if (!edit || typeof edit !== 'object' || !Number.isInteger(edit.index) || !edit.set || typeof edit.set !== 'object' || Array.isArray(edit.set)) return badRequest(res, 'edit must be { index, set }');
+        let next;
+        try { next = reviseProposal(found.block.card.feature, found.block.card, { index: edit.index, set: edit.set }); }
+        catch (err) {
+          if (!(err instanceof RefineryError)) throw err;
+          if (err.status === 404) return res.status(404).json({ error: `No such Refinery card: #${found.block.card.feature}.`, code: 'REFINERY_GONE', reasons: [`No such Refinery card: #${found.block.card.feature}.`] });
+          return res.status(409).json({ error: err.message, code: 'REFINERY_EDIT_REFUSED', reasons: err.reasons || [err.message] });
+        }
+        const block = flipCard(id, cardId, { error: null, card: next });
+        if (!block) return res.status(409).json({ error: 'card vanished' });
+        return res.json({ block });
+      }
       if (body.state !== 'applied' && body.state !== 'dismissed') return badRequest(res, 'state must be "applied" or "dismissed"');
       if (found.block.state !== 'proposed') return res.status(409).json({ error: `card is ${found.block.state}` });
       if (askCardBusy.has(cardId)) return res.status(409).json({ error: 'card is being applied' });
@@ -899,7 +918,7 @@ async function askCardHandler(req, res) {
         emitChanged('refinery-changed');
         const block = flipCard(id, cardId, { state: 'applied', error: null, card: { result: { ok: true, written: applied.written } } });
         if (!block) return res.status(409).json({ error: 'card vanished' });
-        const turn = continues ? await startNext('applied', { written: applied.written }, 'Applied') : null;
+        const turn = continues ? await startNext('applied', { written: applied.written, edited: !!found.block.card.edited }, 'Applied') : null;
         return res.json({ block, turn });
       } finally { askCardBusy.delete(cardId); }
     }

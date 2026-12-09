@@ -6,7 +6,7 @@ import { flagEnabled } from '../flags.mjs';
 import { validateQuestion } from './question-card.mjs';
 import { listFeatures } from '../refinery/store.mjs';
 import { traceGaps } from '../refinery/chat-prompt.mjs';
-import { GATES, LEVELS, editableLevels, stageOf, taskState, tasksEditable } from '../../shared/refinery/model.mjs';
+import { GATES, LEVELS, editableLevels, stageOf, taskEditable, taskState, tasksEditable } from '../../shared/refinery/model.mjs';
 import { checkGate, checkRequirement, summarize } from '../../shared/refinery/checks.mjs';
 import { previewProposal, validateProposal } from '../../shared/refinery/proposal.mjs';
 import { questionExtras, questionsOf } from '../../shared/refinery/question.mjs';
@@ -40,6 +40,7 @@ export function defaultRefineryDeps({ env = process.env } = {}) {
       levels: LEVELS,
       editable: editableLevels,
       tasksEditable,
+      taskEditable,
     },
   };
 }

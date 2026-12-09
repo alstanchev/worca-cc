@@ -2,9 +2,9 @@
 // Pure and browser-safe: the chat's tool process, the parent turn and Apply run the same validation. The proposal is
 // applied to a copy of the card, change by change, by the store's rules (store.mjs); nothing is written here.
 
-import { GRADES, LEVELS, METHODS, MODE_LABELS, SIZES, STATUSES, TYPES, editableLevels, levelOf, stageBefore, tasksEditable, unsettledBy } from './model.mjs';
+import { GRADES, LEVELS, METHODS, MODE_LABELS, SIZES, STATUSES, TYPES, editableLevels, levelOf, stageBefore, taskEditable, tasksEditable, unsettledBy, untaskedBy, wasAgreed } from './model.mjs';
 import { checkRequirement, failing } from './checks.mjs';
-import { QUESTIONS_MAX, QUESTION_TEXT_MAX, openQuestions } from './question.mjs';
+import { ANSWER_MAX, QUESTIONS_MAX, QUESTION_TEXT_MAX, openQuestions } from './question.mjs';
 
 export const PROPOSAL_LIMITS = Object.freeze({ summary: 200, changes: 20, text: 4000, ref: /^[a-z][a-z0-9_-]{0,15}$/i, id: 40 });
 
@@ -23,6 +23,8 @@ const OPS = {
   edit_task: ['op', 'id', 'set'],
   edit_need: ['op', 'set'],
   add_question: ['op', 'text', 'about'],
+  answer_question: ['op', 'id', 'text'],
+  remove_requirement: ['op', 'id'],
 };
 
 const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -34,7 +36,8 @@ const levelOfId = (id) => LEVELS.find((l) => String(id).startsWith(`${l.prefix}-
 /** The mode that owns the change's target. */
 export function changeMode(change) {
   if (change.op === 'add_requirement') return levelOf(change.level)?.mode || 'po';
-  if (change.op === 'edit_requirement') return levelOfId(change.id)?.mode || 'po';
+  if (change.op === 'edit_requirement' || change.op === 'remove_requirement') return levelOfId(change.id)?.mode || 'po';
+  if (change.op === 'answer_question') return 'dev';
   if (change.op === 'edit_need' || change.op === 'add_question') return 'po';
   return 'dev';
 }
@@ -98,6 +101,15 @@ function normalizeChange(raw, i) {
       if (typeof raw.about !== 'string' || !raw.about.trim() || raw.about.length > PROPOSAL_LIMITS.id) wrong('about must name a requirement');
       else out.about = raw.about.trim();
     }
+  } else if (raw.op === 'answer_question') {
+    if (typeof raw.id !== 'string' || !raw.id.trim() || raw.id.length > PROPOSAL_LIMITS.id) { wrong('id must name the question'); return done(null); }
+    out.id = raw.id.trim();
+    const t = typeof raw.text === 'string' ? raw.text.trim() : '';
+    if (!t || t.length > ANSWER_MAX) wrong(`Write an answer (up to ${ANSWER_MAX} characters)`);
+    else out.text = t;
+  } else if (raw.op === 'remove_requirement') {
+    if (typeof raw.id !== 'string' || !raw.id.trim() || raw.id.length > PROPOSAL_LIMITS.id) { wrong('id must name what is removed'); return done(null); }
+    out.id = raw.id.trim();
   } else if (raw.op === 'add_task') {
     copyFields({ ...raw, title: raw.title ?? '', size: raw.size ?? 'M', satisfies: raw.satisfies ?? [] }, out, TASK_FIELDS);
   } else {
@@ -294,11 +306,13 @@ export function validateProposal(feature, raw, { who } = {}) {
     } else if (c.op === 'edit_task') {
       const t = feature.tasks.some((x) => x.id === c.id) ? copy.tasks.find((x) => x.id === c.id) : null;
       if (!t) { wrong(`unknown task ${c.id}`); return; }
-      if (!tasksEditable('dev', copy.stage)) { closed(closedText('task', 'dev', copy.stage)); return; }
+      const original = feature.tasks.find((x) => x.id === c.id);
+      if (copy.stage === 'build') {
+        if (!taskEditable('dev', 'build', original)) { wrong(`${c.id} has started: a task is edited before its work starts`); return; }
+      } else if (!tasksEditable('dev', copy.stage)) { closed(closedText('task', 'dev', copy.stage)); return; }
       const resolved = resolvedOf(c.set);
       if (!resolved) return;
       const next = { ...c.set, ...resolved };
-      const original = feature.tasks.find((x) => x.id === c.id);
       const before = Object.fromEntries(Object.keys(c.set).map((k) => [k, structuredClone(original[k] ?? (k === 'satisfies' ? [] : ''))]));
       if (Object.keys(next).every((k) => same(next[k], t[k] ?? (k === 'satisfies' ? [] : '')))) { wrong(`${t.id} sets nothing new`); return; }
       const unsettled = unsettledBy(t, { ...t, ...next });
@@ -309,6 +323,32 @@ export function validateProposal(feature, raw, { who } = {}) {
       }
       checkTask(t, `Task ${t.id}`);
       keep({ before }, resolved);
+    } else if (c.op === 'answer_question') {
+      const original = list(feature.questions).find((x) => x.id === c.id);
+      const q = original ? list(copy.questions).find((x) => x.id === c.id) : null;
+      if (!q) { wrong(`unknown question ${c.id}`); return; }
+      if (stageBefore(copy.stage, 'ready')) { closed('Questions are answered from Ready for development to Validate.'); return; }
+      if (q.answer?.text === c.text) { wrong(`${c.id} sets nothing new`); return; }
+      q.answer = { text: c.text, by: whoOf('dev'), at: null };
+      keep({ before: { answer: original.answer?.text ?? '' }, shown: { question: q.text } });
+    } else if (c.op === 'remove_requirement') {
+      const original = originals.has(c.id) ? feature.requirements.find((x) => x.id === c.id) : null;
+      const r = original ? copy.requirements.find((x) => x.id === c.id) : null;
+      if (!r) { wrong(`unknown requirement ${c.id}`); return; }
+      if (r.status === 'dropped' || original.status === 'dropped') { wrong(`${r.id} is dropped`); return; }
+      if (r.level === 'business') { wrong(`${r.id} is a business requirement: only the person removes it`); return; }
+      const liveIn = (f) => (id) => f.requirements.some((x) => x.id === id && x.status !== 'dropped');
+      const parents = [...new Set([...list(original.derivesFrom).filter(liveIn(feature)), ...list(r.derivesFrom).filter(liveIn(copy))])];
+      if (parents.length) { wrong(`${r.id} derives from ${parents.join(', ')}: only a requirement that derives from nothing is removed`); return; }
+      const below = [...new Set([...dependants(feature, r.id), ...dependants(copy, r.id)].map((x) => x.id))];
+      if (below.length) { wrong(`${r.id} has ${below.join(', ')} below it`); return; }
+      if (wasAgreed(original) || wasAgreed(r)) { wrong(`${r.id} was agreed: only the person removes it`); return; }
+      const mode = levelOf(r.level).mode;
+      if (!editableLevels(mode, copy.stage).includes(r.level)) { closed(closedText('requirement', mode, copy.stage)); return; }
+      copy.requirements = copy.requirements.filter((x) => x !== r);
+      for (const x of copy.requirements) x.derivesFrom = list(x.derivesFrom).filter((p) => p !== r.id);
+      originals.delete(r.id);
+      keep({ before: { statement: original.statement, derivesFrom: structuredClone(list(original.derivesFrom)) } });
     } else {
       if (!editableLevels('po', copy.stage).length) { closed(closedText('need', 'po', copy.stage)); return; }
       const before = Object.fromEntries(Object.keys(c.set).map((k) => [k, feature[k] ?? '']));
@@ -318,6 +358,10 @@ export function validateProposal(feature, raw, { who } = {}) {
     }
   });
 
+  if (!errors.length && copy.stage === 'build') {
+    const bare = untaskedBy(feature.requirements, feature.tasks, copy.tasks);
+    if (bare.length) errors.push(`Every software requirement needs a task: ${bare.join(', ')} would have none.`);
+  }
   if (errors.length) return refuse(errors);
   return { ok: true, errors, changes, warnings, next: copy, summary };
 }
@@ -331,9 +375,68 @@ export function previewProposal(feature, result) {
 /** A card's stored changes back into a proposal (the input validateProposal takes) and each edit's stored `before`. */
 export function splitStored(stored) {
   const changes = list(stored?.changes).map((c) => {
-    const { mode, resolved, before, ...input } = c;
+    const { mode, resolved, before, shown, ...input } = c;
     if (String(input.op).startsWith('add_')) delete input.id;
     return input;
   });
   return { raw: { feature: stored?.feature, summary: stored?.summary, changes }, befores: list(stored?.changes).map((c) => c.before || null) };
+}
+
+/**
+ * The ids whose current value differs from what a change's stored `before` says: somebody changed the row since the
+ * proposal was made. 'need' for edit_need. Deduplicated, in change order; a target that is gone is the validation's.
+ */
+export function staleChanges(f, changes, befores) {
+  const out = [];
+  list(changes).forEach((c, i) => {
+    const before = befores[i];
+    if (!before) return;
+    let differs;
+    if (c.op === 'answer_question') {
+      const q = list(f.questions).find((x) => x.id === c.id);
+      if (!q) return;
+      differs = JSON.stringify(q.answer?.text ?? '') !== JSON.stringify(before.answer);
+    } else {
+      const target = c.op === 'edit_need' ? f : (c.op === 'edit_task' ? f.tasks : f.requirements).find((x) => x.id === c.id);
+      if (!target) return;
+      differs = Object.entries(before).some(([k, v]) => JSON.stringify(target[k] ?? (Array.isArray(v) ? [] : '')) !== JSON.stringify(v));
+    }
+    if (differs) out.push(c.op === 'edit_need' ? 'need' : c.id);
+  });
+  return [...new Set(out)];
+}
+export const staleSentence = (id) => (id === 'need' ? 'The need changed since this was proposed.' : `${id} changed since this was proposed.`);
+
+/**
+ * Apply's whole check of a stored card against the card as it is now: stale `before`s, the validation errors and, when
+ * neither, whether the preview's stated consequences (a new version, what becomes suspect) still hold.
+ * @returns {{reasons: string[], result: object}}
+ */
+export function checkStored(f, stored, { who } = {}) {
+  const { raw, befores } = splitStored(stored);
+  const result = validateProposal(f, { ...raw, feature: f.n }, { who });
+  const reasons = [...staleChanges(f, raw.changes, befores).map(staleSentence), ...result.errors];
+  if (!reasons.length && JSON.stringify(result.warnings) !== JSON.stringify(stored?.warnings || [])) {
+    reasons.push('What applying this would change is different now. Ask Chat to propose it again.');
+  }
+  return { reasons, result };
+}
+
+const EDITABLE_OPS = { add_requirement: REQUIREMENT_FIELDS, add_task: TASK_FIELDS, edit_requirement: REQUIREMENT_FIELDS, edit_task: TASK_FIELDS };
+/**
+ * One stored change with `set` put into it (on the change for an add, into its `set` for an edit). Pure. The values are
+ * not checked here: validateProposal does that next.
+ * @returns {{ok: true, stored: object} | {ok: false, errors: string[]}}
+ */
+export function editStoredChange(stored, index, set) {
+  const changes = list(stored?.changes);
+  if (!Number.isInteger(index) || index < 0 || index >= changes.length) return { ok: false, errors: [`There is no change ${Number.isInteger(index) ? index + 1 : index} on this card.`] };
+  const change = changes[index];
+  const at = `Change ${index + 1}`;
+  if (!Object.hasOwn(EDITABLE_OPS, change?.op)) return { ok: false, errors: [`${at}: a ${change?.op} change is not edited on the page.`] };
+  if (!isObject(set) || !Object.keys(set).length) return { ok: false, errors: [`${at}: nothing to change.`] };
+  const bad = Object.keys(set).filter((k) => !EDITABLE_OPS[change.op].includes(k));
+  if (bad.length) return { ok: false, errors: bad.map((k) => `${at}: unknown field "${k}".`) };
+  const edited = change.op.startsWith('add_') ? { ...change, ...set } : { ...change, set: { ...change.set, ...set } };
+  return { ok: true, stored: { ...stored, changes: changes.map((c, i) => (i === index ? edited : c)) } };
 }

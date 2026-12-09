@@ -204,8 +204,8 @@ test('T-Q4 proposedRows: adds at their level, tasks, edits with and without stat
     { op: 'edit_requirement', id: 'SWR-9-1', set: { statement: 'New' }, before: { statement: 'Old' } },
     { op: 'edit_requirement', id: 'SWR-9-2', set: { rationale: 'x' }, before: { rationale: '' } },
     { op: 'edit_need', set: { need: 'n' }, before: { need: 'm' } }] });
-  assert.deepEqual(rows.added.software, [{ id: 'SWR-9-3', level: 'software', parents: [], statement: 'S' }]);
-  assert.deepEqual(rows.added.tasks, [{ id: 'T-9-2', parents: [], title: 'T' }]);
+  assert.deepEqual(rows.added.software, [{ index: 0, id: 'SWR-9-3', level: 'software', parents: [], statement: 'S' }]);
+  assert.deepEqual(rows.added.tasks, [{ index: 1, id: 'T-9-2', parents: [], title: 'T' }]);
   const kept = proposedRows(f, { changes: [{ op: 'add_requirement', id: 'SWR-9-4', level: 'software', statement: 'S', derivesFrom: ['STR-9-1'], resolved: { derivesFrom: ['BR-9-1'] } },
     { op: 'add_task', id: 'T-9-3', title: 'T', satisfies: ['SWR-9-1'] }] });
   assert.deepEqual(kept.added.software[0].parents, ['BR-9-1'], 'resolved wins');
@@ -213,6 +213,10 @@ test('T-Q4 proposedRows: adds at their level, tasks, edits with and without stat
   assert.deepEqual([rows.changed['SWR-9-1'].text, rows.changed['SWR-9-1'].before], ['New', 'Old']);
   assert.equal(rows.changed['SWR-9-2'].text, null);
   assert.deepEqual(Object.keys(rows.changed), ['SWR-9-1', 'SWR-9-2']);
+  assert.deepEqual([rows.changed['SWR-9-1'].index, rows.changed['SWR-9-2'].index], [2, 3]);
+  const withRef = proposedRows(f, { changes: [{ op: 'add_requirement', ref: 'a', id: 'SWR-9-3', level: 'software', statement: 'S' }, { op: 'remove_requirement', id: 'SWR-9-2', before: { statement: 'Old' } }, { op: 'answer_question', id: 'Q-9-1', text: 'x' }] });
+  assert.equal(withRef.added.software[0].ref, 'a');
+  assert.deepEqual(withRef.removed, { 'SWR-9-2': { index: 1, statement: 'Old' } });
 });
 
 test('T-B1 columnsOf: nine columns in stage order, newest first, mine by mode, unknown stage in the last', () => {

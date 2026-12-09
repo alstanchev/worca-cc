@@ -7,7 +7,7 @@
 import { taskState } from '../../../src/shared/refinery/model.mjs';
 import { icon } from '../icons.mjs';
 import { LAYOUT_KEY, MODE_KEY, TREE_KEY, makeDrafts, makeH, staleFields } from './shared.mjs';
-import { proposalApplies, rfTabFor } from './derive.mjs';
+import { gapsDrawn, proposalApplies, rfTabFor } from './derive.mjs';
 import { listView } from './list.mjs';
 import { featurePage } from './page.mjs';
 import { loadProjects, loadWorkflows, workflowNameOf } from './tasks.mjs';
@@ -25,7 +25,7 @@ export function mountRefineryView(deps = {}) {
   const fetchImpl = deps.fetchImpl || ((...a) => fetch(...a));
   const storage = deps.storage || (typeof localStorage !== 'undefined' ? localStorage : null);
   const s = { shown: false, features: null, error: '', msg: '', mode: 'po', layout: 'columns', open: null, creating: false, view: 'list', kind: 'StRS', copied: null, row: null, editing: null, editNeed: false,
-    proposal: null, proposals: new Map(), answering: null, scrollTo: null, projects: null, projectsAsked: false, workflows: null, form: null,
+    proposal: null, proposals: new Map(), gapPicks: new Set(), propEdit: null, answering: null, scrollTo: null, projects: null, projectsAsked: false, workflows: null, form: null,
     treeShut: false, folded: new Set(), unfolded: new Set(), needsOnly: false, narrow: false };   // form: { kind: 'start' | 'done' | 'project', taskId?, … }
   try { if (storage && storage.getItem(MODE_KEY) === 'dev') s.mode = 'dev'; } catch { /* storage refused */ }
   try { if (storage && storage.getItem(LAYOUT_KEY) === 'list') s.layout = 'list'; } catch { /* storage refused */ }
@@ -94,6 +94,7 @@ export function mountRefineryView(deps = {}) {
     s.row = null;
     s.form = null;
     s.editing = null;
+    s.propEdit = null;
     s.editNeed = false;
     s.answering = null;
     paint();
@@ -103,6 +104,13 @@ export function mountRefineryView(deps = {}) {
   // rows. Nothing is written. The card is rebuilt on every change and every chat mount, so the same event repeats.
   // Kept per feature, whichever feature is open, so a proposal that arrives before the page opens its feature (or while
   // the board loads) still shows; `paint` picks the open feature's entry and drops it once it is known not to apply.
+  /** Every path that lets go of a kept proposal: its typing goes with it, and a form open on it closes. */
+  const dropProposal = (n, kept) => {
+    s.proposals.delete(n);
+    drafts.dropPrefix(`prop:${kept.cardId}:`);
+    if (s.propEdit?.cardId === kept.cardId) s.propEdit = null;
+    if (typeof s.editing === 'string' && s.editing.startsWith(`prop:${kept.cardId}:`)) s.editing = null;
+  };
   const onProposal = (e) => {
     const d = e.detail || {};
     if (!Number.isInteger(d.feature)) return;
@@ -110,12 +118,34 @@ export function mountRefineryView(deps = {}) {
     if (d.state === 'waiting') {
       const next = { feature: d.feature, cardId: d.cardId, summary: d.summary, changes: d.changes };
       if (kept && JSON.stringify(kept) === JSON.stringify(next)) return;
+      if (kept && kept.cardId !== next.cardId) dropProposal(d.feature, kept);
       s.proposals.set(d.feature, next);
-    } else if (kept && d.cardId === kept.cardId) s.proposals.delete(d.feature);
+    } else if (kept && d.cardId === kept.cardId) dropProposal(d.feature, kept);
     else return;
     if (s.shown && d.feature === s.open) paint();
   };
   doc?.addEventListener('refinery:proposal', onProposal);
+  // The chat card answers the page's edit of a proposed row (chat-card.mjs): saved, refused with reasons, or failed.
+  const onEditResult = (e) => {
+    const d = e.detail || {};
+    const edit = s.propEdit;
+    if (!edit || d.cardId !== edit.cardId || d.index !== edit.index) return;
+    if (d.ok) { drafts.dropDraft(edit.key); if (s.editing === edit.key) s.editing = null; s.propEdit = null; }
+    else s.propEdit = { ...edit, busy: false, reasons: d.reasons || null, error: d.error || null };
+    if (s.shown) paint();
+  };
+  doc?.addEventListener('refinery:proposal-edit-result', onEditResult);
+  /** Save `set` into the proposed change `change` (an entry of proposedRows) by asking the chat card that holds it. */
+  ctx.editProposal = (change, set) => {
+    const p = s.proposal;
+    if (!p) return;
+    s.propEdit = { key: `prop:${p.cardId}:${change.index}`, cardId: p.cardId, index: change.index, busy: false, reasons: null, error: null };
+    const Event = doc?.defaultView?.CustomEvent;
+    const detail = { feature: s.open, cardId: p.cardId, index: change.index, set, taken: false };
+    if (typeof Event === 'function') doc.dispatchEvent(new Event('refinery:proposal-edit', { detail }));
+    if (detail.taken) s.propEdit.busy = true; else s.propEdit.error = 'Open the chat that proposed this to edit it.';
+    paint();
+  };
 
   /** What a rebuild of the page would lose while somebody types: the focused field, the opened details and the scroll. */
   let lastPlace = '';
@@ -152,8 +182,9 @@ export function mountRefineryView(deps = {}) {
     if (!host) return;
     const f = current();
     const kept = s.open === null ? null : s.proposals.get(s.open) || null;
-    if (kept && f && !proposalApplies(f, kept)) { s.proposals.delete(s.open); s.proposal = null; }   // gone for good: it no longer applies
+    if (kept && f && !proposalApplies(f, kept)) { dropProposal(s.open, kept); s.proposal = null; }   // gone for good: it no longer applies
     else s.proposal = f ? kept : null;   // not loaded yet: kept, and not drawn
+    if (f) { const drawn = new Set(gapsDrawn(f, s.mode, s.proposal).map((g) => `${g.id}|${g.chip}`)); for (const k of s.gapPicks) if (!drawn.has(k)) s.gapPicks.delete(k); }   // only when loaded: not loaded is not gone
     if (s.form?.taskId) {   // a form for work that can no longer be started or marked done
       const t = f?.tasks.find((x) => x.id === s.form.taskId);
       if (!t || f.stage !== 'build' || !['todo', 'failed'].includes(taskState(t))) s.form = null;
@@ -193,7 +224,7 @@ export function mountRefineryView(deps = {}) {
     async show(param = '') {
       const n = /^\d+$/.test(String(param)) ? Number(param) : null;
       if (n !== s.open) {
-        Object.assign(s, { open: n, row: null, form: null, msg: '', view: 'list', editing: null, editNeed: false, answering: null, copied: null, proposal: null, folded: new Set(), unfolded: new Set(), needsOnly: false });   // the kept proposals stay: they return when the feature opens again
+        Object.assign(s, { open: n, row: null, form: null, msg: '', view: 'list', editing: null, propEdit: null, gapPicks: new Set(), editNeed: false, answering: null, copied: null, proposal: null, folded: new Set(), unfolded: new Set(), needsOnly: false });   // the kept proposals stay: they return when the feature opens again
         if (n !== null) s.creating = false;
       }
       if (!s.shown) { s.projects = null; s.projectsAsked = false; s.workflows = null; }   // back on the page: they may have changed
@@ -212,7 +243,7 @@ export function mountRefineryView(deps = {}) {
     leave() { s.shown = false; },
     /** Another tab (or this one) wrote to the board. */
     async changed() { if (s.shown) await load(); },
-    destroy() { s.shown = false; narrowWatch?.disconnect(); doc?.removeEventListener('refinery:proposal', onProposal); host?.replaceChildren(); },
+    destroy() { s.shown = false; narrowWatch?.disconnect(); doc?.removeEventListener('refinery:proposal', onProposal); doc?.removeEventListener('refinery:proposal-edit-result', onEditResult); host?.replaceChildren(); },
   };
   return view;
 }

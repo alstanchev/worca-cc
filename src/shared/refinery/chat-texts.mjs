@@ -10,7 +10,7 @@ export const SUGGESTIONS = Object.freeze({
   board: set('Ask about this board', 'What should I work on next?', 'Which cards are stuck, and why?'),
   need: set('Ask about this need', 'Interview me about this need', 'Help me sharpen this need', 'What would the stakeholder requirements be?'),
   stakeholder: set('Ask about these requirements', 'Draft the stakeholder requirements from the need', 'Interview me about this need', 'What is missing here?', 'Fix the requirements that fail'),
-  software: set('Ask about these requirements', 'Derive the software requirements', 'What is missing here?', 'Fix the requirements that fail'),
+  software: set('Ask about these requirements', 'Derive the software requirements with me: ask me what you need first, then go through the stakeholder requirements one at a time.', 'What is missing here?', 'Fix the requirements that fail'),
   plan: set('Ask about this plan', 'Draft the tasks', 'Is every requirement covered?'),
   build: set('Ask about this work', 'What is left to build?', 'Why did this task fail?'),
   card: set('Ask about this card', 'Where are the gaps in this card?'),
@@ -23,3 +23,8 @@ export const DOORS = Object.freeze({
   interview: 'Interview me about this need, one question at a time. Suggest an answer to each question and propose the requirements as we go.',
 });
 export const DRAFT_TEXT = Object.freeze({ stakeholder: SUGGESTIONS.stakeholder.items[0], software: SUGGESTIONS.software.items[0] });
+
+/** What "Resolve in Chat" fills the composer with for `gaps` (`[{ id, chip }]`, in the order given). */
+export function resolveText(gaps) {
+  return `Resolve these gaps with me, one at a time: ${gaps.map((g) => `${g.id} (${String(g.chip).toLowerCase()})`).join(', ')}. Ask me what you need, then propose each change.`;
+}

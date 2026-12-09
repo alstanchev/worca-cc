@@ -1,13 +1,13 @@
 // ui/public/refinery/tasks.mjs — the tasks of the feature page: the selected task, the project line, the switch that runs
 // the tasks in order, the add-task form, and the forms to start work, mark it done by hand and edit a task.
 
-import { SIZES, taskState, tasksEditable, stageBefore } from '../../../src/shared/refinery/model.mjs';
+import { SIZES, taskEditable, taskState, tasksEditable, stageBefore } from '../../../src/shared/refinery/model.mjs';
 import { autoLine, liveTask, runLine } from '../../../src/shared/refinery/progress.mjs';
 import { icon, setRunButton } from '../icons.mjs';
 import { makeSwitch } from '../switch.mjs';
 import { chip, field, pressedIds, select } from './shared.mjs';
 import { proposedRows, readOnlyNote, treeChip } from './derive.mjs';
-import { toggles } from './form.mjs';
+import { proposalForm, toggles } from './form.mjs';
 import { idLink } from './rows.mjs';
 
 const NOT_FOR_TASKS = Object.freeze(['wf_auto', 'wf_memory_defrag']);   // Auto is offered first, by name
@@ -189,7 +189,7 @@ function taskForm(ctx, f, t) {
   const close = () => { drafts.dropDraft(key); if (s.editing === t.id) s.editing = null; };
   const discard = h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Discard changes', onclick: () => { drafts.dropDraft(key); paint(); } });
   const form = h('form', { class: 'rf-form', onsubmit: (e) => { e.preventDefault(); const d = new FormData(form);
-    void write('PATCH', `/api/refinery/features/${f.n}/tasks/${t.id}`, { title: String(d.get('title')), description: String(d.get('description')), size: String(d.get('size')), satisfies: pressedIds(form, 'satisfies') }, close); } },
+    void write('PATCH', `/api/refinery/features/${f.n}/tasks/${t.id}`, { title: String(d.get('title')), description: String(d.get('description')), size: String(d.get('size')), satisfies: pressedIds(form, 'satisfies') }, () => { close(); if (s.form?.taskId === t.id) s.form = null; }); } },
     field(h, 'Title', h('input', { type: 'text', name: 'title', value: t.title }), true),
     field(h, 'Description', h('textarea', { name: 'description', value: t.description || '' }), true),
     field(h, 'Size', select(h, 'size', SIZES, t.size)),
@@ -220,9 +220,12 @@ export function selectedTask(ctx, f, t) {
   const { h, s, paint, write } = ctx;
   const state = taskState(t);
   const can = tasksEditable(s.mode, f.stage);
+  const canEdit = taskEditable(s.mode, f.stage, t);
   const changed = s.proposal ? proposedRows(f, s.proposal).changed[t.id] : null;
+  const pkey = changed ? `prop:${s.proposal.cardId}:${changed.index}` : null;
   const patch = (body) => void write('PATCH', `/api/refinery/features/${f.n}/tasks/${t.id}`, body);
-  if (can && !changed && (s.editing === t.id || ctx.drafts.hasDraft(`tedit:${f.n}:${t.id}`))) return h('section', { class: 'rf-item', 'data-item': t.id }, h('div', { class: 'rf-item-form' }, taskForm(ctx, f, t)));
+  if (changed && s.mode === 'dev' && (s.editing === pkey || ctx.drafts.hasDraft(pkey))) return h('section', { class: 'rf-item is-proposed', 'data-item': t.id }, proposalForm(ctx, f, t, { change: changed, index: changed.index, key: pkey }));
+  if (canEdit && !changed && (s.editing === t.id || ctx.drafts.hasDraft(`tedit:${f.n}:${t.id}`))) return h('section', { class: 'rf-item', 'data-item': t.id }, h('div', { class: 'rf-item-form' }, taskForm(ctx, f, t)));
   const dev = s.mode === 'dev';
   const later = fromPlan(f);
   const main = changed ? { text: 'Proposed', tone: 'blue' } : treeChip(f, t, s.mode);
@@ -239,7 +242,8 @@ export function selectedTask(ctx, f, t) {
       t.suspect && main?.text !== 'Suspect' ? chip(h, 'Suspect', 'warn', { title: 'A requirement it satisfies changed' }) : null,
       waits && main?.text !== 'Waiting for you' ? chip(h, 'Waiting for you', 'warn') : null,
       note ? h('span', { class: 'rf-note', text: note }) : null,
-      can && !changed ? h('button', { type: 'button', class: 'btn btn-sm', text: 'Edit', onclick: () => { s.editing = t.id; paint(); } }) : null),
+      canEdit && !changed ? h('button', { type: 'button', class: 'btn btn-sm', text: 'Edit', onclick: () => { s.editing = t.id; paint(); } }) : null,
+      changed && s.mode === 'dev' ? h('button', { type: 'button', class: 'btn btn-sm', text: 'Edit', onclick: () => { s.editing = pkey; paint(); } }) : null),
     h('p', { class: 'rf-statement' }, changed?.text != null ? [changed.text, h('del', { text: t.title })] : t.title),
     sub ? h('p', { class: 'rf-note', text: sub }) : null,
     h('p', { class: 'rf-text', text: t.description || 'No description yet.' }),

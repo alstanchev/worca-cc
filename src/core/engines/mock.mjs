@@ -371,7 +371,11 @@ async function mockAsk({ markers, prompt, cwd, onEvent, signal, resumeSessionId 
   // The interview: "interview" asks one question; the answer's event turn proposes.
   const MOCK_RF_QUESTION = { answer: 'choice', question: 'Who has this need?', options: [{ id: 'users', label: 'The people who use the product' }, { id: 'operators', label: 'The people who run the product' }, { id: 'other', label: 'Something else' }],
     suggested: 'users', why: 'The need speaks of people waiting for a review.' };
+  // "with me" (Derive in Chat, Resolve in Chat): the developer's interview asks a question with a suggestion first.
+  const MOCK_RF_DEV_QUESTION = { answer: 'choice', question: 'Which parts of the software are involved?', options: [{ id: 'service', label: 'The service that builds the report' }, { id: 'api', label: 'The HTTP API in front of it' }, { id: 'other', label: 'Something else' }],
+    suggested: 'service', why: 'The requirements on the card name the report.' };
   const refineryAnswer = !!refinery && !!qEvent;
+  const refineryWithMe = !!refinery && !qEvent && /\bwith me\b/i.test(userText);
   const refineryInterview = !!refinery && !qEvent && /\binterview\b/i.test(userText);
   const refineryStep = !!refinery && !refineryDraft && /\b(agree|pick up|reopen|remove)\b/i.test(userText);
   // The events that continue an interview after Apply / Dismiss, or after a question was passed on: a line, no tool.
@@ -433,6 +437,11 @@ async function mockAsk({ markers, prompt, cwd, onEvent, signal, resumeSessionId 
     frames.push(delta('[mock] '), delta(replyText.slice('[mock] '.length)), atext(MSG1, replyText), mdelta, result({ result: replyText }));
   } else if (refineryAnswer) {
     frames.push(...refineryFrames(true, true));
+  } else if (refineryWithMe) {
+    replyText = '[mock] One question first.';
+    frames.push(atext(MSG1, 'Asking what I need.'), atool(MSG1, 'toolu_mock_rfdq', 'mcp__worca__ask_refinery_question', MOCK_RF_DEV_QUESTION),
+      uresult('toolu_mock_rfdq', JSON.stringify({ ok: true })), mstart(MSG2),
+      delta('[mock] '), delta(replyText.slice('[mock] '.length)), atext(MSG2, replyText), mdelta, result({ result: replyText }));
   } else if (refineryInterview) {
     replyText = '[mock] One question first.';
     frames.push(atext(MSG1, 'Asking about the need.'), atool(MSG1, 'toolu_mock_rfq', 'mcp__worca__ask_refinery_question', MOCK_RF_QUESTION),

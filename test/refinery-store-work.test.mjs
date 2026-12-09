@@ -438,3 +438,45 @@ test('a feature without questions reads as none, and open questions block no gat
   passGate(11, 'pick-up', { mode: 'dev', who: 'Ivan' });
   assert.equal(card(11).stage, 'software');
 });
+
+const inBuild = (prepare) => edit((f) => { prepare?.(f.tasks, f); });
+
+test('a task with no run is edited in Build', () => {
+  inBuild();
+  change({ title: 'Renamed', description: 'More' });
+  assert.deepEqual([task().title, task().description], ['Renamed', 'More']);
+});
+
+test('a task that has started is not edited in Build: a run, earlier runs or done', () => {
+  const marks = [(t) => { t.run = RUN({ status: 'error' }); }, (t) => { t.runs = [RUN()]; }, (t) => { t.done = done; }];
+  for (const mark of marks) {
+    inBuild((t) => mark(t[0]));
+    untouched(() => change({ title: 'Renamed' }), 409, 'T-8-1 has started: a task is edited before its work starts.');
+  }
+  inBuild((t) => { t[0].run = RUN({ status: 'error' }); });
+  change({ title: 'Renamed' }, 'T-8-2');
+  assert.equal(task('T-8-2').title, 'Renamed', 'the twin without a run passes');
+});
+
+test('a Build edit may not leave a task satisfying nothing or a software requirement with no task', () => {
+  inBuild();
+  untouched(() => change({ satisfies: [] }), 409, 'A task has to satisfy a software requirement.');
+  untouched(() => change({ satisfies: ['SWR-8-2'] }), 409, 'Every software requirement needs a task: SWR-8-1 would have none.');
+  inBuild((t) => { t[1].satisfies = ['SWR-8-1', 'SWR-8-2']; });
+  change({ satisfies: ['SWR-8-2'] });
+  assert.deepEqual(task().satisfies, ['SWR-8-2']);
+});
+
+test('a Build edit while the card is held is refused; the release lets it pass', () => {
+  inBuild();
+  const release = holdCard(8);
+  try { untouched(() => change({ title: 'Renamed' }), 409, 'A start is in progress for this card.'); } finally { release(); }
+  change({ title: 'Renamed' });
+  assert.equal(task().title, 'Renamed');
+});
+
+test('adding and removing a task stay closed in Build', () => {
+  inBuild();
+  untouched(() => saveTask(8, null, { mode: 'dev', who: 'Ivan', title: 'New', satisfies: ['SWR-8-1'] }), 409, 'Tasks are written by the developer while the card is in Plan');
+  untouched(() => change({ remove: true }), 409, 'Tasks are written by the developer while the card is in Plan');
+});

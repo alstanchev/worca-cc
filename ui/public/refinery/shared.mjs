@@ -93,7 +93,8 @@ export function makeDrafts({ storage, h }) {
     if (stale) form.prepend(stale);
     onChange?.(hasDraft(key));
   }
-  return { remember, hasDraft, dropDraft, get: (key) => drafts[key], clear: () => { drafts = {}; bases = {}; store(); } };
+  const dropPrefix = (prefix) => { const keys = Object.keys(drafts).filter((k) => k.startsWith(prefix)); for (const k of keys) { delete drafts[k]; delete bases[k]; } if (keys.length) store(); };
+  return { remember, hasDraft, dropDraft, dropPrefix, get: (key) => drafts[key], clear: () => { drafts = {}; bases = {}; store(); } };
 }
 
 /** A labelled control of a form. */
