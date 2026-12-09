@@ -76,3 +76,68 @@ test('app.js registers the question card before the chat mounts (D5 Open in worc
   const at = src.indexOf('\nregisterQuestionCard();');
   assert.ok(at > 0 && at < src.indexOf('\naskPanel = createAskPanel({'), 'registered before createAskPanel runs');
 });
+
+// ---- a Refinery interview's question: suggestion, reason, Ask the developer, receipt ----
+
+const rfOf = (base, refinery) => ({ ...base, card: { ...base.card, refinery } });
+const html = (base) => { const { ctx } = ctxOf(); return buildQuestionCard(base, ctx).el.outerHTML; };
+
+test('a Refinery choice card: Suggested chip on the option, order kept, why under the question, Ask the developer posts { defer: true }', async () => {
+  const { ctx, posts, focused } = ctxOf();
+  const { el } = buildQuestionCard(rfOf(CHOICE, { n: 15, suggested: 'b', why: 'The need says so.', defer: true }), ctx);
+  const opts = [...el.querySelectorAll('.qopt')];
+  assert.deepEqual(opts.map((o) => o.dataset.value), ['a', 'b']);
+  assert.deepEqual(opts.map((o) => o.querySelector('.chat-q-suggested')?.textContent ?? null), [null, 'Suggested']);
+  assert.equal(opts.some((o) => o.dataset.preset), false, 'nothing is pre-picked');
+  assert.equal(el.querySelector('.qwhy').textContent, 'The need says so.');
+  const foot = [...el.querySelectorAll('.qpanel-foot button')];
+  assert.deepEqual(foot.map((b) => b.textContent), ['Answer', 'Ask the developer']);
+  foot[1].click(); await tick();
+  assert.deepEqual([posts, focused()], [[['card_0000000a', { defer: true }]], 1]);
+  assert.equal(foot[1].disabled, true);
+});
+
+test('a refused Ask the developer shows the error in the card\'s own line and restores both buttons', async () => {
+  const { ctx, win } = ctxOf({ post: async () => { throw Object.assign(new Error('card is answered'), { status: 409 }); } });
+  const { el } = buildQuestionCard(rfOf(CHOICE, { n: 15, defer: true }), ctx);
+  const [answer, ask] = el.querySelectorAll('.qpanel-foot button');
+  assert.equal(answer.disabled, true, 'nothing picked');
+  ask.click(); await tick(); await tick();
+  const err = el.querySelector('.chat-rc-q-err');
+  assert.deepEqual([err.textContent, err.hidden, ask.disabled, answer.disabled], ['card is answered', false, false, true]);
+  assert.equal(el.querySelectorAll('[role=status]').length, 1);
+  el.querySelector('.qopt').click();
+  assert.equal(answer.disabled, false);
+  ask.click(); await tick(); await tick();
+  assert.equal(answer.disabled, false, 'a picked answer stays enabled after a refusal');
+  assert.ok(win);
+});
+
+test('a Refinery text card: suggestion in the box, the note, why in the head, the button after Answer; a refusal shows in the one status line', async () => {
+  const r = ctxOf({ post: async () => { throw new Error('Questions cannot be passed on'); } });
+  const { el } = buildQuestionCard(rfOf(TEXT, { n: 15, suggested: 'Slow reviews.', why: 'The need says two days.', defer: true }), r.ctx);
+  assert.equal(el.querySelector('textarea').value, 'Slow reviews.');
+  assert.equal(el.querySelector('.chat-q-note').textContent, 'Suggested answer. Change it or send it.');
+  assert.equal(el.querySelector('.chat-rc-q-head .qwhy').textContent, 'The need says two days.');
+  assert.deepEqual([...el.querySelectorAll('button')].map((b) => b.textContent), ['Answer', 'Ask the developer']);
+  el.querySelectorAll('button')[1].click(); await tick(); await tick();
+  assert.deepEqual([el.querySelector('.chat-q-err').textContent, [...el.querySelectorAll('button')].map((b) => b.disabled)], ['Questions cannot be passed on', [false, false]]);
+  assert.equal(el.querySelectorAll('[role=status]').length, 1);
+});
+
+test('a Refinery card without defer has no button; one without refinery builds as before', () => {
+  assert.equal(buildQuestionCard(rfOf(CHOICE, { n: 15 }), ctxOf().ctx).el.querySelectorAll('.qpanel-foot button').length, 1);
+  assert.equal(buildQuestionCard(rfOf(TEXT, { n: 15 }), ctxOf().ctx).el.querySelectorAll('button').length, 1);
+  for (const base of [CHOICE, TEXT]) {
+    const el = buildQuestionCard(base, ctxOf().ctx).el;
+    assert.equal(el.querySelector('.chat-q-suggested, .chat-q-note, .qwhy'), null);
+    assert.equal(html(base).includes('Ask the developer'), false);
+  }
+});
+
+test('an answered card with deferred reads "Passed to the developer as …", for both kinds', () => {
+  const { ctx } = ctxOf();
+  for (const base of [CHOICE, TEXT]) {
+    assert.equal(buildQuestionCard({ ...base, state: 'answered', card: { ...base.card, deferred: 'Q-15-1' } }, ctx).el.querySelector('.chat-rc-receipt').textContent, 'Passed to the developer as Q-15-1');
+  }
+});

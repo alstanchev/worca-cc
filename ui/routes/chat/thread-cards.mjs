@@ -20,9 +20,10 @@ import { applyPolicyChange } from '../../../src/core/ask/policy-deps.mjs';
 import { applyProjectChange } from '../../../src/core/ask/project-deps.mjs';
 import { projectEventPrompt, projectNoticeText } from '../../../src/core/ask/project-proposal.mjs';
 import { checkQuestionAnswer, questionEventPrompt, questionNoticeText } from '../../../src/core/ask/question-card.mjs';
+import { questionDeferredPrompt, questionLine, refineryCardEventPrompt } from '../../../src/shared/refinery/question.mjs';
 import { applyProxyChange } from '../../../src/core/ask/proxy-deps.mjs';
 import { applyEnvironmentChange } from '../../../src/core/ask/env-proposal.mjs';
-import { RefineryError, applyProposal } from '../../../src/core/refinery/store.mjs';
+import { RefineryError, addQuestion, applyProposal } from '../../../src/core/refinery/store.mjs';
 import { MODE_LABELS } from '../../../src/shared/refinery/model.mjs';
 import { startEnvironmentBuild, publicBuildJob } from '../../../src/core/exec-env/build.mjs';
 import { mockEnabled } from '../../../src/core/claude-runner.mjs';
@@ -58,6 +59,12 @@ import { formatInstant } from '../../../src/shared/schedule/recurrence.mjs';
 import { changesCardVerb, routeCardVerb } from '../../../src/shared/shape/route.mjs';
 import { AGENTS_DIR, ASK_DEFERRED_REPLIES_MAX, afterMembersChanged, afterProjectRegistered, agentMayBeCaller, askChatActions, askDeferred, askDeferredReplies, askEventPick, askIdParam, askInFlight, askTabBridges, askTabsEnabled, askViewer, askWebAccessFor, badRequest, broadcast, broadcastDesignAttached, broadcastFeature, chatLinkRoots, chatLinks, designApi, designChatActions, emitChanged, failedEventTurn, flipCard, followCloneCard, fsAllowedRoots, fsLimitedHere, pinUiLevel, postAskSystemNotice, proxyHost, prunedNote, refuseAgentCaller, removeRecommendation, reqChanges, runs, scheduleVerb, schedulerTick, shipFeatureNow, soundCards, startAskTurn, startCloneJob, startMetricsEventTurn, startRunAs, startScopeEventTurn, tabFailure, tabTools, terminalCallerOk, terminalSameOrigin, toolPanelOn, workspaceMembersBusy } from '../../server.mjs';
 import { FILE_PATH_MAX, FILE_REFS_MAX } from '../../../src/shared/file-refs.mjs';
+
+/** `onDeferredStart` for a card's event turn: remember where the reply went (or why it did not start) for the page to ask. */
+const rememberDeferredReply = (cardId) => (r) => {
+  if (askDeferredReplies.size >= ASK_DEFERRED_REPLIES_MAX) askDeferredReplies.delete(askDeferredReplies.keys().next().value);
+  askDeferredReplies.set(cardId, r && r.ok ? { assistantMessageId: r.assistantMessageId } : { error: (r && r.error) || 'unknown error' });
+};
 
 /** The cards route's handler, set by register(): the chat bridge applies a chat channel's card actions through it
  *  in-process (ui/server.mjs invokeAskCard, with req._chatOrigin set). */
@@ -420,6 +427,35 @@ async function askCardHandler(req, res) {
     if (found.block.card && found.block.card.type === 'question') {
       // Freeform chat D5: one answer (a pick or a short text), then the event turn continues the conversation.
       // No {state:'closed'} arm: neither the browser card nor the chat bridge ever closes a question.
+      const rememberReply = rememberDeferredReply(cardId);
+      if (body && body.defer === true) {
+        // "Ask the developer" (Refinery interview): the question becomes an open question on the feature, written at the person's press.
+        const card = found.block.card;
+        if (!card.refinery?.defer) return badRequest(res, 'this question cannot be passed to the developer');
+        if (found.block.state !== 'proposed') return res.status(409).json({ error: `card is ${found.block.state}` });
+        if (askCardBusy.has(cardId)) return res.status(409).json({ error: 'card is being applied' });
+        if (!flagEnabled('refinery')) return res.status(404).json({ error: 'Refinery is off.', code: 'REFINERY_OFF' });
+        if (agentMayBeCaller(req)) return res.status(403).json({ error: 'Questions cannot be passed on from inside the container while agent isolation is on. Open Worca through its published address.', code: 'REFINERY_AGENT_BLOCKED' });
+        const n = card.refinery.n;
+        if (!Number.isSafeInteger(n) || n <= 0) return res.status(404).json({ error: 'That Refinery card is gone.', code: 'REFINERY_GONE' });
+        askCardBusy.add(cardId);
+        try {
+          let added;
+          try {
+            added = addQuestion(n, { text: questionLine(card.question), about: null, who: askViewer(req) || MODE_LABELS.po });
+          } catch (err) {
+            if (!(err instanceof RefineryError)) throw err;
+            return res.status(err.status).json({ error: err.message, code: err.status === 404 ? 'REFINERY_GONE' : err.code });
+          }
+          emitChanged('refinery-changed');
+          const qid = added.question.id;
+          const block = flipCard(id, cardId, { state: 'answered', card: { deferred: qid } });
+          if (!block) return res.status(409).json({ error: 'card vanished' });
+          const turn = await startScopeEventTurn(id, { scope: null, text: questionDeferredPrompt({ cardId, card, questionId: qid }), notice: `Passed to the developer as ${qid}`,
+            ctx: { view: 'refinery', rfFeature: n }, onDeferredStart: rememberReply });
+          return res.json({ block, turn });
+        } finally { askCardBusy.delete(cardId); }
+      }
       const ans = checkQuestionAnswer(found.block.card, body);
       if (!ans.ok) return badRequest(res, ans.error);
       if (found.block.state !== 'proposed') return res.status(409).json({ error: `card is ${found.block.state}` });
@@ -433,10 +469,7 @@ async function askCardHandler(req, res) {
         const n = found.block.card.refinery?.n;
         const ctx = Number.isSafeInteger(n) && n > 0 && flagEnabled('refinery') ? { view: 'refinery', rfFeature: n } : null;
         const turn = await startScopeEventTurn(id, { scope: null, text, ctx, notice: questionNoticeText({ card: found.block.card, answerText: ans.answerText }),
-          onDeferredStart: (r) => {
-            if (askDeferredReplies.size >= ASK_DEFERRED_REPLIES_MAX) askDeferredReplies.delete(askDeferredReplies.keys().next().value);
-            askDeferredReplies.set(cardId, r && r.ok ? { assistantMessageId: r.assistantMessageId } : { error: (r && r.error) || 'unknown error' });
-          } });
+          onDeferredStart: rememberReply });
         return res.json({ block, turn });
       } finally { askCardBusy.delete(cardId); }
     }
@@ -832,14 +865,20 @@ async function askCardHandler(req, res) {
     if (found.block.card && found.block.card.type === 'refinery-change') {
       // Refinery card (docs/refinery.md "With Chat"): proposed → applied | dismissed. Apply is a person's press: the
       // whole proposal is validated against the board as it is now and written at once, or refused with the reasons (the
-      // card stays proposed). Neither verb starts a chat turn.
+      // card stays proposed). A card with then "continue" (an interview's proposal) starts the next chat turn on Apply or
+      // Dismiss; any other card starts none.
       if (body.state !== 'applied' && body.state !== 'dismissed') return badRequest(res, 'state must be "applied" or "dismissed"');
       if (found.block.state !== 'proposed') return res.status(409).json({ error: `card is ${found.block.state}` });
       if (askCardBusy.has(cardId)) return res.status(409).json({ error: 'card is being applied' });
+      const continues = found.block.card.then === 'continue';
+      const startNext = (state, extra, notice) => startScopeEventTurn(id, { scope: null, text: refineryCardEventPrompt({ cardId, state, feature: found.block.card.feature, ...extra }), notice,
+        ctx: { view: 'refinery', rfFeature: found.block.card.feature },
+        onDeferredStart: rememberDeferredReply(cardId) });
       if (body.state === 'dismissed') {
         const block = flipCard(id, cardId, { state: 'dismissed' });
         if (!block) return res.status(409).json({ error: 'card vanished' });
-        return res.json({ block, turn: null });
+        const turn = continues && flagEnabled('refinery') ? await startNext('dismissed', {}, 'Dismissed') : null;
+        return res.json({ block, turn });
       }
       if (!flagEnabled('refinery')) return res.status(404).json({ error: 'Refinery is off.', code: 'REFINERY_OFF' });
       if (agentMayBeCaller(req)) return res.status(403).json({ error: 'Refinery proposals cannot be applied from inside the container while agent isolation is on. Open Worca through its published address.', code: 'REFINERY_AGENT_BLOCKED' });
@@ -860,7 +899,8 @@ async function askCardHandler(req, res) {
         emitChanged('refinery-changed');
         const block = flipCard(id, cardId, { state: 'applied', error: null, card: { result: { ok: true, written: applied.written } } });
         if (!block) return res.status(409).json({ error: 'card vanished' });
-        return res.json({ block, turn: null });
+        const turn = continues ? await startNext('applied', { written: applied.written }, 'Applied') : null;
+        return res.json({ block, turn });
       } finally { askCardBusy.delete(cardId); }
     }
     if (found.block.card && found.block.card.type === 'environment') {

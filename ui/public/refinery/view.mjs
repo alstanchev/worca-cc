@@ -25,7 +25,7 @@ export function mountRefineryView(deps = {}) {
   const fetchImpl = deps.fetchImpl || ((...a) => fetch(...a));
   const storage = deps.storage || (typeof localStorage !== 'undefined' ? localStorage : null);
   const s = { shown: false, features: null, error: '', msg: '', mode: 'po', layout: 'columns', open: null, creating: false, view: 'list', kind: 'StRS', copied: null, row: null, editing: null, editNeed: false,
-    proposal: null, proposals: new Map(), scrollTo: null, projects: null, projectsAsked: false, workflows: null, form: null,
+    proposal: null, proposals: new Map(), answering: null, scrollTo: null, projects: null, projectsAsked: false, workflows: null, form: null,
     treeShut: false, folded: new Set(), unfolded: new Set(), needsOnly: false, narrow: false };   // form: { kind: 'start' | 'done' | 'project', taskId?, … }
   try { if (storage && storage.getItem(MODE_KEY) === 'dev') s.mode = 'dev'; } catch { /* storage refused */ }
   try { if (storage && storage.getItem(LAYOUT_KEY) === 'list') s.layout = 'list'; } catch { /* storage refused */ }
@@ -95,6 +95,7 @@ export function mountRefineryView(deps = {}) {
     s.form = null;
     s.editing = null;
     s.editNeed = false;
+    s.answering = null;
     paint();
   }
 
@@ -192,7 +193,7 @@ export function mountRefineryView(deps = {}) {
     async show(param = '') {
       const n = /^\d+$/.test(String(param)) ? Number(param) : null;
       if (n !== s.open) {
-        Object.assign(s, { open: n, row: null, form: null, msg: '', view: 'list', editing: null, editNeed: false, copied: null, proposal: null, folded: new Set(), unfolded: new Set(), needsOnly: false });   // the kept proposals stay: they return when the feature opens again
+        Object.assign(s, { open: n, row: null, form: null, msg: '', view: 'list', editing: null, editNeed: false, answering: null, copied: null, proposal: null, folded: new Set(), unfolded: new Set(), needsOnly: false });   // the kept proposals stay: they return when the feature opens again
         if (n !== null) s.creating = false;
       }
       if (!s.shown) { s.projects = null; s.projectsAsked = false; s.workflows = null; }   // back on the page: they may have changed

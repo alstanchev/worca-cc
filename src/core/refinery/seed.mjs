@@ -10,7 +10,7 @@ const at = (stage) => STAGES.findIndex((s) => s.key === stage);
 const prefix = (level) => LEVELS.find((l) => l.key === level).prefix;
 
 /** One feature. `br`, `str`, `swr` are lists of [statement, fields]; `from` in fields names parents by number. */
-function feature(n, title, need, stage, { br = [], str = [], swr = [], tasks = [] } = {}) {
+function feature(n, title, need, stage, { br = [], str = [], swr = [], tasks = [], questions = [] } = {}) {
   const requirements = [];
   const add = (level, rows, base, parentLevel) => rows.forEach(([statement, extra = {}], i) => {
     const { from, ...fields } = extra;
@@ -31,8 +31,8 @@ function feature(n, title, need, stage, { br = [], str = [], swr = [], tasks = [
   const done = at(stage) >= at('verify') ? { done: { how: 'hand', by: 'Sample', at: '2026-12-01T08:00:00.000Z', note: 'Sample data' } } : {};
   const taskRows = tasks.map(([t, satisfies, size = 'M'], i) => ({ id: `T-${n}-${i + 1}`, title: t, description: '', size, satisfies: satisfies.map((k) => `SWR-${n}-${k}`), ...structuredClone(done) }));
   return { n, title, need, stage, poOwner: PO, devOwner: at(stage) >= at('software') ? DEV : '',
-    seq: { business: br.length, stakeholder: str.length, software: swr.length, task: tasks.length },
-    requirements, tasks: taskRows, events: [{ at: '2026-12-01T08:00:00.000Z', who: PO, what: 'Need added' }] };
+    seq: { business: br.length, stakeholder: str.length, software: swr.length, task: tasks.length, ...(questions.length ? { question: questions.length } : {}) },
+    requirements, tasks: taskRows, ...(questions.length ? { questions } : {}), events: [{ at: '2026-12-01T08:00:00.000Z', who: PO, what: 'Need added' }] };
 }
 
 export function seedFeatures() {
@@ -60,6 +60,11 @@ export function seedFeatures() {
         ['An environment owner shall be able to compare two snapshots of one environment.', { acceptance: 'Selecting two snapshots shows a report of the differing keys.' }],
         ['The report shall list every added, removed and changed configuration key.', { acceptance: 'A prepared pair of snapshots with 3 known differences yields a report with exactly those 3 entries.' }],
         ['An environment owner shall be able to download the report as a file.', { acceptance: 'The download button delivers a file with the report content.' }],
+      ],
+      questions: [
+        { id: 'Q-10-1', text: 'Which format should the report be downloaded in?', about: 'STR-10-1', by: PO, at: '2026-12-02T09:00:00.000Z', answer: null },
+        { id: 'Q-10-2', text: 'Is a snapshot of up to 5000 keys the largest one we must handle?', about: null, by: PO, at: '2026-12-02T09:05:00.000Z',
+          answer: { text: 'Yes. Larger ones are split by environment.', by: DEV, at: '2026-12-03T10:00:00.000Z' } },
       ],
       swr: [
         ['The diff service shall compute the set of added, removed and changed keys between two snapshot documents.', { from: [1, 2], criterion: 'Unit tests cover added, removed, changed and identical keys.' }],

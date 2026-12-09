@@ -213,3 +213,13 @@ form.rf-project{display:grid;}
 .rf-ask{display:inline-flex;align-items:center;gap:6px;}
 .rf-add{display:flex;flex-wrap:wrap;align-items:center;gap:8px;}
 .rf-stale{color:var(--amber-ink);}
+
+/* The questions card (Overview): a head row with the title and its note, then one row per question. */
+.rf-qhead{display:flex;align-items:baseline;justify-content:flex-start;flex-wrap:wrap;gap:4px 12px;}
+.rf-question{display:flex;flex-direction:column;gap:6px;padding:12px;}
+.rf-question>.btn{align-self:flex-start;}
+.rf-question-head{display:flex;align-items:center;gap:12px;}
+.rf-question-head .rf-stmt{flex:1 1 auto;min-width:0;overflow-wrap:anywhere;}
+.rf-question-reply{margin:0;font-size:var(--fs-body);line-height:var(--lh-body);overflow-wrap:anywhere;}
+.rf-question-answer{display:flex;align-items:center;gap:8px;}
+.rf-question-answer input{flex:1 1 auto;min-width:0;}

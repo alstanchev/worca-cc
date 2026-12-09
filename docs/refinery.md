@@ -89,8 +89,8 @@ applies as PO or as Developer, and has **Apply** and **Dismiss**.
 Apply writes all the changes at once, or none. It checks the proposal again against the card as it is then: if a row
 changed since the proposal was made, a level was agreed meanwhile, or the new versions and suspect rows are no longer
 the ones the card warned of, the card says why, stays proposed and offers **Ask again**, which fills the composer. A changed agreed requirement becomes a new version in draft, and what traces
-to it becomes suspect. Chat never passes a gate, reopens a level or removes anything, and neither Apply nor Dismiss
-starts another reply.
+to it becomes suspect. Chat never passes a gate, reopens a level or removes anything. Neither Apply nor Dismiss starts
+another reply, except on the proposal of an interview (below), which goes on with the next question.
 
 **Doors from the page.** **Ask in Chat** on the feature, **Fix this in Chat** on a requirement with a failing check
 (it quotes what is typed, saved or not), **Ask in Chat what is missing** under a closed gate, **Draft in Chat** on
@@ -107,9 +107,27 @@ dismissed or refused, when the feature closes, and when the proposal no longer a
 question per reply, each as a card you answer with a click or a short text: who has the need and who else it touches,
 what goes wrong today and how often, what somebody must be able to do, how one can tell it works, what is out of scope,
 what it has to fit (deadlines, rules, systems) and how important it is. It asks seven questions at most and skips what
-is already said. Each answer costs one chat turn. The turn after an answer runs on the same card, even if you have moved
-to another page. Type that is enough at any point and Chat ends with one proposal: the need, a business requirement and
-the stakeholder requirements. Nothing is written to the card before **Apply**.
+is already said. With a PO's card (Need or Stakeholder requirements) the questions are in the PO's words: what people do,
+see and need, never response codes or how the software is built.
+
+Every question card shows **Chat's suggested answer** and one line on what it is based on. On a pick, the suggested
+option carries the chip "Suggested"; on a text question the box starts with the suggestion, ready to change or send.
+Nothing is picked for you. After each answer Chat proposes what that answer settles, in one small card, and stops. Apply
+or Dismiss it, and the next question comes. **Ask the developer**, on a PO's question card, passes the question on instead
+of answering it.
+
+**What a press costs.** An answer costs one chat turn. So does Apply or Dismiss on a proposal of an interview, and
+**Ask the developer**. Type that is enough at any point and Chat ends with one proposal of what is not proposed yet, and
+says what waits for the developer. Nothing is written to the card before **Apply**, **Ask the developer** or **Answer**.
+The turn after each press runs on the same card, even if you have moved to another page.
+
+**Questions for the developer.** A question Chat or the PO passes on is stored on the feature with a number
+(`Q-<card>-<k>`), its text, the requirement it is about (when it names one), who passed it on and when. The Overview
+shows them in a card after **Gaps**: "Questions from the PO" in Developer mode, "Questions you passed to the developer"
+in PO mode (read only). From Ready for development to Validate the developer writes an answer under each, and **Change**
+replaces it. A question blocks no gate. A card holds 20 open questions at most. In Developer mode the open questions
+count in the Overview's "open" chip, and a card from Ready for development to Validate shows a "1 question" chip on the
+board and the list when nothing more urgent comes first.
 
 Typing you have not saved is kept. If the saved value changes under it (an applied proposal, another browser tab), the form
 names the fields that changed; **Discard changes** shows the saved text.

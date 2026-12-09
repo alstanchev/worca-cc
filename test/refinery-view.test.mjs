@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { mountRefineryView } from '../ui/public/refinery/view.mjs';
+import { proposalApplies } from '../ui/public/refinery/derive.mjs';
 import { seedFeatures } from '../src/core/refinery/seed.mjs';
 import { DOORS, DRAFT_TEXT } from '../src/shared/refinery/chat-texts.mjs';
 import { previewProposal, validateProposal } from '../src/shared/refinery/proposal.mjs';
@@ -1323,7 +1324,7 @@ test('V-goto-filter-poline: going to a row the filter hides switches it off; goi
 
 test('V-overview-cards: the open chip counts drawn gaps; Work and Nothing-to-do show by stage', async () => {
   const p = await mount(10, { mode: 'dev' });
-  assert.match(p.doc.querySelector('.rf-overview-row').textContent, /1 open/);
+  assert.match(p.doc.querySelector('.rf-overview-row').textContent, /2 open/);   // 1 gap and 1 open question
   const b = await mount(8, { mode: 'dev' });
   assert.ok([...b.doc.querySelectorAll('.rf-overview h2')].some((x) => x.textContent === 'Work'));
   assert.ok(b.doc.querySelector('.rf-overview .rf-chip'));
@@ -1331,4 +1332,92 @@ test('V-overview-cards: the open chip counts drawn gaps; Work and Nothing-to-do 
   assert.ok(n.doc.querySelector('.rf-overview .rf-addtask'));
   const e = await mount(11, { mode: 'dev' });
   assert.match(e.doc.querySelector('.rf-overview').textContent, /Nothing to do here now\./);
+});
+
+
+// ---- the questions card (Overview) ----
+
+const qCard = (p) => [...p.doc.querySelectorAll('.rf-overview > div')].find((d) => /^Questions/.test(d.querySelector('h2')?.textContent || ''));
+
+test('Q-1 Developer mode on #10: the card follows Gaps, with Open and Answered chips and the about link', async () => {
+  const p = await mount(10, { mode: 'dev' });
+  const titles = [...p.doc.querySelectorAll('.rf-overview h2')].map((h) => h.textContent);
+  assert.ok(titles.indexOf('Questions from the PO') === titles.indexOf('Gaps') + 1, titles.join('|'));
+  const card = qCard(p);
+  assert.equal(card.querySelector('.rf-qhead .rf-note').textContent, 'They do not block the gate. An answer goes back to the PO.');
+  const rows = [...card.querySelectorAll('.rf-question')];
+  assert.deepEqual(rows.map((r) => [r.dataset.question, r.querySelector('.rf-chip').textContent, r.querySelector('.rf-chip').classList.contains('warn') ? 'warn' : 'ok']), [['Q-10-1', 'Open', 'warn'], ['Q-10-2', 'Answered', 'ok']]);
+  assert.match(rows[0].textContent, /Asked in the interview about STR-10-1 · passed on by Maria \(PO\) · 2026-12-02/);
+  rows[0].querySelector('.rf-idlink').click();
+  assert.equal(p.doc.querySelector('.rf-tree [aria-current="true"]').dataset.row, 'STR-10-1');
+  assert.match(rows[1].textContent, /Ivan \(Developer\): Yes\. Larger ones are split by environment\./);
+});
+
+test('Q-2 answering posts { text, mode } and repaints from the returned board; Change opens the field prefilled and a mode switch closes it', async () => {
+  const features = seedFeatures();
+  const p = await mount(10, { mode: 'dev', features, answer: (call, board) => {
+    if (!call.path.endsWith('/questions/Q-10-1/answer')) return null;
+    board.features.find((f) => f.n === 10).questions[0].answer = { text: call.body.text, by: 'Ivan (Developer)', at: '2026-12-09T10:00:00.000Z' };
+    return [200, { features: board.features }];
+  } });
+  const open = qCard(p).querySelector('[data-question="Q-10-1"]');
+  assert.equal(open.querySelector('input').getAttribute('aria-label'), 'Answer: Which format should the report be downloaded in?');
+  open.querySelector('input').value = ' CSV ';
+  p.submit('[data-question="Q-10-1"] form');
+  await p.tick();
+  const call = p.calls.find((c) => c.path.endsWith('/questions/Q-10-1/answer'));
+  assert.deepEqual([call.method, call.body], ['POST', { text: 'CSV', mode: 'dev' }]);
+  assert.match(qCard(p).querySelector('[data-question="Q-10-1"]').textContent, /Ivan \(Developer\): CSV/);
+  assert.equal(qCard(p).querySelector('[data-question="Q-10-1"] input'), null);
+  const change = [...qCard(p).querySelectorAll('[data-question="Q-10-2"] button')].find((b) => b.textContent === 'Change');
+  change.click();
+  assert.equal(qCard(p).querySelector('[data-question="Q-10-2"] input').value, 'Yes. Larger ones are split by environment.');
+  p.click('PO');
+  p.click('Developer');
+  assert.equal(qCard(p).querySelector('[data-question="Q-10-2"] input'), null, 'the form closed with the mode switch');
+});
+
+test('Q-3 an empty answer is not posted; the PO sees the list read only; #15 in need has no field; no question, no card', async () => {
+  const p = await mount(10, { mode: 'dev' });
+  const before = p.calls.length;
+  p.submit('[data-question="Q-10-1"] form');
+  assert.equal(p.calls.length, before);
+  const po = await mount(10, { mode: 'po' });
+  const card = qCard(po);
+  assert.equal(card.querySelector('h2').textContent, 'Questions you passed to the developer');
+  assert.equal(card.querySelector('.rf-qhead .rf-note').textContent, 'The developer answers them while writing the software requirements.');
+  assert.equal(card.querySelector('input'), null);
+  assert.equal([...card.querySelectorAll('button')].some((b) => b.textContent === 'Change'), false);
+  assert.match(card.textContent, /Yes\. Larger ones/);
+  const features = seedFeatures();
+  features.find((f) => f.n === 15).questions = [{ id: 'Q-15-1', text: 'Which queue?', about: null, by: 'Maria (PO)', at: null, answer: null }];
+  const need = await mount(15, { mode: 'dev', features });
+  assert.equal(qCard(need).querySelector('input'), null);
+  assert.match(need.doc.querySelector('.rf-overview-row').textContent, /1 open/);
+  assert.equal(qCard(await mount(15, { mode: 'dev' })), undefined);
+  assert.doesNotMatch((await mount(10, { mode: 'po' })).doc.querySelector('.rf-overview-row').textContent, /open/);
+});
+
+test('Q-4 the questions chip: on the list in Developer mode, on the board only when nothing comes first', async () => {
+  const list = await mount('', { mode: 'dev', layout: 'list' });
+  const row = (p, n) => [...p.doc.querySelectorAll('.rf-lrow')].find((r) => r.textContent.startsWith(`#${n}`));
+  const chip = [...row(list, 10).querySelectorAll('.rf-chip')].find((c) => c.textContent === '1 question');
+  assert.ok(chip && !chip.classList.contains('warn') && !chip.classList.contains('ok'));
+  const features = seedFeatures();
+  features.find((f) => f.n === 11).questions = [{ id: 'Q-11-1', text: 'Which?', about: null, by: 'Maria (PO)', at: null, answer: null }];
+  const board = await mount('', { mode: 'dev', features });
+  const bcard = (n) => [...board.doc.querySelectorAll('.rf-bcard')].find((c) => c.textContent.startsWith(`#${n}`));
+  assert.equal(bcard(10).querySelector('.rf-chip').textContent, '1 to fix');
+  assert.equal(bcard(11).querySelector('.rf-chip').textContent, '1 question');
+  const po = await mount('', { mode: 'po', layout: 'list' });
+  assert.equal(row(po, 10).textContent.includes('question'), false);
+});
+
+test('Q-5 D15: a waiting proposal with an add_question still applies after "Ask the developer" bumped seq.question', () => {
+  const f = seedFeatures().find((x) => x.n === 15);
+  const prop = previewProposal(f, validateProposal(f, { feature: 15, summary: 'Pass it on', changes: [{ op: 'add_question', text: 'Which queue?' }] }));
+  assert.equal(prop.changes[0].id, 'Q-15-1');
+  assert.equal(proposalApplies(f, prop), true);
+  const later = { ...f, seq: { ...f.seq, question: 1 }, questions: [{ id: 'Q-15-1', text: 'Another', about: null, by: 'PO', at: null, answer: null }] };
+  assert.equal(proposalApplies(later, prop), true, 'the predicted id shifted to Q-15-2 and the proposal is kept');
 });

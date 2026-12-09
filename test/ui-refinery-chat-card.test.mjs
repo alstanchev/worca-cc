@@ -87,3 +87,14 @@ test('T-K2 a rejected Apply with reasons tells the page it was refused; one with
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(plain.seen.map((d) => d.state), ['waiting']);
 });
+
+test('an add_question change is drawn as a question for the developer, with the requirement it is about', () => {
+  const f = seedFeatures().find((x) => x.n === 15);
+  const r = validateProposal(f, { feature: 15, summary: 'Pass a question on', changes: [
+    { op: 'add_requirement', ref: 'a', level: 'business', statement: 'The organisation shall see every waiting review.', rationale: 'Waiting reviews block releases.', source: 'Retrospective' },
+    { op: 'add_question', text: 'Which queue does the list read?', about: 'a' },
+  ] });
+  assert.deepEqual(r.errors, []);
+  const { el } = build({ id: 'card_1', state: 'proposed', card: previewProposal(f, r) });
+  assert.match(el.textContent, /Q-15-1.*Question for the developer.*Which queue does the list read\?.*About.*BR-15-1/s);
+});

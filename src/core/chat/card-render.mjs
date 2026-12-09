@@ -190,7 +190,8 @@ export function renderCardPost(block, { issue, links }) {
   }
   if (c.type === 'question' || c.type === 'scope-switch') {
     const picked = c.type === 'question' ? (c.answerText || (c.options || []).find((o) => o.id === c.choice)?.label || '') : (c.choice === 'none' ? 'Continue without project' : c.choice || '');
-    return { state, text: `**${clip(c.question || 'Which project is this for?', 300)}**\n${state === 'answered' ? `Answered: ${clip(picked, 200)}` : `_${state}_`}`, controls: [] };
+    const receipt = c.type === 'question' && c.deferred && state === 'answered' ? `Passed to the developer as ${clip(c.deferred, 40)}` : state === 'answered' ? `Answered: ${clip(picked, 200)}` : `_${state}_`;
+    return { state, text: `**${clip(c.question || 'Which project is this for?', 300)}**\n${receipt}`, controls: [] };
   }
   if (c.type === 'progress') {
     return { state, text: `**Run** ${clip(c.title || c.label || c.runId || '', 120)} — ${c.status || 'tracking'}`,

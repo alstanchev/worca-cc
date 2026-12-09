@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { GATES, TASK_STATES, taskState, taskStateLabel } from '../src/shared/refinery/model.mjs';
 import { checkBuild, checkGate, summarize } from '../src/shared/refinery/checks.mjs';
+import { seedFeatures } from '../src/core/refinery/seed.mjs';
 import { autoLine, cardChips, earlierNotDone, liveTask, nextTask, runLine, sourceOf } from '../src/shared/refinery/progress.mjs';
 
 const run = (status, over = {}) => ({ runId: 'abcdef0123456789', status, workflowId: 'wf_auto', ...over });
@@ -129,4 +130,19 @@ test('autoLine in its cases', () => {
   assert.equal(autoLine(feature([d], on)), '');
   assert.equal(autoLine(feature([d, t], { autoOff: { why: 'T-16-3 did not finish.' } })), 'Turned off: T-16-3 did not finish.');
   assert.equal(autoLine(feature([d, t])), '');
+});
+
+test('cardChips adds the open-questions chip last, in Developer mode from Ready to Validate', () => {
+  const open = (id) => ({ id, text: 'q', about: null, by: 'x', at: null, answer: null });
+  const f = (stage, k, over = {}) => ({ ...seedFeatures().find((x) => x.n === 10), stage, questions: Array.from({ length: k }, (_, i) => open(`Q-10-${i + 1}`)), ...over });
+  assert.deepEqual(cardChips(f('software', 1), 'dev'), [{ text: '1 question', tone: '' }]);
+  assert.deepEqual(cardChips(f('software', 2), 'dev'), [{ text: '2 questions', tone: '' }]);
+  assert.deepEqual(cardChips(f('software', 1), 'po'), []);
+  assert.deepEqual(cardChips(f('need', 1), 'dev'), []);
+  assert.deepEqual(cardChips(f('done', 1), 'dev'), []);
+  assert.deepEqual(cardChips(f('software', 0, { questions: [{ ...open('Q-10-1'), answer: { text: 'a', by: 'b', at: null } }] }), 'dev'), []);
+  const build = seedFeatures().find((x) => x.n === 8);
+  const chips = cardChips({ ...build, questions: [open('Q-8-1')] }, 'dev');
+  assert.equal(chips[0].text.endsWith('done'), true);
+  assert.deepEqual(chips.at(-1), { text: '1 question', tone: '' });
 });

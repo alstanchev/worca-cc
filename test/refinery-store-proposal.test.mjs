@@ -164,3 +164,21 @@ test('tasks are added and edited; no stage moves', () => {
   assert.deepEqual(f.tasks.map((t) => [t.id, t.size]), [['T-9-1', 'L'], ['T-9-2', 'M']]);
   assert.deepEqual(f.events.slice(-2).map((e) => e.what), ['T-9-2 added (proposed in Chat)', 'T-9-1 changed (proposed in Chat)']);
 });
+
+test('applyProposal writes an add_question: at, event, written, about through a same-proposal ref', () => {
+  const proposal = stored(15, BR, { op: 'add_question', text: 'Which queue does it use?', about: 'a' });
+  assert.equal(proposal.changes[1].resolved.about, 'BR-15-1');
+  const { written } = applyProposal(15, proposal, { who: 'Ann' });
+  assert.deepEqual(written, ['BR-15-1', 'Q-15-1']);
+  const f = card(15);
+  assert.equal(f.questions.length, 1);
+  assert.equal(f.questions[0].about, 'BR-15-1');
+  assert.match(f.questions[0].at, /^\d{4}-\d\d-\d\dT/);
+  assert.equal(f.events.at(-1).what, 'Q-15-1 passed to the developer');
+  assert.equal(f.seq.question, 1);
+});
+
+test('a feature without questions gets no questions key from a proposal that adds none', () => {
+  applyProposal(15, stored(15, BR), { who: 'Ann' });
+  assert.equal(Object.hasOwn(card(15), 'questions'), false);
+});

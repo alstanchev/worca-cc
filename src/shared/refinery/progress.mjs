@@ -2,7 +2,8 @@
 // card's tasks, and the rules behind it (where a run starts from, which task is next). Pure and browser-safe; the
 // page only lays these out. `task.live` is the extra the server adds to a board it sends; it is never stored.
 
-import { taskState } from './model.mjs';
+import { stageBefore, taskState } from './model.mjs';
+import { openQuestions } from './question.mjs';
 
 const list = (v) => (Array.isArray(v) ? v : []);
 
@@ -36,7 +37,9 @@ export function earlierNotDone(feature, taskId) {
 /** The chips a board card in Build carries about its work: [{ text, tone }]. */
 export function cardChips(feature, mode) {
   const tasks = list(feature.tasks);
-  if (feature.stage !== 'build' || !tasks.length) return [];
+  const asked = mode === 'dev' && !stageBefore(feature.stage, 'ready') && feature.stage !== 'done' ? openQuestions(feature).length : 0;
+  const questions = asked ? [{ text: asked === 1 ? '1 question' : `${asked} questions`, tone: '' }] : [];
+  if (feature.stage !== 'build' || !tasks.length) return questions;
   const dev = mode === 'dev';
   const first = (state) => tasks.find((t) => taskState(t) === state);
   const done = tasks.filter((t) => taskState(t) === 'done').length;
@@ -48,7 +51,7 @@ export function cardChips(feature, mode) {
   if (first('failed')) add(dev ? 'Failed' : 'Did not finish', 'warn');
   if (first('held')) add(dev ? 'Paused' : 'Waiting for the developer', 'warn');
   if (feature.auto) add('In order');
-  return out;
+  return [...out, ...questions];
 }
 
 /** The parts of the quiet line under a task about its newest run; unknown parts are left out. */

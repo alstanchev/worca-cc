@@ -20,6 +20,6 @@ export const DOORS = Object.freeze({
   fix: 'Why do these checks fail, and how should this requirement read?',
   missing: 'What is still missing before this card can move on?',
   draftTasks: 'Draft the tasks',
-  interview: 'Interview me about this need, one question at a time, then propose the requirements.',
+  interview: 'Interview me about this need, one question at a time. Suggest an answer to each question and propose the requirements as we go.',
 });
 export const DRAFT_TEXT = Object.freeze({ stakeholder: SUGGESTIONS.stakeholder.items[0], software: SUGGESTIONS.software.items[0] });

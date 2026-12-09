@@ -40,7 +40,7 @@ export function refineryToolFamily({ deps, SCHEMA, str, AskToolError }) {
 
   const FEATURE = { type: 'integer', minimum: 1, description: 'the card number (default: the card open on the Refinery page)' };
   const IDS = { type: 'array', items: { type: 'string' }, description: 'requirement ids, or refs of earlier adds in the same proposal' };
-  const CHANGE = { type: 'object', description: 'one change: {op:"add_requirement", ref?, level, statement, type?, priority?, source?, rationale?, risk?, difficulty?, acceptance?, method?, criterion?, derivesFrom?} | {op:"edit_requirement", id, set:{…the same fields except level}} | {op:"add_task", ref?, title, description?, size? (S|M|L), satisfies} | {op:"edit_task", id, set:{title?, description?, size?, satisfies?}} | {op:"edit_need", set:{title?, need?}}' };
+  const CHANGE = { type: 'object', description: 'one change: {op:"add_requirement", ref?, level, statement, type?, priority?, source?, rationale?, risk?, difficulty?, acceptance?, method?, criterion?, derivesFrom?} | {op:"edit_requirement", id, set:{…the same fields except level}} | {op:"add_task", ref?, title, description?, size? (S|M|L), satisfies} | {op:"edit_task", id, set:{title?, description?, size?, satisfies?}} | {op:"edit_need", set:{title?, need?}} | {op:"add_question", text (one line ≤ 300), about? (a requirement id or the ref of a requirement added in this proposal)}' };
   const defs = !rf.enabled() ? [] : [
     { name: 'list_refinery_features',
       description: 'List the cards of the Refinery board: number, title, stage, whose turn, the requirement counts per level, tasks, how many need fixing, how many are suspect, and whether the card was reopened. Read-only.',
@@ -55,12 +55,15 @@ export function refineryToolFamily({ deps, SCHEMA, str, AskToolError }) {
     { name: 'propose_refinery_changes',
       description: 'Propose changes to a Refinery card (1–20, applied in order, all or nothing). Every added or edited requirement and task must pass the card\'s checks, and its level must be open at the card\'s stage; otherwise the answer is an error listing every problem, one per line: fix those and propose again. It never changes the card itself: the user sees a card in the chat and presses Apply or Dismiss. Never claim anything was added or changed.',
       inputSchema: SCHEMA.obj({ feature: FEATURE, summary: SCHEMA.s('one line shown on the card (≤ 200 chars)'),
-        changes: { type: 'array', minItems: 1, maxItems: 20, items: CHANGE } }, ['summary', 'changes']) },
+        changes: { type: 'array', minItems: 1, maxItems: 20, items: CHANGE },
+        then: SCHEMA.s('"continue" in an interview: the next question follows the person\'s Apply or Dismiss') }, ['summary', 'changes']) },
     { name: 'ask_refinery_question',
-      description: 'Ask the person ONE question about the Refinery card. The chat shows it as a card they answer with a click (answer "choice": 2–25 options, each {id, label, description?}, the last one "Something else") or a short text (answer "text", no options). Stop after calling it and wait for the answer. It writes nothing.',
+      description: 'Ask the person ONE question about the Refinery card. The chat shows it as a card they answer with a click (answer "choice": 2–25 options, each {id, label, description?}, the last one "Something else") or a short text (answer "text", no options). Stop after calling it and wait for the answer. Give your own suggested answer with every question (see suggested and why). It writes nothing.',
       inputSchema: SCHEMA.obj({ feature: FEATURE, answer: SCHEMA.s('"choice" | "text"'), question: SCHEMA.s('one line (≤ 300 chars)'),
         options: { type: 'array', maxItems: 25, items: { type: 'object', properties: { id: { type: 'string' }, label: { type: 'string' }, description: { type: 'string' } }, required: ['id', 'label'] }, description: 'choice only: 2–25 options' },
-        placeholder: SCHEMA.s('text only: hint shown in the answer box') }, ['answer', 'question']) },
+        placeholder: SCHEMA.s('text only: hint shown in the answer box'),
+        suggested: SCHEMA.s('choice: the id of the option you would pick; text: the answer you would write (≤ 2000 chars)'),
+        why: SCHEMA.s('one line (≤ 200 chars): what the suggestion is based on') }, ['answer', 'question']) },
   ];
 
   const handlers = {
@@ -83,6 +86,7 @@ export function refineryToolFamily({ deps, SCHEMA, str, AskToolError }) {
         gaps: rf.traceGaps(f),
         editable: { po: rf.editable('po', f.stage), dev: rf.editable('dev', f.stage), tasks: rf.tasksEditable('dev', f.stage) },
         reopened: f.reopened || null,
+        questions: rf.questionsOf(f),
       };
     },
     async check_refinery_requirement(input = {}) {
@@ -100,16 +104,20 @@ export function refineryToolFamily({ deps, SCHEMA, str, AskToolError }) {
     async propose_refinery_changes(input = {}) {
       on();
       const f = cardOf(input);
-      const result = rf.validate(f, { ...input, feature: f.n });
+      const { then, ...proposal } = input;
+      if (then !== undefined && then !== 'continue') throw new AskToolError('then must be "continue" or left out');
+      const result = rf.validate(f, { ...proposal, feature: f.n });
       if (!result.ok) throw new AskToolError(result.errors.join('\n'));
-      return { ok: true, card: rf.preview(f, result) };
+      return { ok: true, card: { ...rf.preview(f, result), ...(then ? { then: 'continue' } : {}) } };
     },
     async ask_refinery_question(input = {}) {
       on();
       const f = cardOf(input);
       const r = rf.validateQuestion(input);
       if (!r.ok) throw new AskToolError(r.errors.join('\n'));
-      return { ok: true, card: { ...r.card, refinery: { n: f.n } } };
+      const extras = rf.questionExtras(input, r.card);
+      if (!extras.ok) throw new AskToolError(extras.errors.join('\n'));
+      return { ok: true, card: { ...r.card, refinery: { n: f.n, ...extras.extras } } };
     },
   };
   return { defs, handlers };

@@ -4,6 +4,7 @@
 
 import { GRADES, LEVELS, METHODS, MODE_LABELS, SIZES, STATUSES, TYPES, editableLevels, levelOf, stageBefore, tasksEditable, unsettledBy } from './model.mjs';
 import { checkRequirement, failing } from './checks.mjs';
+import { QUESTIONS_MAX, QUESTION_TEXT_MAX, openQuestions } from './question.mjs';
 
 export const PROPOSAL_LIMITS = Object.freeze({ summary: 200, changes: 20, text: 4000, ref: /^[a-z][a-z0-9_-]{0,15}$/i, id: 40 });
 
@@ -21,6 +22,7 @@ const OPS = {
   add_task: ['op', 'ref', ...TASK_FIELDS],
   edit_task: ['op', 'id', 'set'],
   edit_need: ['op', 'set'],
+  add_question: ['op', 'text', 'about'],
 };
 
 const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -33,7 +35,7 @@ const levelOfId = (id) => LEVELS.find((l) => String(id).startsWith(`${l.prefix}-
 export function changeMode(change) {
   if (change.op === 'add_requirement') return levelOf(change.level)?.mode || 'po';
   if (change.op === 'edit_requirement') return levelOfId(change.id)?.mode || 'po';
-  if (change.op === 'edit_need') return 'po';
+  if (change.op === 'edit_need' || change.op === 'add_question') return 'po';
   return 'dev';
 }
 
@@ -88,6 +90,14 @@ function normalizeChange(raw, i) {
     if (!level) { wrong(`level must be one of ${LEVELS.map((l) => l.key).join(', ')}`); return done(null); }
     out.level = level.key;
     copyFields({ ...raw, statement: raw.statement ?? '', type: raw.type ?? 'Functional', priority: raw.priority ?? 'Medium' }, out, REQUIREMENT_FIELDS, level);
+  } else if (raw.op === 'add_question') {
+    const t = typeof raw.text === 'string' ? raw.text.trim() : '';
+    if (!t || t.length > QUESTION_TEXT_MAX || /[\u0000-\u001f\u007f]/.test(t)) wrong(`text must be one line of 1–${QUESTION_TEXT_MAX} characters`);
+    else out.text = t;
+    if (raw.about !== undefined && raw.about !== null) {
+      if (typeof raw.about !== 'string' || !raw.about.trim() || raw.about.length > PROPOSAL_LIMITS.id) wrong('about must name a requirement');
+      else out.about = raw.about.trim();
+    }
   } else if (raw.op === 'add_task') {
     copyFields({ ...raw, title: raw.title ?? '', size: raw.size ?? 'M', satisfies: raw.satisfies ?? [] }, out, TASK_FIELDS);
   } else {
@@ -242,6 +252,19 @@ export function validateProposal(feature, raw, { who } = {}) {
       copy.tasks.push(t);
       define(t.id, true);
       keep({ id: t.id }, resolved);
+    } else if (c.op === 'add_question') {
+      let aboutId = null;
+      if (c.about) {
+        const ids = resolve('derivesFrom', [c.about]);
+        if (!ids) return;
+        aboutId = ids[0];
+        if (!copy.requirements.some((r) => r.id === aboutId && r.status !== 'dropped')) { wrong(`about names no live requirement: ${c.about}`); return; }
+      }
+      if (openQuestions(copy).length >= QUESTIONS_MAX) { closed(`Card #${copy.n} already has ${QUESTIONS_MAX} open questions for the developer.`); return; }
+      copy.seq.question = (copy.seq.question || 0) + 1;
+      const q = { id: `Q-${copy.n}-${copy.seq.question}`, text: c.text, about: aboutId, by: whoOf('po'), at: null, answer: null };
+      copy.questions = [...list(copy.questions), q];
+      keep({ id: q.id }, aboutId ? { about: aboutId } : null);
     } else if (c.op === 'edit_requirement') {
       const r = originals.has(c.id) ? copy.requirements.find((x) => x.id === c.id) : null;
       if (!r) { wrong(`unknown requirement ${c.id}`); return; }

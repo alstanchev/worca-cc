@@ -74,7 +74,7 @@ export function proposalApplies(f, proposal) {
   if (staleIds(f, raw.changes, befores).length) return false;
   const result = validateProposal(f, { ...raw, feature: f.n });
   if (!result.ok) return false;
-  const ids = (changes) => list(changes).filter((c) => String(c.op).startsWith('add_')).map((c) => c.id);
+  const ids = (changes) => list(changes).filter((c) => String(c.op).startsWith('add_') && c.op !== 'add_question').map((c) => c.id);
   return JSON.stringify(ids(result.changes)) === JSON.stringify(ids(proposal.changes));
 }
 

@@ -175,3 +175,57 @@ test('editing the text of a task that is done or has a run marks it suspect and 
   assert.deepEqual(edit({ run: { runId: 'r', status: 'error' } }, { title: 'Another' }), [undefined, []]);
   assert.deepEqual(edit({}, { title: 'Another' }), [undefined, []]);
 });
+
+// ---- add_question ----
+
+const Q = { op: 'add_question', text: 'Which format does the download use?' };
+const withOpen = (n, k) => { const f = card(n); f.questions = Array.from({ length: k }, (_, i) => ({ id: `Q-${n}-${i + 1}`, text: 'q', about: null, by: 'x', at: null, answer: null })); f.seq.question = k; return f; };
+
+test('add_question is valid with and without about, applies as PO, mints a Q id and stores resolved', () => {
+  const r = run(10, Q, { ...Q, about: 'STR-10-1' }, { ...Q, about: null });
+  assert.deepEqual(r.errors, []);
+  assert.deepEqual(r.changes.map((c) => [c.id, c.mode]), [['Q-10-3', 'po'], ['Q-10-4', 'po'], ['Q-10-5', 'po']]);
+  assert.equal(r.changes[0].resolved, undefined);
+  assert.deepEqual(r.changes[1].resolved, { about: 'STR-10-1' });
+  assert.equal(r.changes[2].resolved, undefined);
+  assert.equal(r.next.questions.length, 5);
+  assert.equal(r.next.questions[4].at, null);
+  assert.equal(changeMode(Q), 'po');
+  assert.deepEqual(splitStored({ feature: 10, summary: 's', changes: r.changes }).raw.changes[1], { op: 'add_question', text: Q.text, about: 'STR-10-1' });
+});
+
+test('add_question about: a ref of an earlier add_requirement resolves; a task, a later or refused ref, a predicted id, an unknown id and a dropped requirement are refused', () => {
+  const ok = run(15, BR, { ...Q, about: 'a' });
+  assert.deepEqual(ok.errors, []);
+  assert.deepEqual(ok.changes[1].resolved, { about: 'BR-15-1' });
+  const refusal = (bad, re) => { const r = run(...bad); assert.equal(r.ok, false); assert.match(r.errors.join('\n'), re); };
+  refusal([15, BR, { ...Q, about: 'BR-15-1' }], /unknown requirement BR-15-1/);
+  refusal([15, { ...Q, about: 'a' }, BR], /named before it is added/);
+  refusal([9, { op: 'add_task', ref: 't', title: 'x', satisfies: ['SWR-9-1'] }, { ...Q, about: 't' }], /is not a requirement/);
+  refusal([9, { ...Q, about: 'T-9-1' }], /unknown/);
+  refusal([9, { ...Q, about: 'STR-9-9' }], /unknown requirement STR-9-9/);
+  refusal([15, { ...BR, level: 'nope' }, { ...Q, about: 'a' }], /refused/);
+  const f = card(10);
+  f.requirements.find((r) => r.id === 'STR-10-1').status = 'dropped';
+  const r = validateProposal(f, prop(10, { ...Q, about: 'STR-10-1' }));
+  assert.match(r.errors.join('\n'), /about names no live requirement: STR-10-1/);
+});
+
+test('add_question refuses a bad text one fault at a time, a done card and the cap', () => {
+  for (const [text, re] of [['', /text must be one line/], ['x'.repeat(301), /text must be one line/], ['two\nlines', /text must be one line/]]) {
+    const r = run(10, { ...Q, text });
+    assert.match(r.errors.join('\n'), re);
+  }
+  assert.equal(run(10, { ...Q, text: 'x'.repeat(300) }).ok, true);
+  assert.equal(validateProposal(card(5), prop(5, Q)).ok, false);
+  assert.equal(validateProposal(withOpen(15, 19), prop(15, Q)).ok, true);
+  const full = validateProposal(withOpen(15, 20), prop(15, Q, Q));
+  assert.equal(full.ok, false);
+  assert.deepEqual(full.errors, ['Card #15 already has 20 open questions for the developer.']);
+});
+
+test('a proposal with a then key is still refused by normalizeProposal', () => {
+  const r = normalizeProposal({ ...prop(15, BR), then: 'continue' });
+  assert.equal(r.ok, false);
+  assert.match(r.errors[0], /Unknown field "then"/);
+});

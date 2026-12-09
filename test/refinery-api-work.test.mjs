@@ -184,3 +184,25 @@ test('with the flag off the routes answer 404', async () => {
     }
   } finally { process.env.WORCA_FLAGS = 'refinery'; }
 });
+
+test('the answer route: flag off 404, PO 403, a feature before Ready 409, a good answer 200', async () => {
+  const url = '/api/refinery/features/10/questions/Q-10-1/answer';
+  process.env.WORCA_FLAGS = '-refinery';
+  try {
+    const off = await req('POST', url, { mode: 'dev', text: 'CSV' });
+    assert.deepEqual([off.status, off.body], [404, { error: 'not found' }]);
+  } finally { process.env.WORCA_FLAGS = 'refinery'; }
+  const before = changes();
+  const po = await req('POST', url, { mode: 'po', text: 'CSV' });
+  assert.equal(po.status, 403);
+  const early = await req('POST', '/api/refinery/features/15/questions/Q-15-1/answer', { mode: 'dev', text: 'CSV' });
+  assert.equal(early.status, 409);
+  assert.equal(changes(), before);
+  const ok = await req('POST', url, { mode: 'dev', text: 'CSV' });
+  assert.equal(ok.status, 200);
+  const q = ok.body.features.find((f) => f.n === 10).questions.find((x) => x.id === 'Q-10-1');
+  assert.equal(q.answer.text, 'CSV');
+  await waitFor(() => changes() > before, 'a refinery-changed frame');
+  const stored10 = JSON.parse(readFileSync(boardFile, 'utf8')).features.find((f) => f.n === 10);
+  assert.equal(stored10.questions.find((x) => x.id === 'Q-10-1').answer.text, 'CSV');
+});

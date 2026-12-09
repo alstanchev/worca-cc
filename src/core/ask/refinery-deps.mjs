@@ -9,6 +9,7 @@ import { traceGaps } from '../refinery/chat-prompt.mjs';
 import { GATES, LEVELS, editableLevels, stageOf, taskState, tasksEditable } from '../../shared/refinery/model.mjs';
 import { checkGate, checkRequirement, summarize } from '../../shared/refinery/checks.mjs';
 import { previewProposal, validateProposal } from '../../shared/refinery/proposal.mjs';
+import { questionExtras, questionsOf } from '../../shared/refinery/question.mjs';
 import { refineryToolFamily } from './refinery-tools.mjs';
 
 const flagOn = () => { try { return flagEnabled('refinery'); } catch { return false; } };
@@ -26,6 +27,8 @@ export function defaultRefineryDeps({ env = process.env } = {}) {
       listFeatures,
       validate: (feature, input) => validateProposal(feature, input),
       validateQuestion,
+      questionExtras,
+      questionsOf,
       preview: previewProposal,
       checkRequirement,
       checkGate,

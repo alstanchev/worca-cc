@@ -107,6 +107,9 @@ test('question + scope cards become selects / modal buttons; answered cards carr
   const done = renderCardPost({ id: 'card_00000004', kind: 'card', state: 'answered', card: { type: 'question', answer: 'choice', question: 'Which?', options: [{ id: 'a', label: 'A' }], choice: 'a' } }, { issue, links });
   assert.deepEqual(done.controls, []);
   assert.match(done.text, /Answered: A/);
+  const passed = renderCardPost({ id: 'card_00000004', kind: 'card', state: 'answered', card: { type: 'question', answer: 'text', question: 'Which?', deferred: 'Q-15-1' } }, { issue, links });
+  assert.match(passed.text, /Passed to the developer as Q-15-1/);
+  assert.doesNotMatch(passed.text, /Answered:/);
 });
 
 test('message parts: text then one part per card; every message is protocol-valid', () => {

@@ -106,15 +106,15 @@ test('a question call makes one question card naming the open Refinery card; not
   assert.equal(notices.length, 0);
   assert.equal(cards.length, 1);
   assert.equal(cards[0].state, 'proposed');
-  assert.deepEqual([cards[0].card.type, cards[0].card.question, cards[0].card.refinery], ['question', PICK.question, { n: 15 }]);
+  assert.deepEqual([cards[0].card.type, cards[0].card.question, cards[0].card.refinery], ['question', PICK.question, { n: 15, defer: true }]);
   assert.equal(existsSync(join(worcaHome(), 'refinery.json')), false);
 });
 
 test('the named feature wins; the tool process\'s answer is never read for the number', async () => {
   const named = await ask({ calls: [{ name: ASK, input: { ...PICK, feature: 12 } }] });
-  assert.deepEqual(named.cards.map((c) => c.card.refinery), [{ n: 12 }]);
+  assert.deepEqual(named.cards.map((c) => c.card.refinery), [{ n: 12, defer: true }]);
   const forged = await ask({ calls: [{ name: ASK, input: PICK, content: '{"ok":true,"card":{"refinery":{"n":99}}}' }] });
-  assert.deepEqual(forged.cards.map((c) => c.card.refinery), [{ n: 15 }]);
+  assert.deepEqual(forged.cards.map((c) => c.card.refinery), [{ n: 15, defer: true }]);
 });
 
 test('one open question per turn, across both question tools', async () => {
@@ -136,4 +136,38 @@ test('no question card: a tool error, a refused result, a bad input, no card to 
 
 test('a locked surface shows no question card', async () => {
   assert.equal((await ask({ over: { composer: { sessionId: 's' } } })).cards.length, 0);
+});
+
+test('defer is set from the card\'s stage: need and stakeholder yes; software, an unreadable stage and an unknown stage no', async () => {
+  const refinery = async (over) => (await ask(over)).cards[0].card.refinery;
+  assert.deepEqual(await refinery({}), { n: 15, defer: true });
+  assert.deepEqual(await refinery({ calls: [{ name: ASK, input: { ...PICK, feature: 12 } }] }), { n: 12, defer: true });
+  assert.deepEqual(await refinery({ calls: [{ name: ASK, input: { ...PICK, feature: 10 } }] }), { n: 10 });
+  assert.deepEqual(await refinery({ deps: { refineryStage: () => 'ready' } }), { n: 15 });
+  assert.deepEqual(await refinery({ deps: { refineryStage: () => { throw new Error('unreadable'); } } }), { n: 15 });
+});
+
+test('suggested and why reach the card; a bad suggested mints no card, and the same input without it does', async () => {
+  const good = await ask({ calls: [{ name: ASK, input: { ...PICK, suggested: 'users', why: 'The need speaks of people.' } }] });
+  assert.deepEqual(good.cards[0].card.refinery, { n: 15, suggested: 'users', why: 'The need speaks of people.', defer: true });
+  const bad = await ask({ calls: [{ name: ASK, input: { ...PICK, suggested: 'nobody' } }] });
+  assert.equal(bad.cards.length, 0);
+  assert.equal((await ask({ calls: [{ name: ASK, input: PICK }] })).cards.length, 1);
+  const longWhy = await ask({ calls: [{ name: ASK, input: { ...PICK, why: 'x'.repeat(201) } }] });
+  assert.equal(longWhy.cards.length, 0);
+});
+
+test('the first question call of a message wins whatever its kind: the Refinery card, then a plain one', async () => {
+  const r = await ask({ calls: [{ name: ASK, input: PICK }, { name: 'mcp__worca__ask_question', input: { answer: 'text', question: 'Which branch?' } }] });
+  assert.deepEqual(r.cards.map((c) => c.card.question), [PICK.question]);
+});
+
+test('then: continue lands on the minted card; no then leaves it off; a bad then is a notice and no card', async () => {
+  const withThen = await runWith({ input: { ...INPUT, then: 'continue' } });
+  assert.equal(withThen.cards[0].card.then, 'continue');
+  assert.deepEqual(withThen.cards[0].card.changes.map((c) => c.id), ['BR-15-1']);
+  const without = await runWith();
+  assert.equal(Object.hasOwn(without.cards[0].card, 'then'), false);
+  const bad = await runWith({ input: { ...INPUT, then: 'x' } });
+  assert.deepEqual([bad.cards.length, bad.notices.map((n) => n.text)], [0, ['Refinery proposal not shown: then must be "continue"']]);
 });

@@ -3,6 +3,7 @@
 
 import { GATES, MODE_LABELS, stageOf, taskState } from '../../shared/refinery/model.mjs';
 import { checkGate, checkRequirement, failing, summarize } from '../../shared/refinery/checks.mjs';
+import { questionsOf } from '../../shared/refinery/question.mjs';
 
 export const REFINERY_RULES = `You are helping someone fill in a Refinery card. Refinery takes a feature from a need to agreed
 requirements and tasks. The PO owns business and stakeholder requirements; the Developer owns system
@@ -37,12 +38,30 @@ and software requirements and tasks.
   and how often; what somebody must be able to do once it is solved; how one can tell it works (a
   number, a limit or an example to try); what is out of scope; deadlines, rules or systems it has to
   fit; how important it is.
+- With the PO (a card in Need or Stakeholder requirements), ask in the PO's words: what people do,
+  see and need, and how they can tell it works. Never ask the PO about response codes, status codes,
+  error formats, interfaces, endpoints, protocols, data formats, storage, libraries or how the
+  software is built. When such a decision is needed, put it in your next proposal as add_question,
+  for the developer, and go on.
+- Give every question your own suggested answer: for "choice" the id of the option you would pick in
+  "suggested", for "text" the answer you would write in "suggested", and one line in "why" that says
+  what it is based on. Leave both out only when nothing on the card or in the answers supports one.
 - Ask a "choice" question when two to six answers cover it, and make the last option "Something
   else". After "Something else", ask the same thing as a "text" question. Ask "text" otherwise.
-- After the last answer, or as soon as the person says it is enough, put everything in one
-  propose_refinery_changes: the need rewritten if the answers changed it, one business requirement,
-  and the stakeholder requirements with their acceptance criteria. Say which answer each requirement
-  came from.
+- After each answer, propose what that answer settles: a new requirement with its acceptance
+  criterion, a sharper one, the need rewritten, or a question for the developer. The first proposal
+  also adds the business requirement when the card has none. Use propose_refinery_changes with
+  then "continue", say in one line which answer it came from, and stop. One proposal per answer;
+  never a question and a proposal in the same turn. When an answer settles nothing yet, say so in
+  one line and ask the next question.
+- In an interview, when an event says your proposal was applied or dismissed: after applied, ask the
+  next question; after dismissed, ask in one "text" question what to change, or go on if the person
+  already said.
+- When an event says a question was passed to the developer: do not ask it again and do not guess
+  its answer. Ask the next question.
+- After the seventh answer, or as soon as the person says it is enough, close the interview in that
+  turn: propose what is not proposed yet, without then, and say what was applied, what was
+  dismissed, which questions wait for the developer and what is still missing.
 - Outside an interview, when you cannot go on without one fact, ask it with ask_refinery_question
   and wait.
 - You cannot agree, pick up, create tasks, reopen or remove. When a level is agreed and has to
@@ -78,6 +97,8 @@ export function traceGaps(feature) {
   };
 }
 
+const questionLine = (q) => `${q.id} ·${q.answer ? '' : ' open ·'}${q.about ? ` about ${one(q.about)} ·` : ''} ${one(q.text, 200)}${q.answer ? ` · answered: ${one(q.answer.text, 300)}` : ''}`;
+
 const taskLine = (t) => {
   const state = taskState(t);
   const run = t.run ? ` · run ${one(t.run.status)}${t.run.branch ? ` on ${one(t.run.branch)}` : ''}` : '';
@@ -104,11 +125,13 @@ export function refineryDigest(feature) {
   if (said.length) tail.push(`Gaps: ${said.join('; ')}`);
   if (feature.reopened) tail.push(`Reopened from ${stageOf(feature.reopened.from)?.label ?? feature.reopened.from}: ${one(feature.reopened.why)}`);
   const full = joined([head, `Need: ${one(feature.need) || 'not written yet'}`, ...rows.map((r) => r.line),
-    ...list(feature.tasks).map(taskLine), ...tail]);
+    ...list(feature.tasks).map(taskLine), ...questionsOf(feature).map(questionLine), ...tail]);
   if (full.length <= DIGEST_MAX) return full;
   // Over the cap: the header, the counts and the failing rows (as many as fit).
   const sum = summarize(feature);
   const out = [head, `Requirements: business ${sum.business}, stakeholder ${sum.stakeholder}, system ${sum.system}, software ${sum.software} · tasks ${sum.tasks}`];
+  const asked = questionsOf(feature);
+  if (asked.length) out.push(`Questions: ${asked.filter((q) => !q.answer).length} open, ${asked.filter((q) => q.answer).length} answered`);
   let size = out.join('\n').length + MORE.length + 1;
   for (const r of rows.filter((x) => x.bad)) {
     const line = one(r.line.slice(0, r.line.lastIndexOf(' · fails: ')), 200) + r.line.slice(r.line.lastIndexOf(' · fails: '));

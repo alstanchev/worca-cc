@@ -369,16 +369,20 @@ async function mockAsk({ markers, prompt, cwd, onEvent, signal, resumeSessionId 
   // and mints the card as in a real turn. The person's own steps are only named.
   const refineryDraft = !!refinery && /\b(draft|derive|tasks|fix)\b/i.test(userText);
   // The interview: "interview" asks one question; the answer's event turn proposes.
-  const MOCK_RF_QUESTION = { answer: 'choice', question: 'Who has this need?', options: [{ id: 'users', label: 'The people who use the product' }, { id: 'operators', label: 'The people who run the product' }, { id: 'other', label: 'Something else' }] };
+  const MOCK_RF_QUESTION = { answer: 'choice', question: 'Who has this need?', options: [{ id: 'users', label: 'The people who use the product' }, { id: 'operators', label: 'The people who run the product' }, { id: 'other', label: 'Something else' }],
+    suggested: 'users', why: 'The need speaks of people waiting for a review.' };
   const refineryAnswer = !!refinery && !!qEvent;
   const refineryInterview = !!refinery && !qEvent && /\binterview\b/i.test(userText);
   const refineryStep = !!refinery && !refineryDraft && /\b(agree|pick up|reopen|remove)\b/i.test(userText);
-  const refineryFrames = (draft = refineryDraft) => {
+  // The events that continue an interview after Apply / Dismiss, or after a question was passed on: a line, no tool.
+  const refineryCardEvent = /^\s*\[worca event\] refinery card /m.test(userText);
+  const refineryDeferred = /^\s*\[worca event\] question card \S+ passed to the developer/m.test(userText);
+  const refineryFrames = (draft = refineryDraft, then = false) => {
     const out = [];
     let last = MSG1;
     if (draft && refinery.proposal) {
       replyText = '[mock] Proposed in a card below. Nothing changes until you press Apply.';
-      out.push(atext(MSG1, 'Proposing Refinery changes.'), atool(MSG1, 'toolu_mock_refinery', 'mcp__worca__propose_refinery_changes', refinery.proposal),
+      out.push(atext(MSG1, 'Proposing Refinery changes.'), atool(MSG1, 'toolu_mock_refinery', 'mcp__worca__propose_refinery_changes', then ? { ...refinery.proposal, then: 'continue' } : refinery.proposal),
         uresult('toolu_mock_refinery', JSON.stringify({ ok: true })), mstart(MSG2));
       last = MSG2;
     } else if (draft) replyText = `[mock] ${refinery.firstStep}`;
@@ -424,8 +428,11 @@ async function mockAsk({ markers, prompt, cwd, onEvent, signal, resumeSessionId 
   } else if (designBlock) {
     // L5.13: before every other arm, so words in a brief ("run", "agents", "workflow") cannot trip them.
     frames.push(...designFrames());
+  } else if (refineryCardEvent || refineryDeferred) {
+    replyText = refineryCardEvent ? '[mock] That is all I need.' : '[mock] Noted for the developer.';
+    frames.push(delta('[mock] '), delta(replyText.slice('[mock] '.length)), atext(MSG1, replyText), mdelta, result({ result: replyText }));
   } else if (refineryAnswer) {
-    frames.push(...refineryFrames(true));
+    frames.push(...refineryFrames(true, true));
   } else if (refineryInterview) {
     replyText = '[mock] One question first.';
     frames.push(atext(MSG1, 'Asking about the need.'), atool(MSG1, 'toolu_mock_rfq', 'mcp__worca__ask_refinery_question', MOCK_RF_QUESTION),

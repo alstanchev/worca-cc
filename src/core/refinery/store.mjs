@@ -9,6 +9,7 @@ import { writeJsonAtomic } from '../json-atomic.mjs';
 import { GATES, LEVELS, MODE_LABELS, SIZES, STATUSES, editableLevels, levelOf, reopenTarget, stageBefore, stageOf, taskState, taskStateLabel, tasksEditable, unsettledBy } from '../../shared/refinery/model.mjs';
 import { checkGate } from '../../shared/refinery/checks.mjs';
 import { splitStored, validateProposal } from '../../shared/refinery/proposal.mjs';
+import { ANSWER_MAX, QUESTIONS_MAX, QUESTION_TEXT_MAX, openQuestions } from '../../shared/refinery/question.mjs';
 import { seedFeatures } from './seed.mjs';
 
 export class RefineryError extends Error {
@@ -473,14 +474,57 @@ export function applyProposal(n, stored, { who } = {}) {
     const versioned = new Set(f.requirements.filter((r) => r.status !== 'draft').map((r) => r.id));
     const { requirements, tasks, seq, stage, title, need } = result.next;
     Object.assign(f, { requirements, tasks, seq, stage, title, need });
+    if (Array.isArray(result.next.questions)) {
+      const known = new Set((f.questions || []).map((q) => q.id));
+      const now = new Date().toISOString();
+      f.questions = result.next.questions.map((q) => (known.has(q.id) ? q : { ...q, at: now }));
+    }
     const written = result.changes.map((c) => {
       const by = whoOf(c.mode);
       if (c.op === 'edit_need') { event(f, by, 'Need changed (proposed in Chat)'); return 'need'; }
+      if (c.op === 'add_question') { event(f, by, `${c.id} passed to the developer`); return c.id; }
       let what = c.op.startsWith('add_') ? 'added' : 'changed';
       if (c.op === 'edit_requirement' && versioned.delete(c.id)) what = `changed: version ${f.requirements.find((r) => r.id === c.id).version}`;
       event(f, by, `${c.id} ${what} (proposed in Chat)`);
       return c.id;
     });
     return { feature: f, written };
+  });
+}
+
+/**
+ * Pass a question to the developer: an open question stored on the feature. It blocks no gate.
+ * @returns {{feature: object, question: object}}
+ */
+export function addQuestion(n, { text: raw, about = null, who } = {}) {
+  return mutate((data) => {
+    const f = find(data, n);
+    if (f.stage === 'done') throw new RefineryError('A done card takes no new question.', 409, 'FEATURE_DONE');
+    const t = typeof raw === 'string' ? raw.trim() : '';
+    if (!t || t.length > QUESTION_TEXT_MAX) throw new RefineryError(`Write the question in 1–${QUESTION_TEXT_MAX} characters.`);
+    if (openQuestions(f).length >= QUESTIONS_MAX) throw new RefineryError(`Card #${f.n} already has ${QUESTIONS_MAX} open questions for the developer.`, 409, 'QUESTIONS_FULL');
+    f.seq = f.seq || {};
+    f.seq.question = (f.seq.question || 0) + 1;
+    const question = { id: `Q-${f.n}-${f.seq.question}`, text: t, about: about || null, by: who || 'PO', at: new Date().toISOString(), answer: null };
+    f.questions = [...(Array.isArray(f.questions) ? f.questions : []), question];
+    event(f, who, `${question.id} passed to the developer`);
+    return { feature: f, question };
+  });
+}
+
+/** The developer answers a question, from Ready for development to Validate. Answering again replaces the answer. */
+export function answerQuestion(n, id, { text: raw, mode, who } = {}) {
+  return mutate((data) => {
+    const f = find(data, n);
+    devOnly(mode, 'Only the developer answers a question.');
+    if (stageBefore(f.stage, 'ready') || f.stage === 'done') throw new RefineryError('Questions are answered from Ready for development to Validate.', 409);
+    const q = (Array.isArray(f.questions) ? f.questions : []).find((x) => x.id === id);
+    if (!q) throw new RefineryError('No such question', 404);
+    const t = typeof raw === 'string' ? raw.trim() : '';
+    if (!t || t.length > ANSWER_MAX) throw new RefineryError(`Write an answer (up to ${ANSWER_MAX} characters).`);
+    if (q.answer && q.answer.text === t) return unchanged(f);
+    q.answer = { text: t, by: who || 'Developer', at: new Date().toISOString() };
+    event(f, who, `${q.id} answered`);
+    return f;
   });
 }

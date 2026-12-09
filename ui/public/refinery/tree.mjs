@@ -9,6 +9,8 @@ import { TONES, gapsDrawn, gateSummary, missingRows, treeOrder, treeRows } from 
 import { reopenForm } from './form.mjs';
 import { addRequirement, goTo } from './rows.mjs';
 import { addTaskForm, autoSwitch, projectLine } from './tasks.mjs';
+import { questionsCard } from './questions.mjs';
+import { openQuestions } from '../../../src/shared/refinery/question.mjs';
 
 // The drawing of the menu's #side-toggle (shell/main-column.html): a frame, a thin line while open, a block while shut.
 const TOGGLE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="4.5" width="19" height="15" rx="4.5"></rect><path class="rf-tree-toggle-line" d="M7.25 9v6"></path><rect class="rf-tree-toggle-fill" x="6" y="8.25" width="4" height="7.5" rx="1.5" fill="currentColor" stroke="none"></rect></svg>';
@@ -50,7 +52,7 @@ export function treePanel(ctx, f) {
   if (shut) return h('section', { class: 'rf-tree is-shut', 'aria-label': 'Tree' }, h('div', { class: 'rf-tree-head' }, toggle));
   const seg = (key, label, on) => h('button', { type: 'button', 'data-focus': key, 'aria-pressed': s.needsOnly === on ? 'true' : 'false', text: label, onclick: () => { s.needsOnly = on; paint(); } });
   const rows = treeRows(f, { mode: s.mode, folded: s.folded, unfolded: s.unfolded, needsOnly: s.needsOnly, proposal: s.proposal, hasDraft: (id) => drafts.hasDraft(`req:${f.n}:${id}`) || drafts.hasDraft(`tedit:${f.n}:${id}`) });
-  const open = gapsDrawn(f, s.mode, s.proposal).length;
+  const open = gapsDrawn(f, s.mode, s.proposal).length + (s.mode === 'dev' ? openQuestions(f).length : 0);
   return h('section', { class: 'rf-tree', 'aria-label': 'Tree' },
     h('div', { class: 'rf-tree-head' }, toggle, h('h2', { class: 'rf-h', text: s.mode === 'po' ? 'Requirements' : 'Requirements and tasks' }),
       h('div', { class: 'seg', role: 'group', 'aria-label': 'Show' }, seg('all', 'All', false), seg('needs', 'Needs you', true))),
@@ -78,6 +80,8 @@ export function overview(ctx, f) {
     out.push(card('Gaps', gaps.map((g) => h('button', { type: 'button', class: 'rf-gap', onclick: () => goTo(ctx, g.id) },
       h('span', { class: 'rf-id', text: g.id }), h('span', { class: 'rf-stmt', text: g.statement || 'No statement yet' }), chip(h, g.chip, 'warn')))));
   }
+  const asked = questionsCard(ctx, f);
+  if (asked) out.push(asked);
   if (!['need', 'stakeholder', 'ready', 'software'].includes(f.stage)) {
     const counts = {};
     for (const t of f.tasks) counts[taskState(t)] = [...(counts[taskState(t)] || []), t];

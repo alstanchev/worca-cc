@@ -52,6 +52,7 @@ import { validateEnvProposal } from './env-proposal.mjs';
 import { flagEnabled } from '../flags.mjs';
 import { listFeatures } from '../refinery/store.mjs';
 import { previewProposal, validateProposal as validateRefinery } from '../../shared/refinery/proposal.mjs';
+import { questionExtras } from '../../shared/refinery/question.mjs';
 import { scriptApprovalCard } from './script-approval.mjs';
 import { defaultScriptDeps } from './script-deps.mjs';
 import { claimFileForAgent } from '../agent-user.mjs';
@@ -287,6 +288,8 @@ class AskTurn extends EventEmitter {
       validateProxyFlagOn: deps.validateProxyFlagOn ?? validateProxyFlagOn,
       // The Refinery card (proposal.mjs): input → {ok, card} | {ok:false, errors}, against the board as it is now.
       validateRefineryProposal: deps.validateRefineryProposal ?? defaultValidateRefinery,
+      // The stage of a card, read synchronously and never awaited: an await would reorder the one-open-question check.
+      refineryStage: deps.refineryStage ?? ((n) => listFeatures().find((f) => f.n === n)?.stage ?? null),
       validatePolicyChange: deps.validatePolicyChange ?? validatePolicyChange,
       validateScheduleChange: deps.validateScheduleChange ?? validateScheduleChange,
       validateModelChange: deps.validateModelChange ?? validateModelChange,
@@ -888,7 +891,15 @@ class AskTurn extends EventEmitter {
     const raw = input && typeof input === 'object' ? input : {};
     const n = raw.feature ?? this.refineryCard;
     if (!Number.isSafeInteger(n) || n <= 0) return;
-    return this._onQuestion(raw, text, isError, { refinery: { n } });
+    // No await before _onQuestion's open-card check: the first question call of a message wins, whatever its kind.
+    if (isError) return;
+    const r = validateQuestion(raw);
+    if (!r.ok) return;
+    const extras = questionExtras(raw, r.card);
+    if (!extras.ok) return;
+    let defer = false;
+    try { defer = ['need', 'stakeholder'].includes(this.deps.refineryStage(n)); } catch { defer = false; }
+    return this._onQuestion(raw, text, isError, { refinery: { n, ...extras.extras, ...(defer ? { defer: true } : {}) } });
   }
 
   /**
@@ -1002,10 +1013,15 @@ class AskTurn extends EventEmitter {
     try { out = JSON.parse(text); } catch { out = null; }
     if (!out || out.ok !== true) return;
     const d = this.deps;
-    const raw = input && typeof input === 'object' ? input : {};
+    const { then, ...raw } = input && typeof input === 'object' ? input : {};
+    if (then !== undefined && then !== 'continue') {
+      this.reducer.addBlock({ kind: 'notice', text: 'Refinery proposal not shown: then must be "continue"' });
+      this._persistBlocks();
+      return;
+    }
     try {
       const r = await d.validateRefineryProposal({ ...raw, feature: raw.feature ?? this.refineryCard });
-      if (r && r.ok) this.reducer.addBlock({ kind: 'card', id: d.newAskId('card'), state: 'proposed', card: r.card });
+      if (r && r.ok) this.reducer.addBlock({ kind: 'card', id: d.newAskId('card'), state: 'proposed', card: then === 'continue' ? { ...r.card, then: 'continue' } : r.card });
       else this.reducer.addBlock({ kind: 'notice', text: `Refinery proposal not shown: ${((r && r.errors) || ['invalid proposal']).join('; ')}` });
     } catch (err) {
       this.reducer.addBlock({ kind: 'notice', text: `Refinery proposal not shown: ${err?.message || err}` });

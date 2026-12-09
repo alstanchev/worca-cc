@@ -1,10 +1,11 @@
 // The Refinery card over the cards route (ui/routes/chat/thread-cards.mjs, WORCA_MOCK): Apply writes the board whole or
-// refuses with the reasons, Dismiss writes nothing, neither starts a turn; the flag and an isolated agent are refused.
+// refuses with the reasons, Dismiss writes nothing; only a card with then "continue" (an interview's proposal) starts a
+// turn on either; "Ask the developer" writes one open question; the flag and an isolated agent are refused.
 // HOME is pinned to a temp dir.
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocket } from 'ws';
@@ -225,12 +226,12 @@ test('offline interview: a question on the card, and its answer returns to that 
   assert.ok(sent.ok, await sent.clone().text());
   const asked = await waitFor(async () => (await snapshot(thread.id)).messages.find((m) => m.role === 'assistant' && m.status === 'done'));
   const questions = cardsOf(asked, 'question');
-  assert.deepEqual(questions.map((b) => b.card.refinery), [{ n: 15 }], JSON.stringify(asked.blocks));
+  assert.deepEqual(questions.map((b) => b.card.refinery), [{ n: 15, suggested: 'users', why: 'The need speaks of people waiting for a review.', defer: true }], JSON.stringify(asked.blocks));
   assert.equal(cardsOf(asked, 'refinery-change').length, 0);
   assert.equal(existsSync(boardFile), false, 'a question writes nothing');
   store.updateThread(thread.id, { context: { view: 'runs' } });   // the person moved to another page
   const reply = await answered({ threadId: thread.id, cardId: questions[0].id });
-  assert.deepEqual(cardsOf(reply, 'refinery-change').map((b) => b.card.feature), [15], JSON.stringify(reply.blocks));
+  assert.deepEqual(cardsOf(reply, 'refinery-change').map((b) => [b.card.feature, b.card.then]), [[15, 'continue']], JSON.stringify(reply.blocks));
   assert.equal(existsSync(boardFile), false, 'an answer and a proposal write nothing');
 });
 
@@ -255,4 +256,127 @@ test('the answer turn drops the other card\'s tab and row, and keeps the mode', 
   await answered(at);
   const ctx = store.getThread(at.threadId).context;
   assert.deepEqual([ctx.rfFeature, ctx.rfTab ?? null, ctx.rfRow ?? null, ctx.rfMode], [15, null, null, 'po']);
+});
+
+
+// ---- then "continue": Apply and Dismiss continue the interview ----------------------------------------------------
+
+const withThen = () => ({ ...refineryCard(), then: 'continue' });
+const userTexts = (threadId) => store.listMessages(threadId).filter((m) => m.role === 'user').map((m) => m.text);
+
+test('a card with then continue: Apply starts a turn on the feature, with the event text', async () => {
+  const at = await seedCard(withThen());
+  const res = await act(at, 'applied');
+  const body = await res.json();
+  assert.equal(res.status, 200, JSON.stringify(body));
+  assert.equal(typeof body.turn.assistantMessageId, 'string');
+  const reply = await doneMessage(at.threadId, body.turn.assistantMessageId);
+  assert.equal(reply.text, '[mock] That is all I need.');
+  const ctx = store.getThread(at.threadId).context;
+  assert.deepEqual([ctx.view, ctx.rfFeature], ['refinery', 15]);
+  assert.match(userTexts(at.threadId).at(-1), /^\[worca event\] refinery card card_\w+ applied on #15\. Written: BR-15-1\. Continue\./);
+});
+
+test('a card with then continue: Dismiss starts a turn; with the flag off it dismisses and starts none', async () => {
+  const at = await seedCard(withThen());
+  const body = await (await act(at, 'dismissed')).json();
+  assert.equal(body.block.state, 'dismissed');
+  assert.equal(typeof body.turn.assistantMessageId, 'string');
+  await doneMessage(at.threadId, body.turn.assistantMessageId);
+  assert.match(userTexts(at.threadId).at(-1), /refinery card card_\w+ dismissed on #15\. Continue\./);
+  process.env.WORCA_FLAGS = '-refinery';
+  const off = await seedCard(withThen());
+  const offBody = await (await act(off, 'dismissed')).json();
+  assert.deepEqual([offBody.block.state, offBody.turn], ['dismissed', null]);
+  assert.equal(store.listMessages(off.threadId).length, 1);
+});
+
+test('a refused Apply of a card with then continue starts no turn; a card without then starts none', async () => {
+  const stale = await seedCard({ ...withThen(), feature: 999 });
+  const res = await act(stale, 'applied');
+  assert.equal(res.status, 404);
+  assert.equal(store.listMessages(stale.threadId).length, 1);
+  const plain = await seedCard();
+  const body = await (await act(plain, 'applied')).json();
+  assert.equal(body.turn, null);
+  assert.equal(store.listMessages(plain.threadId).length, 1);
+});
+
+// ---- "Ask the developer" ------------------------------------------------------------------------------------------
+
+const DQ = { ...QUESTION, refinery: { n: 15, defer: true } };
+const defer = ({ threadId, cardId }) => post(`/api/ask/threads/${threadId}/cards/${cardId}`, { defer: true });
+const questionsOn = async (n) => (await get('/api/refinery')).features.find((f) => f.n === n).questions || [];
+
+test('defer on a choice card and on a text card passes the question on, flips the card and starts a turn', async () => {
+  for (const card of [DQ, { type: 'question', answer: 'text', question: 'What goes wrong today?', refinery: { n: 15, defer: true } }]) {
+    const at = await seedCard(card);
+    const ws = new WebSocket(wsBase, { headers: { host: '127.0.0.1', origin: 'http://127.0.0.1' } });
+    const frames = [];
+    ws.on('message', (d) => frames.push(JSON.parse(String(d))));
+    await new Promise((res, rej) => { ws.on('open', res); ws.on('error', rej); });
+    try {
+      const before = (await questionsOn(15)).length;
+      const res = await defer(at);
+      const body = await res.json();
+      assert.equal(res.status, 200, JSON.stringify(body));
+      const qs = await questionsOn(15);
+      assert.equal(qs.length, before + 1);
+      assert.equal(qs.at(-1).text, card.question);
+      assert.deepEqual([body.block.state, body.block.card.deferred], ['answered', qs.at(-1).id]);
+      assert.equal(typeof body.turn.assistantMessageId, 'string');
+      const reply = await doneMessage(at.threadId, body.turn.assistantMessageId);
+      assert.equal(reply.text, '[mock] Noted for the developer.');
+      assert.equal(store.getThread(at.threadId).context.rfFeature, 15);
+      await waitFor(() => frames.some((m) => m.type === 'refinery-changed'));
+      assert.equal((await defer(at)).status, 409, 'a second press');
+      assert.equal((await questionsOn(15)).length, before + 1);
+    } finally { ws.close(); }
+  }
+});
+
+test('defer refusals write nothing and leave the card proposed: no defer flag, flag off, feature gone, the cap, done', async () => {
+  const none = await seedCard(QUESTION);
+  assert.equal((await defer(none)).status, 400);
+  const noFlag = await seedCard({ ...QUESTION, refinery: { n: 15 } });
+  assert.equal((await defer(noFlag)).status, 400);
+  const gone = await seedCard({ ...DQ, refinery: { n: 99, defer: true } });
+  const goneRes = await defer(gone);
+  assert.deepEqual([goneRes.status, (await goneRes.json()).code], [404, 'REFINERY_GONE']);
+  assert.equal((await blockOf(gone)).state, 'proposed');
+  const done = await seedCard({ ...DQ, refinery: { n: 5, defer: true } });
+  const doneRes = await defer(done);
+  assert.deepEqual([doneRes.status, (await doneRes.json()).code], [409, 'FEATURE_DONE']);
+  assert.equal(existsSync(boardFile), false, 'nothing was written');
+  const off = await seedCard(DQ);
+  process.env.WORCA_FLAGS = '-refinery';
+  const offRes = await defer(off);
+  assert.deepEqual([offRes.status, (await offRes.json()).code], [404, 'REFINERY_OFF']);
+  process.env.WORCA_FLAGS = 'refinery';
+  assert.equal((await blockOf(off)).state, 'proposed');
+  assert.equal(existsSync(boardFile), false);
+  // The cap: 20 open questions on #15.
+  await post('/api/refinery/features/15/requirements', { mode: 'po', level: 'business', ...BR, ref: undefined, op: undefined });
+  const data = JSON.parse(readFileSync(boardFile, 'utf8'));
+  data.features.find((f) => f.n === 15).questions = Array.from({ length: 20 }, (_, i) => ({ id: `Q-15-${i + 1}`, text: 'q', about: null, by: 'x', at: null, answer: null }));
+  writeFileSync(boardFile, JSON.stringify(data));
+  const full = await seedCard(DQ);
+  const bytes = readFileSync(boardFile, 'utf8');
+  const fullRes = await defer(full);
+  assert.deepEqual([fullRes.status, (await fullRes.json()).code], [409, 'QUESTIONS_FULL']);
+  assert.equal(readFileSync(boardFile, 'utf8'), bytes);
+  assert.equal((await blockOf(full)).state, 'proposed');
+  const other = await seedCard({ ...DQ, refinery: { n: 12, defer: true } });
+  assert.equal((await defer(other)).status, 200, 'a refused press leaves nothing busy');
+});
+
+test('defer from inside the container is refused by the global gate', async () => {
+  const at = await seedCard(DQ);
+  process.env.WORCA_AGENT_USER = 'worca-agent';
+  process.env.WORCA_AGENT_HOME = join(osHome, 'agent');
+  try {
+    const r = await defer(at);
+    assert.deepEqual([r.status, (await r.json()).code], [403, 'AGENT_CALLER_BLOCKED']);
+  } finally { delete process.env.WORCA_AGENT_USER; delete process.env.WORCA_AGENT_HOME; }
+  assert.equal(existsSync(boardFile), false);
 });

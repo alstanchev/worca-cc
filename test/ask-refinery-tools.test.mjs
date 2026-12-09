@@ -145,3 +145,29 @@ test('ask: no card to name, or an unknown one, is refused', async () => {
   assert.equal((await tools.call('ask_refinery_question', { ...TEXT, feature: 15 })).card.refinery.n, 15);
   await assert.rejects(tools.call('ask_refinery_question', { ...TEXT, feature: 999 }), /No such Refinery card: #999\./);
 });
+
+test('ask: suggested and why reach card.refinery; a suggested that is no option, a text outside 1–2000 and a long why are refused', async () => {
+  const tools = make(real({ openCard: 15 }));
+  const pick = await tools.call('ask_refinery_question', { ...PICK, suggested: 'users', why: 'The need speaks of people.' });
+  assert.deepEqual(pick.card.refinery, { n: 15, suggested: 'users', why: 'The need speaks of people.' });
+  assert.equal((await tools.call('ask_refinery_question', { ...TEXT, suggested: '  Slow reviews.  ' })).card.refinery.suggested, 'Slow reviews.');
+  await assert.rejects(tools.call('ask_refinery_question', { ...PICK, suggested: 'nobody' }), /suggested must be the id of one of the options/);
+  await assert.rejects(tools.call('ask_refinery_question', { ...TEXT, suggested: 'x'.repeat(2001) }), /suggested must be 1–2000 characters/);
+  await assert.rejects(tools.call('ask_refinery_question', { ...PICK, why: 'x'.repeat(201) }), /why must be one line of 1–200 characters/);
+  await assert.rejects(tools.call('ask_refinery_question', { ...PICK, why: 'two\nlines' }), /why must be one line/);
+});
+
+test('propose: then "continue" is carried on the card; any other then is refused while the same proposal passes', async () => {
+  const tools = make(real({ openCard: 15 }));
+  const input = { summary: 'A business requirement', changes: [BR] };
+  assert.equal((await tools.call('propose_refinery_changes', input)).ok, true);
+  assert.equal((await tools.call('propose_refinery_changes', { ...input, then: 'continue' })).card.then, 'continue');
+  assert.equal(Object.hasOwn((await tools.call('propose_refinery_changes', input)).card, 'then'), false);
+  await assert.rejects(tools.call('propose_refinery_changes', { ...input, then: 'later' }), /then must be "continue" or left out/);
+});
+
+test('get_refinery_feature returns the card\'s questions', async () => {
+  const out = await make(real()).call('get_refinery_feature', { feature: 10 });
+  assert.deepEqual(out.questions.map((q) => q.id), ['Q-10-1', 'Q-10-2']);
+  assert.deepEqual((await make(real()).call('get_refinery_feature', { feature: 15 })).questions, []);
+});

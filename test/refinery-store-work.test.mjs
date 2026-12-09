@@ -5,7 +5,10 @@ import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:
 import { join } from 'node:path';
 import { useTempHome } from './helpers/temp-home.mjs';
 import { worcaHome } from '../src/core/projects.mjs';
-import { RefineryError, holdCard, listFeatures, markDone, passGate, recordRunEvent, recordStart, reopen, resetSample, saveTask, setAuto, setProject, updateRequirement, workIndex } from '../src/core/refinery/store.mjs';
+import { RefineryError, addQuestion, answerQuestion, holdCard, listFeatures, markDone, passGate, recordRunEvent, recordStart, reopen, resetSample, saveTask, setAuto, setProject, updateRequirement, workIndex } from '../src/core/refinery/store.mjs';
+import { GATES } from '../src/shared/refinery/model.mjs';
+import { checkGate } from '../src/shared/refinery/checks.mjs';
+import { questionsOf } from '../src/shared/refinery/question.mjs';
 import { checkBuild } from '../src/shared/refinery/checks.mjs';
 import { taskState } from '../src/shared/refinery/model.mjs';
 
@@ -377,4 +380,61 @@ test('workIndex lists the newest run of every task', () => {
     { n: 8, taskId: 'T-8-1', runId: 'run-1', pipelineId: 'abc12345', status: 'running' },
     { n: 8, taskId: 'T-8-2', runId: 'run-2', pipelineId: null, status: 'starting' },
   ]);
+});
+
+// ---- Questions for the developer ----
+
+test('addQuestion numbers Q-n-k, starts at 1 without seq.question, logs the event and refuses done', () => {
+  const a = addQuestion(15, { text: 'Which format?', who: 'Maria (PO)' });
+  assert.equal(a.question.id, 'Q-15-1');
+  assert.equal(addQuestion(15, { text: 'Another?', who: 'Maria (PO)' }).question.id, 'Q-15-2');
+  assert.equal(card(15).seq.question, 2);
+  assert.equal(card(15).events.at(-1).what, 'Q-15-2 passed to the developer');
+  assert.equal(card(15).questions[0].answer, null);
+  assert.equal(addQuestion(10, { text: 'More?', who: 'Ann' }).question.id, 'Q-10-3');
+  assert.equal(refused(() => addQuestion(5, { text: 'x' }), 409).code, 'FEATURE_DONE');
+  refused(() => addQuestion(99, { text: 'x' }), 404);
+  refused(() => addQuestion(15, { text: '  ' }), 400);
+  refused(() => addQuestion(15, { text: 'x'.repeat(301) }), 400);
+});
+
+test('addQuestion refuses the 21st open question and writes nothing', () => {
+  resetSample();
+  const data = JSON.parse(readFileSync(file(), 'utf8'));
+  data.features.find((f) => f.n === 15).questions = Array.from({ length: 20 }, (_, i) => ({ id: `Q-15-${i + 1}`, text: 'q', about: null, by: 'x', at: null, answer: null }));
+  writeFileSync(file(), JSON.stringify(data));
+  const err = untouched(() => addQuestion(15, { text: 'one more' }), 409);
+  assert.equal(err.code, 'QUESTIONS_FULL');
+});
+
+test('answerQuestion: refusals, the answer, a replacement, and the same text writes nothing', () => {
+  resetSample();
+  untouched(() => answerQuestion(10, 'Q-10-1', { text: 'CSV', mode: 'po' }), 403);
+  untouched(() => answerQuestion(15, 'Q-15-1', { text: 'CSV', mode: 'dev' }), 409);
+  untouched(() => answerQuestion(5, 'Q-5-1', { text: 'CSV', mode: 'dev' }), 409);
+  untouched(() => answerQuestion(10, 'Q-10-1', { text: '  ', mode: 'dev' }), 400);
+  untouched(() => answerQuestion(10, 'Q-10-1', { text: 'x'.repeat(2001), mode: 'dev' }), 400);
+  untouched(() => answerQuestion(10, 'Q-10-9', { text: 'CSV', mode: 'dev' }), 404);
+  answerQuestion(10, 'Q-10-1', { text: 'CSV', mode: 'dev', who: 'Ivan' });
+  const q = card(10).questions[0];
+  assert.deepEqual([q.answer.text, q.answer.by], ['CSV', 'Ivan']);
+  assert.ok(q.answer.at);
+  assert.equal(card(10).events.at(-1).what, 'Q-10-1 answered');
+  const before = readFileSync(file(), 'utf8');
+  answerQuestion(10, 'Q-10-1', { text: ' CSV ', mode: 'dev', who: 'Ivan' });
+  assert.equal(readFileSync(file(), 'utf8'), before);
+  answerQuestion(10, 'Q-10-1', { text: 'JSON', mode: 'dev', who: 'Ivan' });
+  assert.equal(card(10).questions[0].answer.text, 'JSON');
+});
+
+test('a feature without questions reads as none, and open questions block no gate (N13)', () => {
+  assert.deepEqual(questionsOf(card(15)), []);
+  assert.equal(questionsOf(card(10)).length, 2);
+  const open = { id: 'Q-x-1', text: 'q', about: null, by: 'x', at: null, answer: null };
+  for (const f of listFeatures()) {
+    for (const g of Object.keys(GATES)) assert.deepEqual(checkGate(g, f), checkGate(g, { ...f, questions: [open] }), `${f.n} ${g}`);
+  }
+  addQuestion(11, { text: 'Anything?', who: 'Ann' });
+  passGate(11, 'pick-up', { mode: 'dev', who: 'Ivan' });
+  assert.equal(card(11).stage, 'software');
 });

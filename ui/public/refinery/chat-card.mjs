@@ -74,6 +74,10 @@ export function buildRefineryCard(block, ctx) {
       row.append(what, make('div', 'ask-rfcard-text', c.title));
       if (c.description) fields.appendChild(line(FIELD_LABELS.description, make('span', null, c.description)));
       fields.append(line(FIELD_LABELS.size, make('span', null, c.size)), line(FIELD_LABELS.satisfies, make('span', null, shown(resolved.satisfies))));
+    } else if (c.op === 'add_question') {
+      what.append(make('span', 'ask-rfcard-id', c.id), make('span', 'ask-mcard-change-label', 'Question for the developer'));
+      row.append(what, make('div', 'ask-rfcard-text', c.text));
+      if (resolved.about) fields.appendChild(line('About', make('span', null, resolved.about)));
     } else {
       what.append(make('span', 'ask-rfcard-id', c.op === 'edit_need' ? 'The need' : c.id));
       row.append(what);

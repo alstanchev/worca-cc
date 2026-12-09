@@ -28,6 +28,9 @@
 .chat-q .chat-rc-q-head{margin-bottom:14px;font-size:18px;}
 .chat-q.chat-rc-q :is(.qpanel,.qblock),.chat-q.chat-rc-q .qpanel[data-kind="clarify"] .qpanel-foot{border-color:var(--line);}
 .chat-q .qwhy{font-size:13px;font-weight:400;color:var(--ink-2);}
+.chat-q-text .qwhy{display:block;}
+.chat-q-suggested{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:var(--r-xs);background:var(--blue-bg);color:var(--blue-ink-strong);font-size:var(--fs-caption);font-weight:500;white-space:nowrap;}
+.chat-q-note{margin:0;font-size:var(--fs-caption);color:var(--ink-2);}
 .chat-q .qopt-txt{display:flex;flex-direction:column;gap:2px;min-width:0;}
 .chat-q-opt-name{display:flex;align-items:center;flex-wrap:wrap;gap:8px;}
 .chat-q-opt-sub{font-family:var(--mono);font-size:12px;font-weight:400;color:var(--ink-2);overflow-wrap:anywhere;}
