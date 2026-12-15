@@ -124,7 +124,7 @@ const REFUSED_JUDGED_INSIDE = ['change_setting', 'pause_run', 'resume_run', 'sen
   'skip_next_run', 'mark_schedule_activity_read', 'set_away_now', 'set_run_away_mode', 'push_team_metrics', 'remember', 'forget',
   'save_script', 'add_diff_comment', 'reply_to_diff_comment', 'resolve_diff_comment', 'delete_diff_comment', 'track_run', 'git',
   'open_worktree', 'remove_worktree', 'stop_command', 'start_design', 'start_design_build', 'change_design', 'design_questions',
-  'edit_canvas', 'build_workflow', 'draft_agent', 'draft_script', 'ask_question', 'list_branches'];
+  'edit_canvas', 'build_workflow', 'draft_agent', 'draft_script', 'ask_question', 'ask_refinery_question', 'list_branches'];
 const REFUSED_BY_INPUT = ['open_tab'];
 
 test('every tool a woken turn refuses is judged: in OUTSIDE_TOOLS, in the judged-inside list, or judged by its input', () => {
