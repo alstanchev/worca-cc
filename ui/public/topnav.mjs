@@ -11,7 +11,7 @@
 export const PAGE_TITLES = Object.freeze({
   chat: 'Chat',
   refinery: 'Refinery',
-  design: 'Design',
+  design: 'Chat',
   new: 'New run',
   'getting-started': 'Getting started',
   runs: 'Runs',
@@ -30,8 +30,6 @@ export const PAGE_TITLES = Object.freeze({
   'team-policy': 'Team policy',
   'workspace-create': 'New workspace',
   settings: 'Settings',
-  profile: 'Profile',
-  feature: 'Runs',
   group: 'Runs',
 });
 

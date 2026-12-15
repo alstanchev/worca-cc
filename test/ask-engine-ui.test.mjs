@@ -1,7 +1,7 @@
 // test/ask-engine-ui.test.mjs — the panel's engine helpers (cascading-settings-design.md §6 Ask, D12, D16).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { engineOfEntry, chatEngineOf, chatSpawnsAgents, pickerGroups, engineNotReady, needsHarness, SET_UP_HARNESS, moreHarnesses, notInstalledHarnesses, attachRefusal, engineSwitchConfirm, readEnginePicks, rememberEnginePick, engineLead, switchEffort, pickerEngineName, pickerEngineLabel, engineRefusalText } from '../ui/public/ask-engine.mjs';
+import { engineOfEntry, chatEngineOf, chatSpawnsAgents, pickerGroups, engineNotReady, needsHarness, SET_UP_HARNESS, moreHarnesses, notInstalledHarnesses, attachRefusal, engineSwitchConfirm, readEnginePicks, rememberEnginePick, engineLead, switchEffort, pickerEngineName, pickerEngineLabel, engineRefusalText, unavailableModels } from '../ui/public/ask-engine.mjs';
 import { chatSwitchChanges } from '../src/shared/engine-switch.mjs';
 
 const CAT = { models: [{ id: 'claude-opus-5-5', label: 'Opus 5.5' }, { id: 'gpt-5.5', label: 'GPT-5.5', engine: 'codex' }] };
@@ -23,14 +23,14 @@ test('pickerGroups: one group per engine present, Claude first; a lock keeps one
 
 test('moreHarnesses: the sign-in chat engines with no model, in picker order; none once each has one', () => {
   assert.deepEqual(moreHarnesses(CAT.models), [
-    { engine: 'gemini', label: 'Gemini CLI (beta)' }, { engine: 'goose', label: 'Goose (beta)' },
+    { engine: 'goose', label: 'Goose (beta)' },
     { engine: 'opencode', label: 'OpenCode (beta)' }, { engine: 'qwen', label: 'Qwen Code (beta)' }]);
-  const some = [...CAT.models, { id: 'openai/gpt-5', engine: 'opencode' }, { id: 'gemini-3-pro', engine: 'gemini' }];
+  const some = [...CAT.models, { id: 'openai/gpt-5', engine: 'opencode' }];
   assert.deepEqual(moreHarnesses(some).map((h) => h.engine), ['goose', 'qwen']);
   const all = [...some, { id: 'g', engine: 'goose' }, { id: 'q', engine: 'qwen' }];
   assert.deepEqual(moreHarnesses(all), []);
-  assert.deepEqual(moreHarnesses(null).map((h) => h.engine), ['gemini', 'goose', 'opencode', 'qwen'], 'an engine with built-ins (Claude Code, Codex, Copilot) is never one');
-  assert.deepEqual(moreHarnesses(CAT.models, { gemini: 'Gemini CLI is not installed', qwen: 'Qwen Code is not installed' }).map((h) => h.engine),
+  assert.deepEqual(moreHarnesses(null).map((h) => h.engine), ['goose', 'opencode', 'qwen'], 'an engine with built-ins (Claude Code, Codex, Copilot) is never one');
+  assert.deepEqual(moreHarnesses(CAT.models, { qwen: 'Qwen Code is not installed' }).map((h) => h.engine),
     ['goose', 'opencode'], 'an engine not installed here is left out');
 });
 
@@ -64,7 +64,7 @@ test('notInstalledHarnesses: the engines the catalog says are missing, in picker
 });
 
 test('attachRefusal: a Codex chat refuses PDFs and names the chats that view them', () => {
-  assert.equal(attachRefusal({ ext: '.pdf', engine: 'codex' }), 'an OpenAI Codex chat cannot view PDFs (Claude Code, GitHub Copilot, Gemini CLI, OpenCode or Qwen Code chats can)');
+  assert.equal(attachRefusal({ ext: '.pdf', engine: 'codex' }), 'an OpenAI Codex chat cannot view PDFs (Claude Code, GitHub Copilot, OpenCode or Qwen Code chats can)');
   assert.equal(attachRefusal({ ext: '.pdf', engine: 'claude' }), null);
   assert.equal(attachRefusal({ ext: '.png', engine: 'codex' }), null);
 });
@@ -196,4 +196,13 @@ test('engineRefusalText reads refusals[engine]: the line naming the role to set,
   assert.equal(engineRefusalText(CAT, 'claude'), null);
   assert.equal(engineRefusalText(null, 'claude'), null);
   assert.equal(engineRefusalText({ refusals: { claude: { message: '' } } }, 'claude'), null);
+});
+
+test('unavailableModels: the models a chat on the engine cannot take, with the reason; none from a catalog without any', () => {
+  const zen = { id: 'opencode/big-pickle', label: 'big-pickle', engine: 'opencode', reason: 'Zen needs the shell' };
+  const cat = { ...CAT, unavailable: [zen, { id: 'x', label: 'x', engine: 'goose', reason: 'r' }, null, { id: 7 }] };
+  assert.deepEqual(unavailableModels(cat, 'opencode'), [zen]);
+  assert.deepEqual(unavailableModels(cat, 'claude'), []);
+  assert.deepEqual(unavailableModels(CAT, 'opencode'), []);
+  assert.deepEqual(unavailableModels(null, 'opencode'), []);
 });

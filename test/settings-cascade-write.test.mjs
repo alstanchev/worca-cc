@@ -54,7 +54,7 @@ test('strict on write: a bad key or value throws 400 naming it, and nothing is w
   bad({ askMaxTurns: 5, pipelineCostLimitUsd: -1 }, /^pipelineCostLimitUsd must be a positive number of USD$/);
   bad({ totalCostLimitUsd: 5 }, /unknown setting "totalCostLimitUsd"/);
   bad({ 'models.codex.workspaceScan': { model: 'gpt-5.5' } }, /models\.codex\.workspaceScan is set per user, not per project/);
-  bad({ 'models.codex.steps.planner': { model: 'gpt-5.5', effort: 'max' } }, /models\.codex\.steps\.planner\.effort must be one of minimal \| low \| medium \| high/);
+  bad({ 'models.codex.steps.planner': { model: 'gpt-5.5', effort: 'none' } }, /models\.codex\.steps\.planner\.effort must be one of minimal \| low \| medium \| high \| xhigh \| max \| ultra/);
   bad({ 'nightMode.spendCapUsd': 3 }, /spendCapUsd is set per user/);
   bad({ askWeb: { enabled: 'yes', allowedDomains: [] } }, /^askWeb: askWeb\.enabled must be true or false$/);
   assert.throws(() => assertProjectSettingsPatch({ 'models.claude.steps.ghost': { model: 'x' } }, { roles: ['planner'] }), /unknown step "ghost"/);
@@ -65,17 +65,46 @@ test('assertSlotModels: a slot takes only its engine\'s catalog models and their
   await assertSlotModels([{ id: 'models.codex.steps.planner', engine: 'codex', value: { model: 'gpt-5.5', effort: 'low' } }]);
   await assertSlotModels([{ id: 'models.claude.steps.planner', engine: 'claude', value: { effort: 'max' } }]);
   await assert.rejects(() => assertSlotModels([{ id: 'models.codex.steps.planner', engine: 'codex', value: { model: 'claude-opus-5-5' } }]),
-    /^Error: models\.codex\.steps\.planner: "claude-opus-5-5" runs on Claude Code — this slot picks a model OpenAI Codex can run$/);
+    /^Error: models\.codex\.steps\.planner: "claude-opus-5-5" runs on Claude Code; this slot picks a model OpenAI Codex can run$/);
   await assert.rejects(() => assertSlotModels([{ id: 'x', engine: 'claude', value: { model: 'no-such-model' } }]), /x: unknown model "no-such-model"/);
   await assert.rejects(() => assertSlotModels([{ id: 'y', engine: 'claude', value: { model: 'claude-haiku-4-5', effort: 'max' } }]), /y: claude-haiku-4-5 does not offer effort "max"/);
 });
 
 test('chat.sourceBranch: a bad project value is refused with the invalid sentence; null clears it', () => {
   assert.throws(() => writeProjectSettings({ projectDir: dir }, { 'chat.sourceBranch': 'bogus' }),
-    (err) => err.status === 400 && err.message === 'chat.sourceBranch must be one of current | ask | require');
+    (err) => err.status === 400 && err.message === 'chat.sourceBranch must be one of current | require | decide | fixed');
+  assert.throws(() => writeProjectSettings({ projectDir: dir }, { 'chat.sourceBranch': 'ask' }), (err) => err.status === 400 && /one of current \| require \| decide \| fixed/.test(err.message));
   writeProjectSettings({ projectDir: dir }, { 'chat.sourceBranch': 'require' });
   assert.deepEqual(extraOf().settings.chat, { sourceBranch: 'require' });
   assert.equal(resolveSetting('chat.sourceBranch', { projectDir: dir }).source, 'project');
   writeProjectSettings({ projectDir: dir }, { 'chat.sourceBranch': null });
   assert.equal(extraOf().settings?.chat, undefined);
+});
+
+test('chat.sourceBranch fixed: needs its branch in the same write, nothing changes on a refusal, a bad name is refused', () => {
+  const refused = (patch, re) => assert.throws(() => writeProjectSettings({ projectDir: dir }, patch), (err) => err.status === 400 && re.test(err.message));
+  refused({ 'chat.sourceBranch': 'fixed' }, /^Fixed branch needs a branch\. Set in this project's Settings/);
+  assert.equal(extraOf().settings?.chat, undefined, 'a refusal changes nothing');
+  refused({ 'chat.sourceBranch': 'fixed', 'chat.sourceBranchFixed': 'bad name' }, /chat\.sourceBranchFixed must be a branch name/);
+  writeProjectSettings({ projectDir: dir }, { 'chat.sourceBranch': 'fixed', 'chat.sourceBranchFixed': 'release/x' });
+  assert.deepEqual(extraOf().settings.chat, { sourceBranch: 'fixed', sourceBranchFixed: 'release/x' });
+  refused({ 'chat.sourceBranchFixed': null }, /needs a branch/);
+  assert.deepEqual(extraOf().settings.chat, { sourceBranch: 'fixed', sourceBranchFixed: 'release/x' }, 'both ids stay as they were');
+  writeProjectSettings({ projectDir: dir }, { 'chat.sourceBranch': 'decide' });
+  assert.deepEqual(extraOf().settings.chat, { sourceBranch: 'decide', sourceBranchFixed: 'release/x' }, 'the fixed name is kept when the mode moves away');
+  writeProjectSettings({ projectDir: dir }, { 'chat.sourceBranch': null, 'chat.sourceBranchFixed': null });
+  assert.equal('settings' in extraOf(), false);
+});
+
+test('chat.sourceBranch fixed stored with no branch: other settings still save, the read has no branch, the two ids still refuse', () => {
+  writeProjectSettings({ projectDir: dir }, { askMaxTurns: 7 });
+  const extra = extraOf(); extra.settings.chat = { sourceBranch: 'fixed' };
+  prepare('UPDATE project_config SET extra = ? WHERE project_key = ?').run(JSON.stringify(extra), projectKey(dir));
+  writeProjectSettings({ projectDir: dir }, { askMaxTurns: 9 });
+  assert.equal(extraOf().settings.askMaxTurns, 9);
+  assert.equal(resolveSetting('chat.sourceBranch', { projectDir: dir }).value, 'fixed');
+  assert.equal(resolveSetting('chat.sourceBranchFixed', { projectDir: dir }).value, null);
+  assert.throws(() => writeProjectSettings({ projectDir: dir }, { 'chat.sourceBranchFixed': null }), (err) => err.status === 400);
+  writeProjectSettings({ projectDir: dir }, { 'chat.sourceBranch': null, askMaxTurns: null });
+  assert.equal('settings' in extraOf(), false);
 });

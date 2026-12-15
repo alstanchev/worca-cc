@@ -206,7 +206,7 @@ test('previewMcpImport: the review carries the warnings and a digest, writes not
   assert.equal(none.code, 'NOTHING_TO_IMPORT');
   assert.deepEqual(none.alreadyPresent.map((p) => p.name), ['dup-srv']);
   const bad = await previewMcpImport({ servers: [{ id: fixId('nope') }] }, fixIo());
-  assert.deepEqual([bad.code, bad.errors], ['IMPORT_INVALID', ["a picked server is no longer in the other tools' files (cursor:user:nope) — list them again"]]);
+  assert.deepEqual([bad.code, bad.errors], ['IMPORT_INVALID', ["a picked server is no longer in the other tools' files (cursor:user:nope); list them again"]]);
   // A container worca reads no home configs at review time either, and the registry reads honour io.viewContext.
   let reads = 0;
   const hosted = await previewMcpImport({ projects: [{ key: 'shop', path: '/nowhere/shop' }], servers: [{ id: fixId('openai') }] },
@@ -275,7 +275,7 @@ test('importMcpServers: a name taken between the review and the write refuses th
   assert.equal(stored['race-b'].command, 'other-mcp');
 });
 
-test('flag on: the chat card\'s remove leaves no vault entry for the server', async () => {
+test('vault on: the chat card\'s remove leaves no vault entry for the server', async () => {
   const { writeFakeState, fileFakeOsStore } = await import('./helpers/os-store-fake.mjs');
   const { createVault } = await import('../src/core/secrets/vault.mjs');
   const { osItemName } = await import('../src/core/secrets/os-store.mjs');
@@ -284,7 +284,9 @@ test('flag on: the chat card\'s remove leaves no vault entry for the server', as
   const state = join(tmpDir('worca-ask-mcp-vault-'), 'state.json');
   writeFakeState(state, { state: 'available' });
   const keep = { WORCA_FLAGS: process.env.WORCA_FLAGS, WORCA_TEST_OS_STORE: process.env.WORCA_TEST_OS_STORE };
-  Object.assign(process.env, { WORCA_FLAGS: 'secretVault', WORCA_TEST_OS_STORE: state });
+  delete process.env.WORCA_FLAGS;
+  Object.assign(process.env, { WORCA_TEST_OS_STORE: state });
+  (await import('../src/core/secrets/settings-vault.mjs'))._resetSettingsVaultForTests();
   try {
     const vault = createVault({ home: worcaHome(), store: fileFakeOsStore(state, { item: osItemName(worcaHome()) }) });
     const def = await addManualServer('vaulty', GH_RAW);

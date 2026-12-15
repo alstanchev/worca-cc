@@ -8,29 +8,17 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { app, runs, _testing } from '../ui/server.mjs';
 import { _resetForTests, getDb } from '../src/core/db.mjs';
-import { seedPipeline, seedPipelineRow, seedWorkspacePipeline } from './helpers/db-seed.mjs';
-import { createSliceFeature } from '../src/core/shape/features.mjs';
-import { getTicket } from '../src/core/scheduler.mjs';
+import { seedPipeline, seedWorkspacePipeline } from './helpers/db-seed.mjs';
 import { addProject, removeProject } from '../src/core/projects.mjs';
 import { projectKey } from '../src/core/store.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 
 let srv, base, home, prevHome, PROJECT;
-const OUTLINE = { why: 'w', slices: [1, 2, 3].map((i) => ({ id: `s${i}`, title: `Slice ${i}`, goal: 'g', inScope: [], outOfScope: [],
-  acceptance: [], dependsOn: [], estimate: 'small' })) };
 
 async function post(path, body) {
   const r = await fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   return { status: r.status, body: await r.json().catch(() => null) };
 }
-
-function seedFeature() {
-  seedPipelineRow({ id: 'p-live', title: 'Slice 1', status: 'running' });
-  return createSliceFeature({ pipelineId: 'p-live', projectDir: PROJECT, title: 'Run tags', outline: OUTLINE,
-    perspectives: [], workflowId: 'wf_shape' }).id;
-}
-const sliceTickets = (fid) => getDb().prepare('SELECT ticket_id FROM shape_feature_slices WHERE feature_id = ? AND idx > 1 ORDER BY idx')
-  .all(fid).map((r) => r.ticket_id);
 
 before(async () => {
   home = tmpDir('worca-cc-bulk-api-');
@@ -59,20 +47,6 @@ after(async () => {
   if (PROJECT) await rm(PROJECT, { recursive: true, force: true });
 });
 
-test('API: stopping a feature group stops the running member and cancels its waiting members', async () => {
-  const fid = seedFeature();
-  let stopped = 0;
-  runs.set('r-live', { id: 'r-live', pipelineId: 'p-live', status: 'running', title: 'Slice 1', pendingQuestion: null,
-    orch: { stop() { stopped += 1; } } });
-  const r = await post('/api/runs/bulk', { action: 'stop', groups: [{ id: fid, kind: 'feature' }] });
-  assert.equal(r.status, 200);
-  assert.equal(stopped, 1);
-  assert.deepEqual(r.body.done.map((d) => d.id), ['p-live']);
-  assert.equal(r.body.cancelled.length, 2);
-  for (const t of sliceTickets(fid)) assert.equal(getTicket(t).status, 'canceled');
-  assert.equal(getDb().prepare('SELECT status FROM shape_features WHERE id = ?').get(fid).status, 'canceled');
-});
-
 test('API: Archive skips a live run and names it; restore (Undo) brings the archived run back', async () => {
   const done = (await seedPipeline(PROJECT, { status: 'done', title: 'Done run' })).id;
   runs.set('r2', { id: 'r2', pipelineId: 'p-busy', status: 'running', title: 'Busy run', orch: { stop() {} } });
@@ -89,7 +63,7 @@ test('API: Delete skips a live run ("stop it first") and stamps a finished one; 
   const done = (await seedPipeline(PROJECT, { status: 'done', title: 'Old run' })).id;
   runs.set('r3', { id: 'r3', pipelineId: 'p-busy', status: 'running', title: 'Busy run', orch: { stop() {} } });
   const d = await post('/api/runs/bulk', { action: 'delete', targets: [{ pipelineId: done }, { runId: 'r3' }] });
-  assert.deepEqual(d.body.skipped.map((s) => s.reason), ['still running — stop it first']);
+  assert.deepEqual(d.body.skipped.map((s) => s.reason), ['still running; stop it first']);
   assert.ok(getDb().prepare('SELECT deleted_at FROM pipelines WHERE id = ?').get(done).deleted_at);
   assert.equal((await post('/api/runs/bulk', { action: 'explode' })).status, 400);
   assert.equal((await post('/api/runs/bulk', { action: 'stop', targets: [null] })).status, 400);
@@ -104,7 +78,7 @@ test('API: an interrupted run archives and deletes, resume point or not; Stop st
   const listed = Object.fromEntries(h.pipelines.filter((p) => p.id === dead || p.id === parked).map((p) => [p.id, p.resumable]));
   assert.deepEqual(listed, { [dead]: false, [parked]: true });
   const st = await post('/api/runs/bulk', { action: 'stop', targets: [{ pipelineId: parked }] });
-  assert.deepEqual(st.body.skipped.map((s) => [s.title, s.reason]), [['Parked run', 'interrupted — resume it first']]);
+  assert.deepEqual(st.body.skipped.map((s) => [s.title, s.reason]), [['Parked run', 'interrupted; resume it first']]);
   // A parked lineage the server drove is still in the runs Map: archiving the run drops it, so no hello replays a ghost.
   runs.set('r-parked', { id: 'r-parked', pipelineId: parked, projectDir: PROJECT, status: 'interrupted', title: 'Parked run' });
   const tab = listen();

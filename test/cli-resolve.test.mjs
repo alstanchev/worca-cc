@@ -114,7 +114,7 @@ test('j/k. a placeholder candidate stays as-is with an explanation naming the pa
   assert.match(msg, /placeholder/);
   assert.ok(msg.includes(COPILOT_NESTED));
   assert.ok(msg.includes('WORCA_COPILOT_BIN'));
-  assert.ok(msg.startsWith(`"copilot" resolves to a script shim (${SHIM}) — the npm install of GitHub Copilot CLI. `));
+  assert.ok(msg.startsWith(`"copilot" resolves to a script shim (${SHIM}), the npm install of GitHub Copilot CLI. `));
 });
 
 test('l. a shim run by another interpreter stays as-is; the hint names the env var', () => {
@@ -124,7 +124,7 @@ test('l. a shim run by another interpreter stays as-is; the hint names the env v
   const o = { ...WIN, exists: has(shim, target), readFile: () => text };
   assert.equal(resolveCliBin('gemini', GEMINI_CLI, o).source, 'as-is');
   const msg = explainUnspawnableCli('gemini', GEMINI_CLI, o);
-  assert.match(msg, /WORCA_GEMINI_BIN/);
+  assert.match(msg, /WORCA_AGY_BIN/);
   assert.match(msg, /No native binary was found/);
 });
 

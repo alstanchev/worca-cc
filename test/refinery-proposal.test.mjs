@@ -363,6 +363,6 @@ test('a real card re-validates after editStoredChange, and checkStored notices a
   assert.deepEqual(checkStored(moved, stored).reasons, ['STR-12-3 changed since this was proposed.']);
   const edited = editStoredChange(stored, 0, { acceptance: 'Measured twice.' }).stored;
   assert.deepEqual(checkStored(moved, edited).reasons.length, 1, 'still noticed after an edit of the stored card');
-  assert.deepEqual(checkStored(g, { ...stored, warnings: ['x'] }).reasons, ['What applying this would change is different now. Ask Chat to propose it again.']);
+  assert.deepEqual(checkStored(g, { ...stored, warnings: ['x'] }).reasons, ['What applying this would change is different now. Ask in Chat to propose it again.']);
   assert.deepEqual(splitStored({ changes: [{ op: 'answer_question', id: 'Q', text: 't', mode: 'dev', before: { answer: '' }, shown: { question: 'q' } }] }).raw.changes, [{ op: 'answer_question', id: 'Q', text: 't' }]);
 });

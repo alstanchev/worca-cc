@@ -9,8 +9,8 @@ and the team features that belong to it. Where Worca keeps what it records about
 
 ## Add a project
 
-Click **Add project** at the top of the Projects page. On Chat home the same dialog opens from the **Add project**
-tile of the quick-action row ([chat-home.md](chat-home.md)). The dialog has three tabs and opens on **New**.
+Click **Add project** at the top of the Projects page. On Chat home the same dialog opens from **More actions › Add project**
+([chat-home.md](chat-home.md)). The dialog has three tabs and opens on **New**.
 
 | Tab | Use it to | What you fill in |
 |---|---|---|
@@ -54,7 +54,7 @@ A project's page has tabs. Overview is always there; the others appear as you mo
 | **Settings** | this project's own settings, its **Away mode for this project** card, and the agent-readiness checks you can skip for it ([away-mode.md](away-mode.md)) |
 | **Sets** | the connector sets and servers this project uses ([mcp-servers.md](mcp-servers.md)) |
 | **Actions** | what Worca does with a finished run of this project, with **Try it** to test one ([actions.md](actions.md)); hidden while git is not installed on this machine |
-| **Automations** | rules that start a run on a GitHub or Azure DevOps event ([git-automations.md](git-automations.md)); hidden while git is not installed on this machine, and only while **Git event automations** is on in Settings › Labs |
+| **Automations** | rules that start a run on a GitHub or Azure DevOps event ([git-automations.md](git-automations.md)); hidden while git is not installed on this machine |
 
 ## Related
 

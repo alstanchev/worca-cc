@@ -21,7 +21,7 @@ import { DEFAULT_E2B_MAX_SANDBOXES, DEFAULT_E2B_MAX_WAIT_MIN } from '../exec-env
 import { DEFAULT_DOCKER_MAX_SANDBOXES, DEFAULT_DOCKER_MAX_WAIT_MIN, DEFAULT_RESOURCES as DOCKER_DEFAULT_RESOURCES } from '../exec-env/backends/docker.mjs';
 import { receiptCard } from './receipt.mjs';
 import { WORKSPACE_SCAN_DEFAULT_MODELS } from '../factory-models.mjs';
-import { CHAT_SOURCE_BRANCH_ID, CHAT_SOURCE_BRANCH_SETTING, CHAT_SOURCE_BRANCH_MODES, CHAT_SOURCE_BRANCH_LABELS } from '../../shared/chat-source-branch.mjs';
+import { CHAT_SOURCE_BRANCH_ID, CHAT_SOURCE_BRANCH_SETTING, CHAT_SOURCE_BRANCH_MODES, CHAT_SOURCE_BRANCH_LABELS, CHAT_SOURCE_BRANCH_FIXED_ID, CHAT_SOURCE_BRANCH_FIXED_LABEL } from '../../shared/chat-source-branch.mjs';
 
 /** What the chat never reads or changes, and why (list_settings returns `what`; a refused change names `why`). */
 export const SETTING_EXCLUSIONS = Object.freeze([
@@ -29,6 +29,7 @@ export const SETTING_EXCLUSIONS = Object.freeze([
   { match: ['actions'], what: 'Actions (editor, terminal, ports, checkouts)', why: 'they hold commands run as the server user — the actions card changes them' },
   { match: ['askWeb', 'chat.scriptTools'], what: "Chat web access and the chat's script tools", why: "the chat's own powers are only the user's to grant" },
   { match: ['chat.channels'], what: 'Chat channels', why: 'they send messages to another service' },
+  { match: ['chat.runStart'], what: 'Whether the chat starts runs without asking', why: "whether the chat may start work by itself is only the user's to decide" },
   { match: ['nightMode', 'nightModeToggle'], what: 'Away mode settings', why: 'Away mode keeps its own card (propose_away_mode_change) and switch (set_away_now)' },
   { match: ['providers', 'models', 'speech', 'credentials', 'mcp', 'plugins', 'marketplaces'], what: 'Providers, model catalog entries, speech, credentials, MCP servers (list_mcp_servers and propose_mcp_change cover them) and plugins', why: 'they hold keys and tokens, or run outside code' },
   { match: ['policy', 'metrics'], what: 'Team policy and team metrics', why: 'they publish to the team' },
@@ -93,6 +94,7 @@ const PROJECT_ONLY = Object.freeze({
   skillMount: { label: 'Skill mount', group: 'Runs', fmt: MOUNT.fmt, allowed: MOUNT.allowed },
   watchNewPrs: { label: 'Watch new pull requests', group: 'Runs', fmt: onOff, allowed: 'true | false' },
   [CHAT_SOURCE_BRANCH_ID]: { label: CHAT_SOURCE_BRANCH_SETTING, group: 'Runs', fmt: SOURCE_BRANCH.fmt, allowed: SOURCE_BRANCH.allowed },
+  [CHAT_SOURCE_BRANCH_FIXED_ID]: { label: CHAT_SOURCE_BRANCH_FIXED_LABEL, group: 'Runs', fmt: (v) => (v == null ? 'Default' : String(v)), allowed: 'a branch name, local or on the remote' },
   runUserClaudeSettings: { label: 'Runs load my Claude Code setup', group: 'Runs', fmt: onOff, allowed: 'true | false' },
   'memory.softBytesPerFile': { label: 'Memory: flag files above', group: 'Memory', fmt: bytes, allowed: 'a whole number of bytes' },
   'memory.maxBytesPerFile': { label: 'Memory: largest file', group: 'Memory', fmt: bytes, allowed: 'a whole number of bytes' },
@@ -454,11 +456,11 @@ export function createSettingsRegistry(deps = {}) {
     let project = null;
     if (scope === 'project') {
       project = await projectOf(t.projectKey);
-      if (!project) return { ok: false, code: 'CHANGED_SINCE', error: 'Changed since — the project is no longer registered' };
+      if (!project) return { ok: false, code: 'CHANGED_SINCE', error: 'Changed since: the project is no longer registered' };
     }
     let now;
     try { now = current(def, project); } catch (err) { return { ok: false, code: 'REVERT_FAILED', error: String((err && err.message) || err) }; }
-    if (!sameValue(now.unit, raw.after)) return { ok: false, code: 'CHANGED_SINCE', error: 'Changed since — not reverted' };
+    if (!sameValue(now.unit, raw.after)) return { ok: false, code: 'CHANGED_SINCE', error: 'Changed since: not reverted' };
     try { await write(def, project, raw.before ?? null); } catch (err) { return { ok: false, code: 'REVERT_FAILED', error: String((err && err.message) || err) }; }
     return { ok: true, notice: `Reverted: ${card.label}${scope === 'project' && t.title ? ` (${t.title})` : ''} back to ${card.before}` };
   }

@@ -220,29 +220,6 @@ test('stylesheet: the nav hide rules apply — a nav with nothing shown matches 
   assert.equal(hides(simpleHide), false, 'the Simple rule is for Simple only');
 });
 
-test('live, shaped run waiting: .rd-sheet is the hidden node, and the Live workflow card hides by its own rule', async () => {
-  const PLAN_Q = { id: 'plan-q-1', kind: 'plan', plan: { round: 1, file: 'plans/demo-plan.md', revisable: true, perspectives: ['ux'],
-    check: { ok: true, passed: 3, total: 4, items: [{ key: 'a', label: 'Has goals', pass: true }], grounding: [] } } };
-  const { screen } = await live(null, { run: { shaping: { perspectives: ['ux'], rounds: [], approved: null, savedTo: null }, pendingQuestion: PLAN_Q } });
-  const glance = screen.querySelector('.rd-glance');
-  assert.equal(glance.dataset.shaperWait, 'plan', 'the glance waits on the person');
-  const sheet = glance.querySelector(':scope > .rd-sheet');
-  const card = glance.querySelector(':scope > .rwf');
-  assert.ok(card && !sheet.contains(card), 'the Live workflow card is outside the sheet');
-  const cardWait = rulesOf('.rd-glance[data-shaper-wait] > .rwf');
-  assert.ok(cardWait.some((r) => /(^|;)\s*display:none\s*(;|$)/.test(r.body)), 'its own wait rule hides it');
-  assert.equal(card.matches(cardWait[0].sel), true, 'and it applies to the card while the glance waits');
-  delete glance.dataset.shaperWait;
-  assert.equal(card.matches(cardWait[0].sel), false, 'never once the run works again');
-  glance.dataset.shaperWait = 'plan';
-  assert.ok(sheet.contains(glance.querySelector('.rov-lead')), 'the Progress card hides with the sheet');
-  assert.ok(sheet.contains(glance.querySelector('.rov-pair')), 'and the pair');
-  assert.ok(sheet.contains(glance.querySelector('.rd-kv.rov-strip')), 'and the Details strip');
-  const wait = rulesOf('.rd-glance[data-shaper-wait] > .rd-sheet');
-  assert.ok(wait.some((r) => /(^|;)\s*display:none\s*(;|$)/.test(r.body)), 'the wait rule hides .rd-sheet');
-  noErrors();
-});
-
 // ── T9: the live screen ─────────────────────────────────────────────────────────────────────────────────────────────
 /** [id, label, value, href] of every Progress numeral. A value is the `data-text` of its dd, or of its link (Changes). */
 const numsOf = (screen) => [...screen.querySelectorAll('.rd-sheet.rov > .rov-lead > .rov-head > .rov-nums > .rov-num')].map((n) => {
@@ -279,10 +256,8 @@ test('live, page: Time and Cost are numerals and no .rd-stats is left', async ()
     ctx.window.__np.timerTick();
     assert.equal(time().dataset.text, '1m 24s', 'the tick moved it');
     assert.ok(time().querySelector(':scope > .rov-num-n') && time().querySelector(':scope > .rov-num-u'), 'still number and unit spans');
-    // The Cost tags cell is written with no tile row on the screen.
-    const tags = screen.querySelector('.rd-kv [data-fact="tags"]');
-    assert.equal(tags.hidden, false, 'syncFacts showed the row');
-    assert.ok(tags.querySelector(':scope > .rd-kv-v > .rd-cost-row'), 'the cell holds the chips');
+    // The tags are the tag line's, not a strip cell.
+    assert.equal(screen.querySelector('.rd-kv [data-fact="tags"], .rd-kv [data-fact="labels"]'), null);
     // A pause: the reason is the state line's; the card has no status block (D6).
     ctx.dispatch({ type: 'done', runId, status: 'paused', reason: 'cost_pipeline' });
     await ctx.settle(6);
@@ -290,18 +265,6 @@ test('live, page: Time and Cost are numerals and no .rd-stats is left', async ()
     assert.equal(screen.querySelector('.rd-sheet .run-status'), null, 'no status block on the run page');
   } finally { Date.now = realNow; }
 
-  // The rows are synced after the cell is written, on the very paint that writes it (I17): the route's first,
-  // synchronous paint shows the Cost tags row, before any later paint could sync it.
-  {
-    const ctx = await openLive();
-    const runId = app.uid('r');
-    helloRun(ctx, { runId, pipelineId: app.uid('p'), tags: ['team:core'] });
-    ctx.go(`running/${runId}`);
-    const row = liveScreen().querySelector('.rd-kv [data-fact="tags"]');
-    assert.ok(row.querySelector(':scope > .rd-kv-v > .rd-cost-row'), 'the first paint wrote the cell');
-    assert.equal(row.hidden, false, 'and showed its row');
-    await ctx.settle(8);
-  }
 
   // A legacy line (R1): the headline is the page model's word, with no sub and no tone.
   const legacy = await live({ status: 'running', stepper: CHOOSING, steps: [], active: [] });
@@ -365,24 +328,14 @@ test('saved, finished: Time, Cost and Changes are numerals', async () => {
     { workMode: 'folder', changes: counts(2, 1, 0) });
   assert.deepEqual(numsOf(folder.screen).at(-1), ['changes', 'Changes', '3 files', hash(folder.pid, 'changes')]);
 
-  // The Cost tags cell and its open editor survive a repaint (a History broadcast).
+  // The tag line survives a repaint (a History broadcast): one button, the chips kept.
   const tagged = await saved({ status: 'done', tags: ['team:web'] });
-  const cell = () => tagged.screen.querySelector('.rd-kv [data-fact="tags"] > .rd-kv-v');
-  assert.equal(cell().closest('.rd-kv-row').hidden, false);
-  const row = cell().querySelector(':scope > .rd-cost-row');
-  assert.deepEqual([...row.querySelectorAll(':scope > .tag-chip')].map((c) => c.textContent), ['team:web']);
-  row.querySelector('.hd-tags-edit').dispatchEvent(new tagged.ctx.window.Event('click', { bubbles: true }));
-  await app.settle(4);
-  const editor = cell().querySelector('.hd-tags-editor');
-  assert.ok(editor, 'the editor opened in the cell');
-  const word = tagged.screen.querySelector('.hd-meta > .hd-status-word');
+  const line = () => tagged.screen.querySelector('.tag-line');
+  assert.deepEqual([...line().querySelectorAll('.tag-kv')].map((c) => c.title), ['team:web']);
   tagged.ctx.box.rows = [{ ...tagged.rec, title: 'Renamed' }];
   app.dispatch({ type: 'pipelines-changed' });
   await app.settle(10);
-  assert.notEqual(tagged.screen.querySelector('.hd-meta > .hd-status-word'), word, 'the broadcast repainted the page (refreshHdFromRow)');
-  assert.equal(cell().querySelector(':scope > .rd-cost-row'), row, 'the cell kept its row');
-  assert.equal(cell().querySelector('.hd-tags-editor'), editor, 'and the open editor');
-  assert.ok(editor.isConnected);
+  assert.equal(line().querySelectorAll('.tag-line-btn').length, 1);
   noErrors();
 });
 
@@ -519,7 +472,7 @@ test('live, page: the anatomy of C1', async () => {
   const strip = sheet.querySelector(':scope > .rd-kv.rov-strip');
   assert.equal(strip.previousElementSibling, pair);
   assert.equal(strip.getAttribute('aria-label'), 'Details');
-  assert.deepEqual([...strip.children].map((c) => c.dataset.fact), ['labels', 'tags', 'group', 'sandbox', 'rerun'], 'no Project cell (run page restyle 09, S17)');
+  assert.deepEqual([...strip.children].map((c) => c.dataset.fact), ['group', 'sandbox', 'rerun'], 'no Project cell (run page restyle 09, S17)');
   const nav = sheet.querySelector(':scope > .rd-sheet-nav');
   assert.equal(nav.previousElementSibling, strip);
   assert.ok(nav.lastElementChild.matches('.hd-ov'), 'the short facts are the nav\'s last child');
@@ -541,7 +494,7 @@ test('live, page: the anatomy of C1', async () => {
   assert.ok(sMain.querySelector(':scope > .hd-base-check > .hd-base-members'), 'the base check keeps its list');
   assert.ok(sMain.querySelector(':scope > .rd-result.hd-result'));
   const sStrip = old.screen.querySelector('.hd-glance > .rd-sheet.rov > .rd-kv.rov-strip');
-  assert.deepEqual([...sStrip.children].map((c) => c.dataset.fact), ['labels', 'tags', 'group', 'sandbox', 'rerun', 'worktree']);
+  assert.deepEqual([...sStrip.children].map((c) => c.dataset.fact), ['group', 'sandbox', 'rerun', 'worktree']);
   assert.equal(old.screen.querySelector('.run-status'), null);
   assert.equal(sStrip.querySelector('[data-fact="sandbox"]').hidden, true, 'a saved Local run has no Sandbox cell either');
   noErrors();
@@ -556,7 +509,7 @@ test('saved, a No-project run keeps its strip', async () => {
   assert.equal(hide.length, 1);
   assert.ok(where.matches(hide[0].sel), 'the Where card matches its hide rule');
   const strip = screen.querySelector('.rd-kv.rov-strip');
-  assert.equal(strip.querySelector('[data-fact="tags"]').hidden, false, 'tags shows');
+  assert.equal(strip.querySelector('[data-fact="tags"]'), null, 'the strip has no tags cell');
   noErrors();
 });
 
@@ -951,14 +904,12 @@ test('saved, finished: the strip\'s cells, each with its label over its value an
     detail: { results: { summary: SUMMARY, keyThingsToCheck: [FINDING] }, skillMount: SKILLS, memory: MEMORY } });
   {
     const strip = screen.querySelector('.rd-sheet.rov > .rd-kv.rov-strip');
-    assert.deepEqual([...strip.children].map((c) => c.dataset.fact), ['labels', 'tags', 'group', 'sandbox', 'rerun', 'worktree']);
+    assert.deepEqual([...strip.children].map((c) => c.dataset.fact), ['group', 'sandbox', 'rerun', 'worktree']);
     // Each cell: the label (dt) first, the value (dd) after it, the control the dd's last element.
     const shown = [...strip.children].filter((c) => !c.hidden);
-    assert.deepEqual(shown.map((c) => c.dataset.fact), ['labels', 'tags', 'group', 'sandbox', 'worktree']);
+    assert.deepEqual(shown.map((c) => c.dataset.fact), ['group', 'sandbox', 'worktree']);
     for (const c of shown) assert.deepEqual([...c.children].map((x) => x.tagName), ['DT', 'DD'], c.dataset.fact);
     const last = (fact) => cellOf(strip, fact).querySelector('.rd-kv-v').querySelectorAll('button, a, .hint');
-    assert.ok([...last('labels')].at(-1).matches('.rd-labels-edit'), 'Labels: Add last');
-    assert.ok([...last('tags')].at(-1).matches('.hd-tags-edit'), 'Cost tags: Add last');
     // Group (Advanced): "None", then Add.
     const group = cellOf(strip, 'group').querySelector('.rd-kv-v');
     assert.deepEqual([...group.children].map((x) => x.className), ['rd-kv-none', 'btn btn-sm btn-quiet rd-group-add']);
@@ -1013,28 +964,6 @@ test('saved, finished: the strip\'s cells, each with its label over its value an
     assert.equal(wtOf().hidden, false, 'git back: the cell shows again');
     assert.equal(wtOf().querySelector('.rd-kv-v').firstChild.textContent, 'Released');
   } finally { delete app.document.documentElement.dataset.git; }
-  noErrors();
-});
-
-test('saved: a late /slice answer puts the facts shell first', async () => {
-  {
-    const hold = holder();
-    const SLICE = { featureId: 'feat_late', index: 2, owns: [], startsFrom: null, links: { waitsFor: [], neededBy: [] } };   // a slice, no Care run
-    const { screen } = await saved({ status: 'done' }, {}, { flags: { shaperSmallRuns: true },
-      detail: { results: { summary: SUMMARY, keyThingsToCheck: [FINDING] }, skillMount: SKILLS },
-      arms: (u) => (/\/api\/shape\/pipelines\/[^/]+\/slice$/.test(u) ? hold.gate.then(() => ok(SLICE)) : null) });
-    const side = screen.querySelector('.rd-sheet-nav > .hd-ov');
-    assert.equal(side.querySelector('.rd-run-facts'), null, 'no facts before the answer');
-    assert.ok(side.children.length >= 2, 'the findings and the skills are there first');
-    hold.release();
-    await app.settle(6);
-    const shell = side.firstElementChild;
-    assert.ok(shell.matches('.rov-card.rov-extra'), 'the facts shell leads');
-    assert.ok(shell.querySelector(':scope > .rd-run-facts:not([hidden])'));
-    const stop = shell.firstElementChild;
-    assert.equal(stop.nextElementSibling, shell.querySelector('.rd-run-facts'), 'the stop line\'s home, then the facts');
-    assert.equal(stop.hidden, true, 'no stop line: its home is hidden');
-  }
   noErrors();
 });
 
@@ -1389,11 +1318,16 @@ test('saved, open PR: failing checks show the Watch switch, which posts; a faile
   noErrors();
 });
 
+/** The chat that follows the saved run, as findFollowingThread reads it: the chat list, then that chat's run links
+ *  (the History row's pipeline). */
+const CHAT_LIST = '/api/ask/threads?limit=50';
+const followArm = (threadId) => (u, _o, box) => (u === CHAT_LIST ? ok({ threads: [{ id: threadId, runLinks: 1 }] })
+  : u === `/api/ask/threads/${threadId}` ? ok({ runLinks: ((box && box.rows) || []).map((r) => ({ pipelineId: r.id })) }) : null);
+
 test('saved, watch stopped: Ask for changes posts to the run\'s chat, then opens it', async () => {
   const stopped = { watching: true, status: 'needs-person', reason: 'cap', fixRuns: 2 };
-  const slice = (threadId) => (u) => (/^\/api\/shape\/pipelines\/[^/]+\/slice$/.test(u) ? ok({ threadId }) : null);
   const box = { watch: stopped, changes: 201 };
-  const arms = (u, o) => checksArm(box)(u) || slice('ask_0000abcd')(u)
+  const arms = (u, o, b) => checksArm(box)(u) || followArm('ask_0000abcd')(u, o, b)
     || (/^\/api\/ask\/threads\/ask_0000abcd\/changes$/.test(u)
       ? Promise.resolve({ ok: box.changes < 300, status: box.changes, json: async () => (box.changes < 300 ? { message: {} } : { error: 'a reply is still being written' }) }) : null);
   const { pid, screen } = await saved({ status: 'done' }, { pr: PR }, { arms, gh: true });
@@ -1445,13 +1379,13 @@ test('saved, watch stopped: Ask for changes posts to the run\'s chat, then opens
 
   // No chat follows the run: disabled, and the read is asked once across frames.
   const lone = await saved({ status: 'done' }, { pr: PR }, { arms: (u) => checksArm({ watch: stopped })(u)
-    || (/\/slice$/.test(u) ? Promise.resolve({ ok: false, status: 404, json: async () => ({ error: 'not a slice' }) }) : null), gh: true });
+    || (u === CHAT_LIST ? ok({ threads: [] }) : null), gh: true });
   const off = act(lone.screen, 'ask-changes');
   assert.equal(off.disabled, true);
   assert.equal(off.title, 'No chat follows this run');
   for (let i = 0; i < 3; i += 1) { app.dispatch({ type: 'pipelines-changed' }); await app.settle(6); }
-  const sliceReads = () => gets(new RegExp(`/api/shape/pipelines/${lone.pid}/slice$`)).length;
-  assert.equal(sliceReads(), 1, 'one slice read');
+  const sliceReads = () => gets(/^\/api\/ask\/threads\?limit=50$/).length;   // opening the page emptied app.calls
+  assert.equal(sliceReads(), 1, 'one read of the chat list');
   // Opening the run screen again asks again (a chat may follow it by now).
   app.go('new');
   await app.settle(4);
@@ -1464,7 +1398,7 @@ test('saved, watch stopped: Ask for changes posts to the run\'s chat, then opens
 test('saved, Ask for changes: half-typed words survive a History reload and a watch change', async () => {
   const stopped = { watching: true, status: 'needs-person', reason: 'cap', fixRuns: 1 };
   const box = { watch: stopped };
-  const arms = (u) => checksArm(box)(u) || (/\/slice$/.test(u) ? ok({ threadId: 'ask_0000abce' }) : null);
+  const arms = (u, o, b) => checksArm(box)(u) || followArm('ask_0000abce')(u, o, b);
   const { pid, screen } = await saved({ status: 'done' }, { pr: PR }, { arms, gh: true });
   click(act(screen, 'ask-changes'));
   const input = needOf(screen).querySelector('.ask-changes input');
@@ -1528,7 +1462,7 @@ test('saved, base conflict and no PR: a level change shows and hides the conflic
 test('saved, quiescent: a v2 run that drained without End says so in the row (case 16); the Overview has no note of its own', async () => {
   const quiet = await saved({ ...moment(7), status: 'done', endReached: false });
   assert.equal(needOf(quiet.screen).dataset.need, 'warnings');
-  assert.equal(needText(quiet.screen), 'finished at quiescence — End not reached');
+  assert.equal(needText(quiet.screen), 'finished at quiescence: End not reached');
   assert.equal(quiet.screen.querySelector('.hd-ov-note'), null, 'the quiescence note went into the row');
   const ended = await saved(moment(7));
   assert.notEqual(needOf(ended.screen).dataset.need, 'warnings', 'a run that reached End has no warning');

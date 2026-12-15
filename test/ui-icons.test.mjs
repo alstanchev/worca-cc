@@ -83,26 +83,21 @@ test('R-arch-6: scale (Compliance) and person (no role) are in the set, as the m
   }
 });
 
-test('R-po-1: the 8 role picker icons are distinct, in the set, and none is a Chat home pin or the Shaper pin icon', async () => {
-  const { ROLE_ICONS, NO_ROLE_ICON } = await import('../ui/public/chat/role-picker.mjs');
-  const { INTENTS } = await import('../ui/public/chat/intent.mjs');
-  const names = [...Object.values(ROLE_ICONS), NO_ROLE_ICON];
-  assert.deepEqual(names, ['briefcase', 'terminal', 'design', 'eye', 'shield', 'cloud', 'scale', 'person']);
-  for (const name of names) assert.ok(Object.hasOwn(ICONS, name), name);
-  assert.equal(new Set(names.map((n) => ICONS[n])).size, 8, 'distinct glyphs');
-  const pins = new Set([...Object.values(INTENTS).map((i) => i.icon), 'shape']);
-  for (const name of names) {
-    assert.ok(!pins.has(name), `${name} is a pin icon`);
-    assert.ok(![...pins].some((p) => ICONS[p] === ICONS[name]), `${name} draws a pin icon`);
-  }
-});
-
 test('no icon key is written twice (a later one would silently replace the earlier glyph)', () => {
   const src = readFileSync(new URL('../ui/public/icons.mjs', import.meta.url), 'utf8');
   const body = src.slice(src.indexOf('export const ICONS = Object.freeze({'), src.indexOf('});', src.indexOf('export const ICONS')));
   const keys = [...body.matchAll(/^ {2}(?:'([\w-]+)'|(\w+)):/gm)].map((m) => m[1] || m[2]);
   assert.ok(keys.length > 20);
   assert.deepEqual(keys.filter((k, i) => keys.indexOf(k) !== i), []);
+});
+
+test('target, book-open and file-check exist, are unique, and briefcase/cloud stay last', () => {
+  const keys = Object.keys(ICONS);
+  assert.deepEqual(keys.slice(-2), ['briefcase', 'cloud']);
+  for (const name of ['target', 'book-open', 'file-check']) assert.ok(Object.hasOwn(ICONS, name), name);
+  const others = Object.entries(ICONS).filter(([k]) => !['target', 'book-open', 'file-check'].includes(k)).map(([, v]) => v);
+  for (const name of ['target', 'book-open', 'file-check']) assert.ok(!others.includes(ICONS[name]), `${name} draws no other icon`);
+  assert.equal(new Set(['target', 'book-open', 'file-check'].map((n) => ICONS[n])).size, 3);
 });
 
 test('rotate-ccw is the canvas\'s round glyph (the run status line\'s round chip), unlike refresh', () => {
@@ -115,4 +110,10 @@ test('brain is the run page\'s Memory tab glyph (its More row): the canvas\'s ni
   assert.equal((ICONS.brain.match(/<path d="[^"]+"><\/path>/g) || []).length, 9);
   assert.match(ICONS.brain, /^(?:<path d="[^"]+"><\/path>)+$/);
   assert.deepEqual(Object.keys(ICONS).filter((n) => n !== 'brain' && ICONS[n] === ICONS.brain), []);
+});
+
+test('one tag glyph: Settings › Tags uses the same shapes as the tag icon', () => {
+  const html = readFileSync(new URL('../ui/public/settings/settings.html', import.meta.url), 'utf8');
+  const tab = html.match(/data-tab="tags"[^>]*>(.*?)<\/button>/s)[1];
+  assert.ok(tab.includes(ICONS.tag), 'the Tags tab draws ICONS.tag');
 });

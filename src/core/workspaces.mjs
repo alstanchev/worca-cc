@@ -924,7 +924,7 @@ export function memberRemoveImpact(mapDoc, overrides, key, { name = '', now = Da
 
   if (sharedNames.length) return raise('full', lead, '. A full re-scan is recommended so those uses get re-attributed.', true, signals);
   if (inCycle) return raise('full', lead, '. A full re-scan is recommended so uses that matched more than one member get matched again.', true, signals);
-  if (provider) return raise('full', `${lead}; ${andList(consumers)} used it`, '. A full re-scan is recommended so what they used from it is matched again — another member may provide it.', true, signals);
+  if (provider) return raise('full', `${lead}; ${andList(consumers)} used it`, '. A full re-scan is recommended so what they used from it is matched again; another member may provide it.', true, signals);
   if (hub) return raise('full', lead, '. A full re-scan is recommended so the map and its notes are rebuilt around the members left.', true, signals);
   if (live.length && ageDays !== null && ageDays > limits.staleDays) {
     return raise('full', `${lead}, and the map is ${ageDays} days old`, '. A full re-scan is recommended over re-writing notes from old edges.', true, signals);
@@ -1091,8 +1091,8 @@ export async function saveWorkspaceScanResult(id, { description = '', map = null
     prepare('UPDATE workspaces SET description = ?, map_json = ?, description_origin = ?, updated_at = ? WHERE id = ?')
       .run(text, mapDoc ? JSON.stringify(mapDoc) : null, 'generated', now, id);
     if (overrides !== cur.overrides) prepare('UPDATE workspaces SET map_overrides_json = ? WHERE id = ?').run(JSON.stringify(overrides), id);
-    // Lazily establish the pick of an EXISTING workspace that has none — finalize feeds this ONLY
-    // an explicitly-chosen pick (scan source 'explicit': the create wizard or the pick-a-model
+    // Lazily establish the pick of an EXISTING workspace that has none — finalize feeds this an explicitly-chosen or consented pick
+    // (scan source 'explicit': the create wizard or the pick-a-model
     // window), never a settings/default resolved snapshot, so a legacy (pre-v57) workspace never
     // silently locks the deployment default in. A stored pick is never overwritten; the CREATE path
     // keeps its own write (createWorkspace) — this param is simply not passed there. cur is re-read
@@ -1376,7 +1376,7 @@ export async function deleteWorkspace(id) {
   for (const memberRow of memberRows) {
     if (retainedWorkFor(memberRow)) {
       throw err(
-        `workspace has retained uncommitted work (pipeline ${memberRow.id}); recover or discard it first — ` +
+        `workspace has retained uncommitted work (pipeline ${memberRow.id}); recover or discard it first; ` +
         'and copy any retained-work*.patch out of the workspace store before deleting, deletion removes it',
         'RETAINED_WORKTREE',
       );

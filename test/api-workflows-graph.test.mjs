@@ -79,7 +79,7 @@ test('an invalid graph is 422 with the SHARED validator issues, byte for byte', 
   assert.deepEqual(r.body.errors, expected.errors);
   assert.deepEqual(r.body.warnings, expected.warnings);
   assert.equal(r.body.errors[0].code, 'V7', "the single-wire rule is what n_end.result's second wire trips");
-  assert.equal(prepare('SELECT count(*) AS n FROM workflows').get().n, 4, 'nothing was written (wf_presentation + wf_architecture_c4 + wf_promo_video seeds + the one GOOD save)');
+  assert.equal(prepare('SELECT count(*) AS n FROM workflows').get().n, 6, 'nothing was written (wf_presentation + wf_architecture_c4 + wf_promo_video + wf_build_plan + wf_plans seeds + the one GOOD save)');
 });
 
 test('a malformed nodes/wires entry is 422, never a 500 and never a written row', async () => {
@@ -96,7 +96,7 @@ test('a malformed nodes/wires entry is 422, never a 500 and never a written row'
   const nulled = await api('POST', '/api/workflows', { ...GOOD, name: 'Nulled', nodes: [null, ...GOOD.nodes] });
   assert.equal(nulled.status, 422);
   assert.ok(nulled.body.errors.some((e) => e.code === 'V1' && /nodes\[0\] must be an object \(got null\)/.test(e.message)));
-  assert.equal(prepare('SELECT count(*) AS n FROM workflows').get().n, 4, 'nothing was written (wf_presentation + wf_architecture_c4 + wf_promo_video seeds + the one GOOD save)');
+  assert.equal(prepare('SELECT count(*) AS n FROM workflows').get().n, 6, 'nothing was written (wf_presentation + wf_architecture_c4 + wf_promo_video + wf_build_plan + wf_plans seeds + the one GOOD save)');
 });
 
 test('a v2 save validates agent node config against the model catalog', async () => {
@@ -107,7 +107,7 @@ test('a v2 save validates agent node config against the model catalog', async ()
   const r = await api('POST', '/api/workflows', bad);
   assert.equal(r.status, 400);
   assert.equal(r.body.error, 'unknown model "nope"', 'the same text PATCH .../defaults returns');
-  assert.equal(prepare('SELECT count(*) AS n FROM workflows').get().n, 4, 'nothing was written (wf_presentation + wf_architecture_c4 + wf_promo_video seeds + the one GOOD save)');
+  assert.equal(prepare('SELECT count(*) AS n FROM workflows').get().n, 6, 'nothing was written (wf_presentation + wf_architecture_c4 + wf_promo_video + wf_build_plan + wf_plans seeds + the one GOOD save)');
 });
 
 test('GET /api/workflows/:id — 404 with the archive message', async () => {
@@ -120,7 +120,7 @@ test('GET /api/workflows/:id — 404 with the archive message', async () => {
   assert.match(gone.body.error, /was archived by the v2 upgrade \(v1 template, not runnable\)/);
   const ghost = await api('GET', '/api/workflows/wf_nope');
   assert.equal(ghost.status, 404);
-  assert.equal(ghost.body.error, 'unknown workflowId "wf_nope"');
+  assert.equal(ghost.body.error, 'The workflow "wf_nope" no longer exists. Pick another one.');
 });
 
 test('GET /api/workflows hides archived rows; ?archived=1 shows ONLY them', async () => {
@@ -203,7 +203,7 @@ test('POST /api/workflows refuses a name that slugs onto wf_default with a 422',
   for (const name of ['Default', '  dEfAuLt  ', 'default!!']) {
     const r = await api('POST', '/api/workflows', { ...GOOD, name });
     assert.equal(r.status, 422, `name ${JSON.stringify(name)}`);
-    assert.deepEqual(r.body, { error: 'the name "Default" is reserved — choose another name' });
+    assert.deepEqual(r.body, { error: 'the name "Default" is reserved; choose another name' });
     assert.equal(r.body.errors, undefined, 'no issues array: the dialog must render `error` verbatim');
   }
   assert.equal(prepare('SELECT COUNT(*) AS n FROM workflows').get().n, before, 'no row was written');
@@ -232,7 +232,7 @@ test('POST /api/workflows answers 409 when the MINTED id is already taken', asyn
   const clash = await api('POST', '/api/workflows', bigger);
   assert.equal(clash.status, 409);
   assert.deepEqual(clash.body, {
-    error: 'a pipeline with the id "wf_full-copy" already exists — choose another name',
+    error: 'a pipeline with the id "wf_full-copy" already exists; choose another name',
     id: 'wf_full-copy',
   });
   assert.equal(clash.body.errors, undefined, 'no issues array: the dialog renders `error` verbatim');
@@ -261,7 +261,7 @@ test('POST /api/workflows answers ONE V1 issue for an over-limit graph', async (
   assert.equal(r.body.error, 'invalid graph');
   assert.equal(r.body.errors.length, 1, `one issue, got ${r.body.errors.length}`);
   assert.equal(r.body.errors[0].code, 'V1');
-  assert.equal(r.body.errors[0].message, 'template has 503 nodes — the limit is 80');
+  assert.equal(r.body.errors[0].message, 'template has 503 nodes; the limit is 80');
   assert.deepEqual(r.body.warnings, []);
   assert.equal(prepare('SELECT COUNT(*) AS n FROM workflows WHERE id = ?').get('wf_too-big').n, 0);
 });

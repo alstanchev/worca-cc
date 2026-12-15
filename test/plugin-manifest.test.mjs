@@ -75,7 +75,7 @@ test('dataContractIssues + apiMismatch: v1 agents, templates and scripts are nam
       assert.deepEqual(issues.agentsV1, ['oldOne.meta.json']);
       assert.deepEqual(issues.workflowsV1, ['legacy.json']);
       const m = apiMismatch('>=1 <2', { ...issues, scriptsV1: [] }); // the agents + templates half
-      assert.equal(m.message, 'built for plugin API 1; this version of worca requires plugin API 3 for agents and pipeline templates \u2014 update or reinstall the plugin (1 agent(s), 1 template(s) ignored)');
+      assert.equal(m.message, 'built for plugin API 1; this version of worca requires plugin API 3 for agents and pipeline templates; update or reinstall the plugin (1 agent(s), 1 template(s) ignored)');
       assert.match(apiMismatch('', issues).message, /^built for plugin API an older version; /);
       // `message` is part of the payload (one canonical text, stamped by apiMismatch),
       // so the shape pin compares the counts WITHOUT it.
@@ -449,16 +449,16 @@ test('models: normalization (defaults, effort order, secret refs) + reserved env
       assert.equal(m.env.ANTHROPIC_BASE_URL, 'https://api.ds.example', 'legal keys kept');
       assert.deepEqual(m.env.ANTHROPIC_AUTH_TOKEN, { secret: 'ds-token' }, 'secret refs kept');
       const w = r.warnings.join('\n');
-      assert.match(w, /models\[0\] \("example-stable"\): env key "CLAUDE_CODE_SUBAGENT_MODEL" is reserved — ignored/);
-      assert.match(w, /env key "WORCA_MOCK" is reserved — ignored/);
+      assert.match(w, /models\[0\] \("example-stable"\): env key "CLAUDE_CODE_SUBAGENT_MODEL" is reserved; ignored/);
+      assert.match(w, /env key "WORCA_MOCK" is reserved; ignored/);
     } },
     { name: 'models: MCP registry env names (MCPSECRET_*, MCPCHILD_*, any case) are dropped with a warning', run: () => {
       const r = normalizeManifest({ name: 'p', modelSecrets: SECRETS,
         models: [MODEL({ env: { ...MODEL().env, MCPSECRET_A41C6F76: 'x', McpChild_PATH: '/p' } })] });
       assert.equal(r.ok, true, r.ok ? '' : r.errors.join('\n'));
       assert.deepEqual(Object.keys(r.manifest.models[0].env), ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN']);
-      assert.match(r.warnings.join('\n'), /env key "MCPSECRET_A41C6F76" is reserved — ignored/);
-      assert.match(r.warnings.join('\n'), /env key "McpChild_PATH" is reserved — ignored/);
+      assert.match(r.warnings.join('\n'), /env key "MCPSECRET_A41C6F76" is reserved; ignored/);
+      assert.match(r.warnings.join('\n'), /env key "McpChild_PATH" is reserved; ignored/);
     } },
   ]);
 });
@@ -517,8 +517,8 @@ test('v1-shaped data: ERROR when the range admits API 3 or --strict, WARN otherw
   };
   const strictDir = mkPluginDir({ ...files, 'worca-cc-plugin.json': JSON.stringify({ name: 'p', engines: { 'worca-cc-api': '>=3 <4' } }) });
   const hard = validatePluginDir(strictDir);
-  assert.ok(errs(hard).includes('agents/old.meta.json: not a meta v2 sidecar (declare "metaVersion": 2 with typed inputs/outputs) \u2014 plugin API 3 no longer reads channel sidecars'));
-  assert.ok(errs(hard).includes('workflows/legacy.json: not a version-2 graph template (nodes/wires) \u2014 port the "steps" pipeline'));
+  assert.ok(errs(hard).includes('agents/old.meta.json: not a meta v2 sidecar (declare "metaVersion": 2 with typed inputs/outputs); plugin API 3 no longer reads channel sidecars'));
+  assert.ok(errs(hard).includes('workflows/legacy.json: not a version-2 graph template (nodes/wires); port the "steps" pipeline'));
   assert.equal(hard.ok, false);
   // API 4 (ask forms) leaves the data contract at API 3: every range that admits
   // API 3 or better keeps v1-shaped data a hard error.
@@ -703,7 +703,7 @@ test('a template referencing a GATED-OUT sidecar reports ONE cause at the data l
 
   const hard = validatePluginDir(mkPluginDir(V1_MIXED('>=3 <4')));
   assert.deepEqual(errs(hard), [
-    'agents/helper.meta.json: not a meta v2 sidecar (declare "metaVersion": 2 with typed inputs/outputs) — plugin API 3 no longer reads channel sidecars',
+    'agents/helper.meta.json: not a meta v2 sidecar (declare "metaVersion": 2 with typed inputs/outputs); plugin API 3 no longer reads channel sidecars',
     'workflows/flow.json: references agent key "helper" whose sidecar is not a valid meta v2 sidecar',
   ], 'the real cause plus its consequence — no derived V4/V20/V21');
   assert.equal(hard.ok, false);
@@ -825,7 +825,9 @@ test('models: a Codex model names its engine, takes Codex efforts and refuses ro
   const [a, b] = ok.manifest.models;
   assert.equal(a.engine, 'codex');
   assert.deepEqual(a.efforts, ['low', 'high'], 'Codex effort order');
-  assert.deepEqual(b.efforts, ['minimal', 'low', 'medium', 'high'], 'absent efforts -> the full Codex set');
+  assert.deepEqual(b.efforts, ['minimal', 'low', 'medium', 'high'], 'absent efforts -> the four Codex defaults');
+  const all = normalizeManifest({ name: 'p', models: [{ id: 'cx', engine: 'codex', efforts: ['ultra', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] }] });
+  assert.deepEqual(all.manifest.models[0].efforts, ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'], 'all seven, named: kept');
   const claude = normalizeManifest({ name: 'p', models: [{ id: 'bare' }] });
   assert.equal('engine' in claude.manifest.models[0], false, 'a Claude model carries no engine key');
   const env = normalizeManifest({ name: 'p', models: [{ id: 'cx', engine: 'codex', env: { ANTHROPIC_BASE_URL: 'https://x' } }] });
@@ -845,7 +847,7 @@ test('models: a Codex model names its engine, takes Codex efforts and refuses ro
   assert.ok(gsEnv.errors.some((e) => /a goose model takes no env/.test(e)), JSON.stringify(gsEnv.errors));
   const gsId = normalizeManifest({ name: 'p', models: [{ id: 'bare', engine: 'goose' }] });
   assert.ok(gsId.errors.some((e) => /a goose model id is provider\/model/.test(e)), JSON.stringify(gsId.errors));
-  for (const [engine, efforts] of [['gemini', ['low', 'medium', 'high']], ['qwen', ['low', 'medium', 'high', 'xhigh', 'max']]]) {
+  for (const [engine, efforts] of [['gemini', ['none', 'low', 'medium', 'high', 'xhigh', 'max']], ['qwen', ['low', 'medium', 'high', 'xhigh', 'max']]]) {
     const ok = normalizeManifest({ name: 'p', models: [{ id: 'g', engine }] });
     assert.deepEqual(ok.manifest.models[0], { id: 'g', label: 'g', engine, efforts });
     const withEnv = normalizeManifest({ name: 'p', models: [{ id: 'g', engine, env: { X: '1' } }] });
@@ -863,8 +865,8 @@ test('models: a Codex model names its engine, takes Codex efforts and refuses ro
   assert.ok(ocEnv.errors.some((e) => /an opencode model takes no env/.test(e)), JSON.stringify(ocEnv.errors));
   const ocId = normalizeManifest({ name: 'p', models: [{ id: 'bare', engine: 'opencode' }] });
   assert.ok(ocId.errors.some((e) => /an opencode model id is provider\/model/.test(e)), JSON.stringify(ocId.errors));
-  const eff = normalizeManifest({ name: 'p', models: [{ id: 'cx', engine: 'codex', efforts: ['max'] }] });
-  assert.ok(eff.errors.some((e) => /unknown effort "max" — must be one of minimal \| low \| medium \| high/.test(e)), JSON.stringify(eff.errors));
+  const eff = normalizeManifest({ name: 'p', models: [{ id: 'cx', engine: 'codex', efforts: ['none'] }] });
+  assert.ok(eff.errors.some((e) => /unknown effort "none"; must be one of minimal \| low \| medium \| high \| xhigh \| max \| ultra/.test(e)), JSON.stringify(eff.errors));
 });
 
 test('configSchema `advanced` folds an optional field: a boolean, no warning; the bundled chat plugins mark their tuning fields', () => {

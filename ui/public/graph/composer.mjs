@@ -42,10 +42,8 @@ export const UNDO_LIMIT = 50;
 export const RESERVED_WORKFLOW_ID = 'wf_default';
 /** Every built-in the server lists and refuses to delete: wf_default, wf_lean_build + the Memory defragment
  *  workflow. The Library offers them only as templates (#1127); loaded in place, Save is Save-a-copy. wf_auto never reaches the composer. */
-export const RESERVED_WORKFLOW_IDS = new Set([RESERVED_WORKFLOW_ID, 'wf_lean_build', 'wf_memory_defrag', 'wf_shape', 'wf_shape_ux']);
-/** Shaper's requirements-stage ids, apart from the list above (whose members are pinned): open read-only too. */
-export const SHAPE_REQ_WORKFLOW_IDS = new Set(['wf_shape_req', 'wf_shape_ux_req', 'wf_shape_slice_req', 'wf_shape_ux_slice_req']);
-export const isReservedWorkflowId = (id) => RESERVED_WORKFLOW_IDS.has(id) || SHAPE_REQ_WORKFLOW_IDS.has(id);
+export const RESERVED_WORKFLOW_IDS = new Set([RESERVED_WORKFLOW_ID, 'wf_lean_build', 'wf_memory_defrag']);
+export const isReservedWorkflowId = (id) => RESERVED_WORKFLOW_IDS.has(id);
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 /** 'plugin:demo-plug' -> 'demo-plug'; anything else -> ''. `origin` is a row
@@ -1009,6 +1007,18 @@ export function createComposer(hostEls, { doc = globalThis.document, api, raf = 
       commit(name, () => {
         if (ev.target.value !== '' && Number.isFinite(secs) && secs >= 1) node.config.timeoutMs = Math.round(secs * 1000);
         else delete node.config.timeoutMs;
+      });
+      paintInspector();
+      return;
+    }
+    if (node.kind === 'agent' && (name === 'timeLimitMinutes' || name === 'idleLimitMinutes')) {
+      // Empty clears the limit. Plain decimal text is stored as a number, even 0 or negative; other text (hex, an
+      // exponent, a comma) stays as typed: an invalid value stays in the draft, so V23 names it, Save stays disabled
+      // and the repaint shows the message.
+      const raw = ev.target.value.trim();
+      commit(name, () => {
+        if (raw === '') delete node.config[name];
+        else node.config[name] = /^-?\d*\.?\d+$/.test(raw) ? Number(raw) : raw;
       });
       paintInspector();
       return;

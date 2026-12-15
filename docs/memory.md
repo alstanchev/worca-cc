@@ -27,9 +27,9 @@ In the project's **Memory** tab, **Notes | Team** switches between the two
 views. The **Team** view has a **Local · Team · Both** choice for which memory
 runs and chats load:
 
-- **Local** — this machine's notes only (team memory is off).
-- **Team** — the team's notes only.
-- **Both** — the team's notes and yours. Your note wins over the team's note
+- **Local**: this machine's notes only (team memory is off).
+- **Team**: the team's notes only.
+- **Both**: the team's notes and yours. Your note wins over the team's note
   of the same name.
 
 Each note carries a state: **Local only**, **Shared**, **Team only**,
@@ -135,9 +135,9 @@ to see what it replaces.
 
 ## Defragment
 
-Notes pile up. The health card at the top of a scope shows a badge — **No
+Notes pile up. The health card at the top of a scope shows a badge (**No
 memory yet**, **Healthy**, **Defragment due**, **Defragment overdue** or
-**Writes failing** — with the file count and the writes since the last
+**Writes failing**) with the file count and the writes since the last
 defragment. Click **Defragment** to merge duplicate topics, split overgrown
 files, drop stale rules and tighten the one-line descriptions.
 
@@ -149,12 +149,18 @@ can also start it from the New run page with the **Memory defragment** workflow
 and its **Memory scope** control: **Global** or **Project**. That control shows at
 Expert; below Expert the run uses Global.
 
+The **▾** beside **Defragment** offers **Schedule…**. It opens the New schedule dialog
+set to Memory defragment and this scope (and, for global memory, the project it runs
+on), weekly on Monday at 09:00 to start with; change the time before you press
+**Schedule**. It is offered while a defragment runs too: the schedule starts its
+runs later.
+
 The model every defragment run uses is a helper job: change it under **Models ›
 Jobs › Helper jobs** for an engine that has that job, or under **Roles** for the others (see [models.md](models.md)).
 
 ## Related
 
-- [ui-levels.md](ui-levels.md) — which controls show at which level.
-- [models.md](models.md) — the model a defragment run uses.
-- [runs.md](runs.md) — what a run is, and how to open it.
-- [storage.md](storage.md) — where Worca keeps memory on disk.
+- [ui-levels.md](ui-levels.md): which controls show at which level.
+- [models.md](models.md): the model a defragment run uses.
+- [runs.md](runs.md): what a run is, and how to open it.
+- [storage.md](storage.md): where Worca keeps memory on disk.

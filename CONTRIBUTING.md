@@ -10,7 +10,7 @@ Everyone taking part in this project is expected to follow the
 [Code of Conduct](CODE_OF_CONDUCT.md). Report unacceptable behavior to
 [conduct@worca.dev](mailto:conduct@worca.dev).
 
-> Just want to **use** Worca? You don't need this repo at all — install it from
+> Just want to **use** Worca? You don't need this repo at all; install it from
 > npm as described in the [install guide](docs/install.md).
 
 ## The two branch lines
@@ -22,17 +22,17 @@ This repository hosts two product lines that **never converge**:
 | `dev` (default) | Worca 1.x | Pure Node.js | [`@worca/app`](https://www.npmjs.com/package/@worca/app) |
 | `master` | worca-cc 0.x | Python + Node dashboard | `worca-cc` (PyPI), `@worca/ui` (npm) |
 
-**All new contributions target `dev`.** Nothing is ported between the lines —
+**All new contributions target `dev`.** Nothing is ported between the lines;
 don't cherry-pick commits, skills, or docs across them.
 
 ## Development setup
 
 Requirements:
 
-- **Node.js >= 22.19.0** — required by the built-in `node:sqlite` store and undici 8. Run
+- **Node.js >= 22.19.0**: required by the built-in `node:sqlite` store and undici 8. Run
   `nvm use` to pick up the bundled `.nvmrc` (Node 24): CI, the release and the Docker image all run
   that major, and CI's fast tests also run the exact floor and the newest LTS.
-- The **`claude` CLI** on your `PATH` — only for real (non-mock) pipeline runs.
+- The **`claude` CLI** on your `PATH`; only for real (non-mock) pipeline runs.
   Everything else, including the full test suite, works without it.
 
 ```bash
@@ -55,7 +55,7 @@ npm run cli -- --project <dir> --prompt "<task>"   # CLI pipeline run
 
 Development state stays out of your real Worca home: set `WORCA_HOME` to point
 the SQLite database and artifact store at a throwaway directory (the test and
-smoke scripts already do this — `.worca-cc-test` / `.worca-cc-smoke`).
+smoke scripts already do this: `.worca-cc-test` / `.worca-cc-smoke`).
 
 ### Trying a change a Worca run made
 
@@ -81,7 +81,7 @@ database and runs its startup sweeps against your real runs. To commit fixes on
 
 ## Mock mode
 
-The whole pipeline runs **fully offline** — no `claude` spawn, no tokens — with
+The whole pipeline runs **fully offline** (no `claude` spawn, no tokens) with
 a deterministic mock that still produces real artifact files:
 
 ```bash
@@ -112,6 +112,34 @@ skips the wait. A suite is stopped after 60 minutes
 environment, Settings › Runs › Machine load) lowers that. Timing-budget tests
 stretch their budgets by the machine's load locally (`test/helpers/load-budget.mjs`);
 CI keeps them strict.
+
+### Watch a suite's progress
+
+Two optional switches for a local suite run (`npm test`, one tier or one shard; never a file list, never CI).
+Set them for one run or in your shell profile:
+
+- `WORCA_TEST_PROGRESS=1` keeps a small progress file while the suite runs, for a status line to show:
+  `worca tests 62% ▓▓▓▓▓▓░░░░ 19,840/~32,114 1 failed ~4m left`
+- `WORCA_TEST_NOTIFY=1` shows a macOS notification when the suite ends, with a sound if it failed. macOS lists it
+  under Script Editor: if none appears, allow that app in System Settings › Notifications.
+
+To see progress in Claude Code, copy `tools/statusline-test-progress.sh` into your own status line script and follow
+its first lines. It is a copy on purpose: your script never calls anything in this repository. Add
+`"refreshInterval": 2` to `statusLine` in `~/.claude/settings.json`, or the line only moves when the chat does. When the
+copy is out of date the line says `tests: update the status line snippet`: paste the current one over it.
+
+The percentage weighs each file by its time in `test/timings.json`, and the time left follows this run's own pace. The
+total is the test count of your earlier runs (`~/.cache/worca-tests/counts.json`), corrected as files finish, so your
+first run shows no total.
+
+Any project's test runner can show up in the same line. It writes `/tmp/test-progress-<uid>/<pid>.json` (in a folder
+only you can write to), at least once every two minutes, and removes it at the end:
+
+```json
+{"v":1,"label":"worca","pid":4242,"percent":62,"done":19840,"total":32114,"failed":1,"etaSec":240,"updatedAt":1797150000000}
+```
+
+`updatedAt` is in milliseconds; `total` and `etaSec` may be `null`. `WORCA_TEST_PROGRESS_DIR` moves the folder.
 
 CI runs on every pull request and every push to `dev`: the fast tier on every code change,
 the slow tier when the change touches what it exercises (`test/tiers.json`;
@@ -259,7 +287,7 @@ pipeline agent behavior belong in `agents/`.
 
 ## UI levels
 
-The web UI has an interface mode — **Simple**, **Advanced**, **Expert** — that
+The web UI has an interface mode (**Simple**, **Advanced**, **Expert**) that
 decides how much is on screen. Anything you add to `ui/public/` that a user can
 see needs a level. [`docs/ui-levels.md`](docs/ui-levels.md) has the questions
 that decide it, the few rules the mode never breaks (a blocking prompt is never
@@ -282,12 +310,12 @@ graduate and remove one: [`docs/feature-flags.md`](docs/feature-flags.md).
   `Closes #123`, or `Refs #123` when the issue should stay open. No issue yet? Open one
   and say what the change is for. The **Linked issue** check fails without it, and it is required to merge; a
   maintainer can add the `no-issue` label for a PR that needs none (a typo fix, a release).
-- Area labels (`area:chat`, `area:runs`, `area:shaper`, …) are added automatically from the
+- Area labels (`area:chat`, `area:runs`, `area:requirements`, …) are added automatically from the
   feature folders the PR touches. The mapping is the `AREAS` list in
   [`.github/scripts/pr-context.cjs`](.github/scripts/pr-context.cjs).
 - Branch from `dev`, open the PR with **base `dev`**.
 - PRs are integrated with **merge commits** (no squash, no rebase-merge).
-- Once a PR is under review, **never rebase or force-push it** — reviewers'
+- Once a PR is under review, **never rebase or force-push it**, reviewers'
   context must stay valid. To pick up newer `dev`, **merge `dev` into your
   branch** instead.
 - Stacked PRs are fine: base the child PR on the parent's branch

@@ -373,7 +373,7 @@ const CATALOG_NO_CLAUDE = { ...CATALOG, askEngine: 'codex', default: CATALOG.def
 const CLAUDE_CHAT = { thread: { model: 'claude-opus-5-5', effort: 'high', engine: 'claude' }, messages: [
   { id: 'askm_u0000001', seq: 1, role: 'user', text: 'hi', blocks: [] },
   { id: 'askm_00000001', seq: 2, role: 'assistant', text: 'yo', blocks: [], status: 'done', model: 'claude-opus-5-5', effort: 'high', engine: 'claude' }] };
-const ALL_ENGINES = ['claude', 'codex', 'copilot', 'gemini', 'goose', 'opencode', 'qwen'];
+const ALL_ENGINES = ['claude', 'codex', 'copilot', 'goose', 'opencode', 'qwen'];
 
 test('Claude Code not installed: a new chat starts on an installed engine; Claude sits under More harnesses and opens Connect Claude Code', async () => {
   const { storage } = makePanel({ fetchHandler: handler() });
@@ -444,7 +444,7 @@ test('no harness installed: the button says "Set up a harness", and its menu is 
   assert.equal(one.doc.querySelector('.ask-model-btn-label').textContent, 'Set up a harness');
   modelBtn(one).click(); await one.tick();
   assert.deepEqual(harnessRows(one), ['Goose (beta)']);
-  assert.equal(missingRows(one).length, 6);
+  assert.equal(missingRows(one).length, 5);
 });
 
 test('Claude Code not installed: a chat already on Claude keeps its model, flagged, its section led by "Set up Claude Code"', async () => {
@@ -498,7 +498,7 @@ test('declining the switch sends no commit and keeps the engine', async () => {
 
 test('a refused switch keeps the chat on its engine and says why', async () => {
   const posts = [];
-  const ctx = await openCodexChat({ fetchHandler: switchHandler({ posts, refuse: { error: 'Claude Code is not signed in — run claude, then /login', code: 'claude-signed-out' } }) });
+  const ctx = await openCodexChat({ fetchHandler: switchHandler({ posts, refuse: { error: 'Claude Code is not signed in; run claude, then /login', code: 'claude-signed-out' } }) });
   ctx.doc.getElementById('toasts')?.replaceChildren();
   modelBtn(ctx).click(); await ctx.tick();
   row(ctx, 'Opus 5.5').click();
@@ -605,7 +605,7 @@ test('the menu: an engine\'s heading, its row and its More harnesses row lead wi
   assert.equal(codexRow.textContent.replace(/›$/, ''), 'OpenAI Codex (beta)', 'the mark adds no text');
   assert.equal(srcOf(row(ctx, 'Opus 5.5')), null, 'a model row carries no mark');
   pop.querySelector('[data-ask-more-harnesses]').click(); await ctx.tick();
-  assert.deepEqual([...pop.querySelectorAll('[data-ask-harness]')].map(srcOf), ['geminicli-color.svg', 'goose.svg', 'opencode.svg', 'qwen-color.svg']);
+  assert.deepEqual([...pop.querySelectorAll('[data-ask-harness]')].map(srcOf), ['goose.svg', 'opencode.svg', 'qwen-color.svg']);
   pop.querySelector('[data-ask-harness="goose"] .mdl-mark img').dispatchEvent(new ctx.window.Event('error'));
   assert.equal(srcOf(pop.querySelector('[data-ask-harness="goose"]')), null, 'no broken image box');
   assert.equal(pop.querySelector('[data-ask-harness="goose"]').textContent.replace(/›$/, ''), 'Goose (beta)');
@@ -768,7 +768,7 @@ test('More harnesses: one row lists the chat engines with no models; each opens 
   assert.equal(more.textContent.replace(/›$/, ''), 'More harnesses');
   more.click(); await ctx.tick();
   assert.equal(ctx.doc.querySelector('.ask-pop-model [data-ask-pane-back]').textContent, '‹ More harnesses');
-  assert.deepEqual(harnessRows(ctx), ['Gemini CLI (beta)', 'Goose (beta)', 'OpenCode (beta)', 'Qwen Code (beta)']);
+  assert.deepEqual(harnessRows(ctx), ['Goose (beta)', 'OpenCode (beta)', 'Qwen Code (beta)']);
   assert.deepEqual(names(ctx), [], 'the pane lists harnesses, never a model');
   ctx.doc.querySelector('.ask-pop-model [data-ask-harness="opencode"]').click(); await ctx.tick();
   assert.deepEqual(added, ['opencode'], 'the row opens Add model on the harness');
@@ -776,8 +776,8 @@ test('More harnesses: one row lists the chat engines with no models; each opens 
 });
 
 test('More harnesses: an engine not installed here sits at the foot, tagged, and opens its setup docs with no dialog host', async () => {
-  const notReady = { gemini: 'Gemini CLI is not installed.', qwen: 'Qwen Code is not installed.' };
-  const setupDocs = { gemini: 'https://docs.example.test/gemini', qwen: 'https://docs.example.test/qwen' };
+  const notReady = { goose: 'Goose is not installed.', qwen: 'Qwen Code is not installed.' };
+  const setupDocs = { goose: 'https://docs.example.test/goose', qwen: 'https://docs.example.test/qwen' };
   const added = [];
   const ctx = makePanel({ fetchHandler: handler({ catalog: { ...CATALOG, notReady, setupDocs } }), deps: { openAddModel: (e) => added.push(e) } });
   const opened = [];
@@ -785,23 +785,23 @@ test('More harnesses: an engine not installed here sits at the foot, tagged, and
   ctx.panel.open(); await ctx.tick(); await ctx.tick();
   ctx.doc.querySelector('[data-ask-model-btn]').click(); await ctx.tick();
   ctx.doc.querySelector('.ask-pop-model [data-ask-more-harnesses]').click(); await ctx.tick();
-  assert.deepEqual(harnessRows(ctx), ['Goose (beta)', 'OpenCode (beta)'], 'the installed ones first, as before');
-  assert.deepEqual(missingRows(ctx), ['Gemini CLI (beta)not installed↗', 'Qwen Code (beta)not installed↗']);
-  const gemini = ctx.doc.querySelector('.ask-pop-model [data-ask-harness="gemini"]');
-  assert.ok(gemini.classList.contains('is-missing'));
-  assert.equal(gemini.querySelector('.ask-pop-row-value').textContent, 'not installed', 'a quiet value, not a chip');
-  assert.equal(gemini.querySelector('.ask-model-tag'), null);
-  assert.equal(gemini.title, 'Gemini CLI is not installed. Opens its setup docs.');
-  assert.ok(gemini.previousElementSibling.classList.contains('ask-pop-divider'), 'a divider sets them apart');
-  gemini.click(); await ctx.tick();
-  assert.deepEqual(opened, [['https://docs.example.test/gemini', '_blank', 'noopener']]);
+  assert.deepEqual(harnessRows(ctx), ['OpenCode (beta)'], 'the installed ones first, as before');
+  assert.deepEqual(missingRows(ctx), ['Goose (beta)not installed↗', 'Qwen Code (beta)not installed↗']);
+  const goose = ctx.doc.querySelector('.ask-pop-model [data-ask-harness="goose"]');
+  assert.ok(goose.classList.contains('is-missing'));
+  assert.equal(goose.querySelector('.ask-pop-row-value').textContent, 'not installed', 'a quiet value, not a chip');
+  assert.equal(goose.querySelector('.ask-model-tag'), null);
+  assert.equal(goose.title, 'Goose is not installed. Opens its setup docs.');
+  assert.ok(goose.previousElementSibling.classList.contains('ask-pop-divider'), 'a divider sets them apart');
+  goose.click(); await ctx.tick();
+  assert.deepEqual(opened, [['https://docs.example.test/goose', '_blank', 'noopener']]);
   assert.deepEqual(added, [], 'not Add model: a model added there would never be offered');
   assert.equal(ctx.doc.querySelector('.ask-pop-model'), null, 'the menu closes');
 });
 
 test('More harnesses: with a dialog host, an engine not installed here opens Connect <engine>, never its docs', async () => {
-  const notReady = { gemini: 'Gemini CLI is not installed.', qwen: 'Qwen Code is not installed.' };
-  const setupDocs = { gemini: 'https://docs.example.test/gemini', qwen: 'https://docs.example.test/qwen' };
+  const notReady = { goose: 'Goose is not installed.', qwen: 'Qwen Code is not installed.' };
+  const setupDocs = { goose: 'https://docs.example.test/goose', qwen: 'https://docs.example.test/qwen' };
   const setups = [];
   const ctx = makePanel({ fetchHandler: handler({ catalog: { ...CATALOG, notReady, setupDocs } }), deps: { openAddModel: () => {}, openEngineSetup: (e) => { setups.push(e); } } });
   const opened = [];
@@ -809,7 +809,7 @@ test('More harnesses: with a dialog host, an engine not installed here opens Con
   ctx.panel.open(); await ctx.tick(); await ctx.tick();
   ctx.doc.querySelector('[data-ask-model-btn]').click(); await ctx.tick();
   ctx.doc.querySelector('.ask-pop-model [data-ask-more-harnesses]').click(); await ctx.tick();
-  assert.deepEqual(missingRows(ctx), ['Gemini CLI (beta)not installed›', 'Qwen Code (beta)not installed›']);
+  assert.deepEqual(missingRows(ctx), ['Goose (beta)not installed›', 'Qwen Code (beta)not installed›']);
   const qwen = ctx.doc.querySelector('.ask-pop-model [data-ask-harness="qwen"]');
   assert.equal(qwen.title, 'Qwen Code is not installed. Opens Connect Qwen Code.');
   qwen.click(); await ctx.tick();
@@ -819,7 +819,7 @@ test('More harnesses: with a dialog host, an engine not installed here opens Con
 });
 
 test('More harnesses: with no other engine installed the row stays and lists them all, with or without Add model', async () => {
-  const notReady = Object.fromEntries(['codex', 'copilot', 'gemini', 'goose', 'opencode', 'qwen'].map((e) => [e, `${e} is not installed.`]));
+  const notReady = Object.fromEntries(['codex', 'copilot', 'goose', 'opencode', 'qwen'].map((e) => [e, `${e} is not installed.`]));
   const setupDocs = Object.fromEntries(Object.keys(notReady).map((e) => [e, `https://docs.example.test/${e}`]));
   const none = makePanel({ fetchHandler: handler({ catalog: { ...CATALOG, notReady, setupDocs } }), deps: { openAddModel: () => {} } });
   none.panel.open(); await none.tick(); await none.tick();
@@ -828,7 +828,7 @@ test('More harnesses: with no other engine installed the row stays and lists the
   none.doc.querySelector('.ask-pop-model [data-ask-more-harnesses]').click(); await none.tick();
   assert.deepEqual(harnessRows(none), []);
   assert.deepEqual([...none.doc.querySelectorAll('.ask-pop-model [data-ask-harness-missing]')].map((n) => n.dataset.askHarness),
-    ['codex', 'copilot', 'gemini', 'goose', 'opencode', 'qwen']);
+    ['codex', 'copilot', 'goose', 'opencode', 'qwen']);
   assert.equal(none.doc.querySelector('.ask-pop-model [data-ask-harness-missing]').previousElementSibling.classList.contains('ask-pop-divider'), true,
     'only the back row\'s divider above: none between lists when nothing is installed');
   const bare = makePanel({ fetchHandler: handler({ catalog: { ...CATALOG, notReady, setupDocs } }) });
@@ -848,4 +848,63 @@ test('More harnesses: back returns to the models; the row is left out when Add m
   bare.panel.open(); await bare.tick(); await bare.tick();
   bare.doc.querySelector('[data-ask-model-btn]').click(); await bare.tick();
   assert.equal(bare.doc.querySelector('.ask-pop-model [data-ask-more-harnesses]'), null);
+});
+
+// A model its engine's chat cannot take (catalog `unavailable`: OpenCode Zen's free models) shows greyed out with the
+// reason: under its harness in More harnesses while the engine has no model a chat can take, else in the engine's section.
+const ZEN_WHY = "OpenCode Zen's free models refuse a request without the shell, and a chat has none";
+const ZEN_SHORT = "Needs a shell tool, which a chat doesn't have";
+const ZEN = { id: 'opencode/deepseek-v4.1-flash-free', label: 'deepseek-v4.1-flash-free (OpenCode)', engine: 'opencode', reason: ZEN_WHY, short: ZEN_SHORT };
+const unavailableRows = (ctx) => [...ctx.doc.querySelectorAll('.ask-pop-model [data-ask-unavailable]')];
+
+test('an unavailable model sits greyed out under its harness in More harnesses, with the reason, and picks nothing', async () => {
+  const added = [];
+  const ctx = makePanel({ fetchHandler: handler({ catalog: { ...CATALOG, unavailable: [ZEN] } }), deps: { openAddModel: (e) => added.push(e) } });
+  ctx.panel.open(); await ctx.tick(); await ctx.tick();
+  modelBtn(ctx).click(); await ctx.tick();
+  assert.deepEqual(unavailableRows(ctx), [], 'not in the main pane: OpenCode has no section');
+  ctx.doc.querySelector('.ask-pop-model [data-ask-more-harnesses]').click(); await ctx.tick();
+  assert.deepEqual(harnessRows(ctx), ['Goose (beta)', 'OpenCode (beta)', 'Qwen Code (beta)'], 'OpenCode still opens Add model');
+  const [row] = unavailableRows(ctx);
+  assert.equal(row.dataset.askUnavailable, ZEN.id);
+  assert.equal(row.disabled, true);
+  assert.ok(row.classList.contains('is-unavailable'));
+  assert.equal(row.previousElementSibling.dataset.askHarness, 'opencode', 'right under its harness');
+  assert.equal(row.querySelector('.ask-model-name').textContent, ZEN.label);
+  assert.equal(row.querySelector('.ask-model-why').textContent, ZEN_SHORT, 'the reason in a few words is visible, not only a tip');
+  assert.equal(row.title, ZEN_WHY, 'the whole reason is the tip');
+  row.click(); await ctx.tick();
+  assert.deepEqual(added, []);
+  assert.ok(ctx.doc.querySelector('.ask-pop-model'), 'the menu stays open');
+});
+
+test('an unavailable model on an engine with models sits greyed out at the foot of its section', async () => {
+  const OC = { id: 'anthropic/claude-sonnet-5-5', label: 'Sonnet (OpenCode)', efforts: ['medium'], custom: 'global', engine: 'opencode' };
+  const catalog = { ...CATALOG, models: [...CATALOG.models, OC], defaults: { ...CATALOG.defaults, opencode: { model: OC.id, effort: 'medium' } }, unavailable: [ZEN] };
+  const ctx = makePanel({ fetchHandler: handler({ catalog }), deps: { openAddModel: () => {} } });
+  ctx.panel.open(); await ctx.tick(); await ctx.tick();
+  modelBtn(ctx).click(); await ctx.tick();
+  assert.deepEqual(unavailableRows(ctx), [], 'not in the Claude section');
+  await openEngine(ctx, 'opencode');
+  const [row] = unavailableRows(ctx);
+  assert.equal(row.dataset.askUnavailable, ZEN.id);
+  assert.equal(row.disabled, true);
+  const picks = [...ctx.doc.querySelectorAll('.ask-pop-model .ask-model-item:not([data-ask-unavailable])')];
+  assert.ok(picks.at(-1).compareDocumentPosition(row) & 4, 'after the models a chat can take');
+});
+
+// Add model from the picker's More harnesses: on the way back (app.js addModelOn), the model added becomes the pick.
+test('pickAddedModel: the first added model the engine runs becomes a new chat\'s pick; an unknown or Zen id picks nothing', async () => {
+  const OC = { id: 'anthropic/claude-sonnet-5-5', label: 'Sonnet (OpenCode)', efforts: ['medium'], custom: 'global', engine: 'opencode' };
+  const catalog = { ...CATALOG, models: [...CATALOG.models, OC], defaults: { ...CATALOG.defaults, opencode: { model: OC.id, effort: 'medium' } }, unavailable: [ZEN] };
+  const ctx = makePanel({ fetchHandler: handler({ catalog }), deps: { openAddModel: () => {} } });
+  ctx.panel.open(); await ctx.tick(); await ctx.tick();
+  assert.equal(modelBtn(ctx).dataset.engine, 'claude');
+  assert.equal(await ctx.panel.pickAddedModel(['nope', ZEN.id], 'opencode'), false, 'not in the catalog / not a row a chat takes');
+  assert.equal(modelBtn(ctx).dataset.engine, 'claude');
+  assert.equal(await ctx.panel.pickAddedModel(['nope', OC.id.toUpperCase()], 'opencode'), true);
+  await ctx.tick();
+  assert.equal(modelBtn(ctx).dataset.engine, 'opencode');
+  assert.match(modelBtn(ctx).textContent, /Sonnet \(OpenCode\)/);
+  assert.equal(await ctx.panel.pickAddedModel([], 'opencode'), false);
 });

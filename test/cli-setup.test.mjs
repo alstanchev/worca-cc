@@ -69,7 +69,7 @@ test('a role the file names but no source serves is not asked again', async () =
   const left = CLI_QUESTIONS.filter((q) => q.key !== 'models.modelRoles.claude.quick');
   const r = await run(['--from', p, '--yes']);
   assert.equal(r.code, 0, r.errs.join('\n'));
-  assert.ok(r.lines.some((l) => /^Quick jobs: gpt-9 — None of your sources offer it\. Your pick is kept\.$/.test(l)), r.lines.join('\n'));
+  assert.ok(r.lines.some((l) => /^Quick jobs: gpt-9; None of your sources offer it\. Your pick is kept\.$/.test(l)), r.lines.join('\n'));
   const asked = await run(['--from', p], `${'\n'.repeat(left.length)}y\n`);
   assert.equal(asked.asked.some((q) => q.startsWith('Quick jobs model')), false);
 });
@@ -135,5 +135,7 @@ test('the setup assistant\'s repro body plans the same with the CLI\'s deps (sha
   const plan = await planSetupApply({ access: { copilot: { importModels: ['claude-opus-5.5'] } }, models: { modelRoles: roles, testRoles: true } }, CLI_APPLY_DEPS);
   assert.deepEqual(plan.written, ['modelRoles']);
   assert.deepEqual(plan.values.modelRoles, roles);
-  assert.deepEqual(plan.steps.map((s) => [s.id, s.importedBy ?? null]), [['copilot-import', null], ['role-test.claude.deep', 'copilot-import']]);
+  // Every job is tested: deep on the import, the other two on Worca's picks.
+  assert.deepEqual(plan.steps.map((s) => [s.id, s.importedBy ?? null]), [['copilot-import', null], ['role-test.claude.deep', 'copilot-import'],
+    ['role-test.claude.everyday', null], ['role-test.claude.quick', null]]);
 });

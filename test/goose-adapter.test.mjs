@@ -196,7 +196,7 @@ test('spawn: headless env, prompt on stdin, MCP through a wrapper named after th
   assert.match(wrapper, /exec 'gh-mcp' '--stdio'/);
   assert.ok(!wrapper.includes('s3cret'), 'no secret value on disk');
   assert.deepEqual(readdirSync(base), [], 'the wrappers are removed after the spawn');
-  assert.ok(events.some((e) => e.type === 'stderr' && /not attached on goose — web \(remote\)/.test(e.text)));
+  assert.ok(events.some((e) => e.type === 'stderr' && /not attached on goose; web \(remote\)/.test(e.text)));
   const result = events.find((e) => e.type === 'result');
   assert.equal(result.costUsd, 0.0012);
   assert.match(result.sessionId, /^goose:worca-/);
@@ -230,7 +230,7 @@ test('spawn: resume passes --resume --name; a gone session retries fresh once, s
   const events = [];
   const r = await runGooseProcess({ cwd: tmp(), bin: gone.bin, prompt: 'p', resumeSessionId: 'goose:worca-1-abc', scratchBase: tmp(), onEvent: (e) => events.push(e) });
   assert.equal(r.text, 'fresh');
-  assert.ok(events.some((e) => e.type === 'stderr' && /is gone — starting a fresh one/.test(e.text)));
+  assert.ok(events.some((e) => e.type === 'stderr' && /is gone; starting a fresh one/.test(e.text)));
   assert.ok(!second.args().includes('--resume'));
 });
 
@@ -261,4 +261,16 @@ test('spawn: secrets are redacted from events and the reply', POSIX, async () =>
   const r = await runGooseProcess({ cwd: tmp(), bin: fake.bin, prompt: 'p', redactValues: ['sk-goose-7f3a9c21'], scratchBase: tmp(), onEvent: (e) => events.push(e) });
   assert.ok(!r.text.includes('sk-goose-7f3a9c21'));
   assert.ok(!JSON.stringify(events).includes('sk-goose-7f3a9c21'));
+});
+
+test('normalizer: thinking content is a thinking event, ahead of the text it precedes; redacted thinking has no text', () => {
+  const { events } = replay('shell-streamed-text.jsonl');
+  assert.deepEqual(events.slice(0, 2).map((e) => e.type), ['session', 'thinking']);
+  assert.equal(events[1].text, '(thinking)');
+  const n = createGooseNormalizer({ sessionName: 'worca-x' });
+  const evs = n.push({ type: 'message', message: { id: 'm1', role: 'assistant', content: [
+    { type: 'text', text: 'Let me look.' }, { type: 'redactedThinking', data: 'opaque' }, { type: 'thinking', thinking: '  ' }] } });
+  assert.deepEqual(evs.map((e) => e.type), ['session', 'text', 'thinking']);
+  assert.deepEqual(evs[2], { type: 'thinking', text: '', parentId: null, messageId: 'm1', redacted: true });
+  assert.equal(n.finish().text, 'Let me look.', 'reasoning is never the answer');
 });

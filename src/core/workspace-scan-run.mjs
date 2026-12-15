@@ -80,11 +80,11 @@ export function pickEngine(pick) {
 export function scanSignInMessage(models) {
   const tail = 'or sign in (run `claude`, then /login)';
   if (!models || !models.source || models.source === 'default') {
-    return `Workspace scan: ${models?.scanModel || WORKSPACE_SCAN_DEFAULT_MODELS.scanModel} needs Claude Code sign-in and no other scan model is set — pick one in Settings › Runs › Workspaces, ${tail}`;
+    return `Workspace scan: ${models?.scanModel || WORKSPACE_SCAN_DEFAULT_MODELS.scanModel} needs Claude Code sign-in and no other scan model is set; pick one in Settings › Runs › Workspaces, ${tail}`;
   }
   const where = models.source === 'explicit' ? "this scan's pick" : models.source === 'workspace' ? "the workspace's scan pick"
     : models.source === 'role' ? 'your Everyday tasks role' : 'Settings › Runs › Workspaces';
-  return `Claude Code isn't signed in, and ${where} names ${models.scanModel}, which needs it — pick a routed model in Settings › Runs › Workspaces, ${tail}`;
+  return `Claude Code isn't signed in, and ${where} names ${models.scanModel}, which needs it; pick a routed model in Settings › Runs › Workspaces, ${tail}`;
 }
 
 /** The scan models EVERY scan with no usable stored pick falls to: WORKSPACE_SCAN_DEFAULT_MODELS,
@@ -98,7 +98,7 @@ function defaultScanModelsOrThrow(models, warning) {
   if (!models.some((m) => m && typeof m.id === 'string' && m.id.toLowerCase() === d.scanModel.toLowerCase())) {
     const available = models.map((m) => m.id).join(', ');
     throw new Error(
-      `no workspace scan model is available: the default "${d.scanModel}" is not in this deployment's model catalog (available: ${available}) — configure a scan model in Settings › Runs › Workspaces before scanning`
+      `no workspace scan model is available: the default "${d.scanModel}" is not in this deployment's model catalog (available: ${available}); configure a scan model in Settings › Runs › Workspaces before scanning`
     );
   }
   return { ...d, source: 'default', warning: warning ?? null };
@@ -135,7 +135,7 @@ export function resolveScanModels({ engine = 'claude', explicit, stored = null, 
       return { ...assertWorkspaceScanInput(engine !== 'claude' ? { ...pick, engine } : pick, models, { allowNullScan: source === 'role' }), source, warning: null };
     } catch (err) {
       // A stored pick that no longer fits this catalog degrades (never refuses)…
-      degraded = `${source === 'workspace' ? 'The workspace\'s scan pick' : 'Workspace scan models'} (${label}) no longer fit: ${err.message} — ${engine === 'claude' ? `this scan uses ${describeScanModels(WORKSPACE_SCAN_DEFAULT_MODELS)}` : 'this scan uses the next available model, or asks for one'}`;
+      degraded = `${source === 'workspace' ? 'The workspace\'s scan pick' : 'Workspace scan models'} (${label}) no longer fit: ${err.message}. ${engine === 'claude' ? `This scan uses ${describeScanModels(WORKSPACE_SCAN_DEFAULT_MODELS)}` : 'This scan uses the next available model, or asks for one'}.`;
       return null;   // …and falls through to the next source; the last resort blocks when the default is absent.
     }
   };
@@ -281,9 +281,10 @@ export async function finalizeWorkspaceScan({ workspaceId, name, projectPaths, p
     // opens for a pick-less/stale workspace). A scan that fell through to Settings › Runs › Workspaces
     // or the default must NOT bake that snapshot into the workspace: the pick-a-model flow is the
     // only thing that establishes a legacy (pre-v57) workspace's pick, and a never-chosen default
-    // must not silently stick. The persisting is lazy in saveWorkspaceScanResult (nothing stored on
+    // must not silently stick. A consented scan (allowUnguardedEngine) is a deliberate choice too: its pick is
+    // kept with the consent, or every re-scan would ask again. The persisting is lazy in saveWorkspaceScanResult (nothing stored on
     // a pick the workspace already has; nothing storable on a resume, models null).
-    const persist = Boolean(models) && (models.source === 'explicit' || models.replacesPick === true);
+    const persist = Boolean(models) && (models.source === 'explicit' || models.replacesPick === true || models.allowUnguardedEngine === true);
     const resolvedPick = existing && persist ? scanModelsPick(models) : null;
     if (!existing) {
       // The run is filed under the id the launch froze (scan D3): a workspace created under any
@@ -292,7 +293,7 @@ export async function finalizeWorkspaceScan({ workspaceId, name, projectPaths, p
       if (fresh !== workspaceId) {
         return { outcome: 'failed', workspaceId, error: `the project set now keys as ${fresh}, not ${workspaceId}: a member's repository root changed during the scan; nothing saved`, code: 'ID_MISMATCH' };
       }
-      // Persist the wizard's deliberate pick (explicit only) on creation — a scan that fell through
+      // Persist the wizard's deliberate (explicit or consented) pick on creation — a scan that fell through
       // to settings/defaults must not bake those into the workspace. Re-scans keep the stored pick.
       const scanModels = persist
         ? scanModelsPick(models)

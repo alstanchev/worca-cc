@@ -39,7 +39,7 @@ class WSStub {
 const settle = async (n = 8) => { for (let i = 0; i < n; i += 1) await new Promise((r) => setTimeout(r, 0)); };
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
-async function boot({ ws = WS, scanAnswers = null, holdConfig = null } = {}) {
+async function boot({ ws = WS, scanAnswers = null, holdConfig = null, memberRescan = { needsModel: true } } = {}) {
   const dom = trackDom(new JSDOM(readIndexHtml(), { url: 'http://localhost:4317/' }));
   const { window } = dom;
   window.Element.prototype.scrollIntoView = function () {};
@@ -65,7 +65,7 @@ async function boot({ ws = WS, scanAnswers = null, holdConfig = null } = {}) {
     const membersS = u.match(/\/api\/workspaces\/(wks-[0-9a-f-]+)\/members$/);
     if (membersS && method === 'POST') {
       memberPosts.push({ id: membersS[1], body: JSON.parse(opts.body || '{}') });
-      return Promise.resolve({ ok: true, status: 200, json: async () => ({ workspace: list().find((w) => w.id === membersS[1]), clearedHomes: [], rescan: { needsModel: true } }) });
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({ workspace: list().find((w) => w.id === membersS[1]), clearedHomes: [], rescan: memberRescan }) });
     }
     const scanM = u.match(/\/api\/workspaces\/(wks-[0-9a-f-]+)\/scan-models$/);
     if (scanM && method === 'PUT') {
@@ -164,7 +164,7 @@ test('Re-scan of a pick-less workspace (428 SCAN_MODEL_REQUIRED) opens the windo
     ws: [WS[1]],   // pick-less Beta only
     // The FIRST /scan answers 428; the follow-up (with the picked model) succeeds.
     scanAnswers: (i) => (i === 0
-      ? { status: 428, body: { code: 'SCAN_MODEL_REQUIRED', error: 'This workspace has no scan model saved (or the saved model is no longer available) — choose one to scan.' } }
+      ? { status: 428, body: { code: 'SCAN_MODEL_REQUIRED', error: 'This workspace has no scan model saved (or the saved model is no longer available); choose one to scan.' } }
       : null),
   });
   await open(window, 'wks-b2b2b2b2b2b2000002');
@@ -196,7 +196,7 @@ test('Re-scan of a pick-less workspace (428 SCAN_MODEL_REQUIRED) opens the windo
 test('dismissing the pick-a-model window skips the re-scan with a clear message', async () => {
   const { window, putBodies, scanPosts } = await boot({
     ws: [WS[1]],
-    scanAnswers: () => ({ status: 428, body: { code: 'SCAN_MODEL_REQUIRED', error: 'This workspace has no scan model saved (or the saved model is no longer available) — choose one to scan.' } }),
+    scanAnswers: () => ({ status: 428, body: { code: 'SCAN_MODEL_REQUIRED', error: 'This workspace has no scan model saved (or the saved model is no longer available); choose one to scan.' } }),
   });
   await open(window, 'wks-b2b2b2b2b2b2000002');
   click(window, window.document.querySelector('#ws-detail .ws-rescan'));
@@ -206,7 +206,7 @@ test('dismissing the pick-a-model window skips the re-scan with a clear message'
   assert.equal(window.document.getElementById('scan-model-modal').classList.contains('hidden'), true);
   assert.equal(putBodies.length, 0, 'dismissing writes nothing');
   assert.equal(scanPosts.length, 1, 'the refused POST is not retried');
-  assert.match(window.document.querySelector('#ws-detail .pd-error').textContent, /choose a scan model/, 'the page explains why it did not scan');
+  assert.match(window.document.querySelector('#ws-detail .pd-error').textContent, /choose a scan model/i, 'the page explains why it did not scan');
 });
 
 test('a member change of a pick-less workspace (rescan.needsModel) opens the window; Save PUTs the pick and re-scans with it (autoRescan)', async () => {
@@ -245,10 +245,10 @@ const engineTo = (window, value) => {
   const sel = window.document.getElementById('sm-scan-engine');
   sel.value = value; sel.dispatchEvent(new window.Event('change', { bubbles: true }));
 };
-const consent = async (window) => {
+const consent = async (window, engine = 'codex') => {
   const doc = window.document;
   assert.equal(doc.getElementById('confirm-modal').classList.contains('hidden'), false, 'the consent dialog is open');
-  assert.equal(doc.getElementById('confirm-title').textContent, `Not scanned on ${engineLabel('codex')}`);
+  assert.equal(doc.getElementById('confirm-title').textContent, `Not scanned on ${engineLabel(engine)}`);
   doc.getElementById('confirm-checkbox').checked = true;
   doc.getElementById('confirm-ok').click();
   await settle(10);
@@ -257,7 +257,7 @@ const consent = async (window) => {
 test('a 428 naming codex opens the window on codex, lists codex models only, and Save PUTs the pick with engine codex', async () => {
   const { window, putBodies, scanPosts } = await boot({
     ws: [WS[1]],
-    scanAnswers: (i) => (i === 0 ? { status: 428, body: { code: 'SCAN_MODEL_REQUIRED', engine: 'codex', error: `No scan model is set for ${engineLabel('codex')} — choose one to scan.` } } : null),
+    scanAnswers: (i) => (i === 0 ? { status: 428, body: { code: 'SCAN_MODEL_REQUIRED', engine: 'codex', error: `No scan model is set for ${engineLabel('codex')}; choose one to scan.` } } : null),
   });
   await open(window, 'wks-b2b2b2b2b2b2000002');
   click(window, window.document.querySelector('#ws-detail .ws-rescan'));
@@ -324,6 +324,47 @@ test('the auto re-scan prompt\'s 409 consent re-posts {models, autoRescan:true, 
   assert.equal(scanPosts.length, 2);
   assert.deepEqual(scanPosts[1].body, { models: DEFAULTS, autoRescan: true, allowUnguardedEngine: true });
   assert.ok(doc.querySelector('#ws-detail .wd-members .wd-rescan.is-running'), 'the re-scan loader shows the run');
+});
+
+const COPILOT_SKIP = 'engine copilot: guardrail set "normal" has permission rules this engine cannot enforce: run it with the Permissive set, or tick Allow unguarded to run it without them';
+const addMember = async (window) => {
+  const doc = window.document;
+  await open(window, 'wks-b2b2b2b2b2b2000002');
+  click(window, doc.querySelector('#ws-detail .wd-members-add'));
+  await settle();
+  const box = doc.querySelector('#plugin-modal .wd-add-row input[type="checkbox"]');
+  box.checked = true;
+  box.dispatchEvent(new window.Event('change', { bubbles: true }));
+  click(window, [...doc.querySelectorAll('#plugin-modal button')].find((b) => b.textContent === 'Add'));
+  await settle(10);
+};
+
+test('a member change whose re-scan the engine refused (overridable) offers the consent; ticked, it re-scans with allowUnguardedEngine and autoRescan', async () => {
+  const { window, scanPosts } = await boot({ ws: [WS[1]], memberRescan: { skipped: COPILOT_SKIP, engineRefused: { overridable: true, engines: ['copilot'] } } });
+  await addMember(window);
+  await consent(window, 'copilot');
+  assert.equal(scanPosts.length, 1);
+  assert.deepEqual(scanPosts[0].body, { autoRescan: true, allowUnguardedEngine: true });
+  assert.ok(window.document.querySelector('#ws-detail .wd-members .wd-rescan.is-running'), 'the re-scan is tracked as running');
+});
+
+test('a member change refused by the engine, consent declined: nothing more is posted and the re-scan reads skipped with the refusal', async () => {
+  const { window, scanPosts } = await boot({ ws: [WS[1]], memberRescan: { skipped: COPILOT_SKIP, engineRefused: { overridable: true, engines: ['copilot'] } } });
+  await addMember(window);
+  const doc = window.document;
+  assert.equal(doc.getElementById('confirm-modal').classList.contains('hidden'), false, 'the consent dialog is open');
+  doc.getElementById('confirm-cancel').click();
+  await settle(10);
+  assert.equal(scanPosts.length, 0);
+  assert.match(doc.querySelector('#ws-detail .wd-members .wd-rescan').textContent, /engine copilot:/);
+});
+
+test('a member change refused by the engine, not overridable: no dialog, skipped as before', async () => {
+  const { window, scanPosts } = await boot({ ws: [WS[1]], memberRescan: { skipped: 'engine copilot: it cannot run here', engineRefused: { overridable: false, engines: ['copilot'] } } });
+  await addMember(window);
+  assert.equal(window.document.getElementById('confirm-modal').classList.contains('hidden'), true);
+  assert.equal(scanPosts.length, 0);
+  assert.match(window.document.querySelector('#ws-detail .wd-members .wd-rescan').textContent, /cannot run here/);
 });
 
 test('the header reads "Scan: gpt-5.5 · OpenAI Codex (beta)" for a codex pick; a Claude pick reads as today', async () => {

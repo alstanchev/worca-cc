@@ -2,7 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { awayAnswersSummary, KIND_LABELS, METHOD_OPTIONS, CRITERIA_LABELS, FIELD_LABELS, RUN_SWITCH_OPTIONS, STATUS_ACTIONS, statusActions, GRACE_NO_HOURS, kindLabel, pillText, KIND_SHORT, kindShort, askShort, awayAnswerRows, awayAnswerCounts, checksFirst, DECIDER_WORDS, awayAskCaption } from '../src/shared/away-mode/labels.mjs';
 import { floorText } from '../src/shared/cost/breakdown.mjs';
-import { criteriaWords } from '../src/shared/shape/stored-words.mjs';
 import { NIGHT_KINDS, NIGHT_STRATEGIES, NIGHT_CRITERIA, NIGHT_FIELDS } from '../src/core/night/config.mjs';
 import { checkRows } from './helpers/rows.mjs';
 
@@ -109,14 +108,14 @@ test('status actions: modes per toggle ("I\'m back" = here), same buttons withou
 });
 
 test('awayAnswersSummary: the one line every end-of-run channel uses', () => {
-  assert.equal(awayAnswersSummary({ decisions: 5, flagged: 2 }), '5 answers while you were away — 2 to check');
-  assert.equal(awayAnswersSummary({ decisions: 1, flagged: 0 }), '1 answer while you were away — nothing to check');
+  assert.equal(awayAnswersSummary({ decisions: 5, flagged: 2 }), '5 answers while you were away, 2 to check');
+  assert.equal(awayAnswersSummary({ decisions: 1, flagged: 0 }), '1 answer while you were away, nothing to check');
   assert.equal(awayAnswersSummary({ decisions: 0, flagged: 0 }), null);
   assert.equal(awayAnswersSummary(null), null);
-  assert.equal(awayAnswersSummary({ decisions: 2, flagged: 9 }), '2 answers while you were away — 2 to check', 'never more to check than answers');
+  assert.equal(awayAnswersSummary({ decisions: 2, flagged: 9 }), '2 answers while you were away, 2 to check', 'never more to check than answers');
   // Per-question counts win over the per-ask ones when the run has them.
-  assert.equal(awayAnswersSummary({ decisions: 1, flagged: 1, answers: 7, checks: 2 }), '7 answers while you were away — 2 to check');
-  assert.equal(awayAnswersSummary({ decisions: 1, flagged: 0, answers: 3, checks: 0 }), '3 answers while you were away — nothing to check');
+  assert.equal(awayAnswersSummary({ decisions: 1, flagged: 1, answers: 7, checks: 2 }), '7 answers while you were away, 2 to check');
+  assert.equal(awayAnswersSummary({ decisions: 1, flagged: 0, answers: 3, checks: 0 }), '3 answers while you were away, nothing to check');
 });
 
 test('awayAnswerCounts: counts the rows the answers list shows, not the stored asks', () => {
@@ -211,7 +210,6 @@ test('awayAnswerRows: only an answer the review gave names its model (judged per
 test('s12 askShort(d, {criteria}): ask requirements reads "Story criteria"; without it "Requirements"; "Attached requirements" either way', () => {
   const rec = (ask) => ({ kind: 'plan', choice: 'approve', flagged: true, meta: { ask }, rationale: 'x' });
   assert.equal(askShort(rec('requirements'), { criteria: true }), 'Story criteria');
-  assert.equal(askShort(rec('requirements'), { criteria: true }), criteriaWords(true).name, 'the zero-import literal equals the one word source');
   assert.equal(askShort(rec('requirements')), 'Requirements');
   assert.equal(askShort(rec('requirements'), { criteria: false }), 'Requirements');
   assert.equal(askShort(rec('attached'), { criteria: true }), 'Attached requirements');

@@ -1,11 +1,11 @@
 # Workflows, agents and scripts
 
 A workflow is a graph of agent and script cards. This page covers the agents Worca ships, script cards, the
-workflow editor, and the built-in Presentation, Architecture (C4) and Promo video workflows.
+workflow editor, and the built-in Presentation, Architecture (C4), Promo video, Build a plan and Shaper workflows.
 
 ## Agents
 
-### 32 built-in agents
+### 35 built-in agents
 
 Every agent is data: a markdown prompt plus a metadata sidecar that declares its typed input and output ports. A
 new agent drops in without any engine change, and your own agents and plugin agents load the same way.
@@ -13,8 +13,8 @@ new agent drops in without any engine change, and your own agents and plugin age
 The built-in agents, by group:
 
 - **Coding**: Clarify, Plan, Refine Plan, Plan Review, Decompose, Implementation, Review Implementation, Manual
-  Tests Checklist, and Manual web UI testing. Decompose splits a plan into vertical-slice tasks, one implementer
-  each. Manual web UI testing runs the checklist in a browser through Playwright.
+  Tests Checklist, and Manual web UI testing. Decompose splits a plan into tasks, starting from the tasks the plan
+  lists, one implementer each. Manual web UI testing runs the checklist in a browser through Playwright.
 - **Workspaces**: Workspace Review gives one review per changed project, and per project that consumes what a changed one provides, and one verdict across projects. The
   workspace scan adds Workspace Survey, Workspace Usage and Workspace Synthesis, which only the scan can place.
 - **Presentations**: Deck Clarify, Narrative Spine, Visual System, Deck Builder, Deck Audit, Deck Review, Deck
@@ -22,7 +22,13 @@ The built-in agents, by group:
 - **Architecture**: C4: setup (the form for which file and which bands) and C4: architect (reads the code and
   writes the LikeC4 model).
 - **Video**: Promo: setup, explore, script, voice, capture, mascot, scenes and review.
+- **Planning**: Split, Plan and Sweep. Split sizes a task into plans and writes a brief per plan; Plan writes one
+  plan per brief, side by side; Sweep reads them together and writes the plan index.
 - **Memory defragment**: restructures one memory scope.
+
+An agent may say `"writesProject": false` in its sidecar. A run whose agent steps all say so, and that has no script
+step, commits nothing: if a file in the project changed anyway, it is left uncommitted in the kept checkout and the
+run names it. No pull request opens. Split, Plan and Sweep say so: they write plans, not code.
 
 ### Agents in the Library
 
@@ -119,6 +125,15 @@ for both sides, those two fold into one **!** button that opens them as a menu, 
 overlaps. **Auto-layout** sits between **+** and the chat; the zoom menu and **How it works** sit bottom right. See
 [UI levels](ui-levels.md#workflows).
 
+An agent card's **More** also holds **Time limit (min)** and **Idle limit (min)**, in minutes. Both are empty by
+default, and empty means no limit: the step runs as long as it needs. A set limit is for that card only. When it is
+hit, the run pauses at that card. Raise or clear the limit in the editor and save (when the workflow has versions,
+publish it as the version in use; a draft edit does not apply), and Resume re-runs the step under the saved limit. The
+idle limit counts minutes with no output, and it waits while the agent's processes are still busy (a test suite it is
+waiting on, for example). The former worca-wide time limit and idle limit (90 and 20 minutes in the last release, then
+600 and 300), the workflow-wide `limits` and the env vars `WORCA_NODE_TIME_LIMIT_MIN` and `WORCA_NODE_IDLE_LIMIT_MIN`
+are gone: a saved workflow that still carries `limits` opens and runs with it ignored.
+
 ### The Library
 
 The card beside the canvas switches between **Workflows**, **Agents** and **Scripts**, and opens on Workflows. Every agent and script action
@@ -177,7 +192,7 @@ ignored and the step runs on the run's harness; a review role set to one turns t
 The CLI does the same with `worca workflow list`, `worca workflow export <id> --format json|claude|plugin` and
 `worca workflow import <file>`.
 
-![The Workflows view with the built-in Default pipeline on the full-screen canvas — Task, Clarify, Plan, Refine Plan, Implementation, Review Implementation and End wired port to port, amber loop wires swooping back under the reviewers with ≤3 pills — beside the Library open on its Workflows tab, its architecture, coding, presentation, video and shared folders with coding opened on Default, with the black + and the composer chat pill at the bottom and Auto-layout and the zoom menu bottom right](screenshots/composer.png)
+![The Workflows view with the built-in Default pipeline on the full-screen canvas (Task, Clarify, Plan, Refine Plan, Implementation, Review Implementation and End wired port to port, amber loop wires swooping back under the reviewers with ≤3 pills) beside the Library open on its Workflows tab, its architecture, coding, presentation, video and shared folders with coding opened on Default, with the black + and the composer chat pill at the bottom and Auto-layout and the zoom menu bottom right](screenshots/composer.png)
 
 ### Tests (Labs)
 
@@ -265,3 +280,42 @@ A setup form asks for tone, length, pace, mascots and audio. The film is either 
 where you pick a voice from playable previews. The key is never stored.
 
 Capture and render need Chrome or Edge and ffmpeg on the host. Without them, Worca refuses the run up front.
+
+## Build a plan
+
+### A plan built as written
+
+The built-in **Build a plan** workflow builds a plan that already exists, with no planning step: Decompose turns
+the tasks the plan lists into task files, one Implementation builds each, and Review Implementation checks the work
+against the plan and sends it back up to 3 times. Give it the plan
+when you start the run ([Build from a plan](runs.md#build-from-a-plan)). It pins no model, and like every built-in
+seed it is yours to edit or delete: an edited copy stays as you left it, and a deleted one does not come back.
+
+### Workflows that take a plan
+
+A workflow takes a plan when its **Task** card has **Seed the plan store** on (the card's **More**, at Expert). The
+run's request is then the plan itself: the plan goes into the plan store as version 1, and the agents that read
+`plan` get it as written. Nothing else decides it, neither the workflow's name nor its id, so a copy of Build a plan,
+or any workflow of yours with that switch on, takes a plan too. Auto takes one as well. A workflow that writes its
+own plan, such as Default, refuses one.
+
+The chat sees which workflows take a plan: its list of workflows ends each such line with `takes a plan`.
+
+## Shaper
+
+### Plans before code
+
+The built-in **Shaper** workflow turns a large task into plans and changes no code. Run it from the chat, from
+New run, or with `worca --workflow wf_plans --prompt "…"`.
+
+**Split** reads the task, the files you attached and the code, and decides how many plans it takes: one for most
+tasks, two to five for a large one. Plans are big: each is one whole result made of several tasks, and the run that
+builds it works through them. Split never asks you to confirm how it split the task; it asks only what only you can
+know. **Plan** writes each plan with its own agent, up to four at once; a plan that builds on another waits
+for it. **Sweep** reads the plans together, fixes what does not agree, and asks you in one batch what the
+planners left open.
+
+The plans and their index, `plans.json`, are files of the run. Open them from the run's files. Build one plan
+with "Build a plan", or all of them in a row from the chat. Its three agents do not write the project, so the
+run commits nothing, opens no pull request and leaves no branch; a file one of them changed anyway is kept aside,
+uncommitted, and the run says which. To stop at the question, stop the run.

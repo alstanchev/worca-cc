@@ -17,7 +17,7 @@ import { sessionsOf, isMemberDispatch, SESSION_DEFAULT_LABEL } from '../../../sr
 import { loopSpans } from '../../../src/shared/graph/steps.mjs';
 
 /** The run-level warning a run that drained without binding End carries. */
-export const QUIESCENCE_WARNING = 'finished at quiescence — End not reached';
+export const QUIESCENCE_WARNING = 'finished at quiescence: End not reached';
 
 /** Composite (kind:'task') rows label from the task title; keep the card readable. */
 const TITLE_MAX = 40;
@@ -75,7 +75,7 @@ export function manifestAgents(stepper) {
   const out = {};
   for (const n of manifestNodes(stepper)) {
     if (KEYED_KINDS.includes(n.kind) && n.key && !out[n.key]) {
-      out[n.key] = { displayName: n.label || n.key, color: n.color || '', icon: n.icon || '', ...(n.kind === 'script' ? { runtime: n.runtime || '' } : {}) };
+      out[n.key] = { displayName: n.label || n.key, color: n.color || '', icon: n.icon || '', ...(n.iconImage ? { iconImage: n.iconImage } : {}), ...(n.kind === 'script' ? { runtime: n.runtime || '' } : {}) };
     }
   }
   return out;

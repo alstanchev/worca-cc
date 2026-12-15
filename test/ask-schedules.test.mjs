@@ -47,6 +47,7 @@ before(async () => {
   process.env.WORCA_HOME = homeDir;
   process.env.WORCA_MOCK = '1';
   mod = await import('../ui/server.mjs');
+  await (await import('../src/core/settings.mjs')).setChatPrefs({ replyToRuns: false });   // no flag gates the chat's reply to a card's run: off in this HOME
   srv = mod.server;
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${srv.address().port}`;
@@ -217,7 +218,7 @@ test('schedule cards: decline/apply on a one-off; edit/delete on a series', asyn
       assert.equal(res.body.block.state, 'declined');
       assert.equal((await (await fetch(`${base}/api/schedules/${runId}`)).json()).item.runAt, at, 'decline changed nothing');
       let snap = await snapshot(t.id);
-      assert.ok(snap.messages.some((m) => (m.blocks || []).some((b) => b.kind === 'notice' && /^Declined — Move "Upgrade deps"/.test(b.text))), 'the notice row');
+      assert.ok(snap.messages.some((m) => (m.blocks || []).some((b) => b.kind === 'notice' && /^Declined: Move "Upgrade deps"/.test(b.text))), 'the notice row');
 
       // move again → apply: the ticket moves, the card says so, the event turn answers.
       ({ cards } = await turn(t.id, `move ${runId} a bit later`));

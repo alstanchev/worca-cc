@@ -21,7 +21,6 @@ export const WORKSPACE_SCAN_DEFAULT_MODELS = deepFreeze({
 export const FACTORY_MODELS = deepFreeze({
   steps: {
     planReviewer: { model: 'claude-sonnet-5-5', effort: 'medium' },
-    requirementsReviewer: { model: 'claude-sonnet-5-5', effort: 'medium' },
   },
   helpers: {
     secondOpinion: { model: 'claude-opus-5-5', effort: 'medium' },
@@ -31,7 +30,7 @@ export const FACTORY_MODELS = deepFreeze({
 
 /** The setting names the fallback warnings and the sign-in refusals use. */
 export const FACTORY_SETTING_LABELS = Object.freeze({
-  'steps.planReviewer': 'Plan Review', 'steps.requirementsReviewer': 'Requirements Review',
+  'steps.planReviewer': 'Plan Review',
   secondOpinion: 'Second-opinion reviewer', memoryDefrag: 'Memory defragment', workspaceScan: 'Workspace scan', care: 'Care',
 });
 
@@ -126,7 +125,7 @@ function whereOf(b) {
  *  @param {Record<string,string>} labels model id → catalog label */
 export function signInRefusalText(blocked, labels) {
   const items = (Array.isArray(blocked) ? blocked : []).map((b) => `${whereOf(b)} names ${labelOf(labels, b.model)}`);
-  return `Claude Code isn't signed in, and ${items.join('; ')}, which ${items.length > 1 ? 'need' : 'needs'} it — pick a model routed through a provider on the Models page, or sign in (run \`claude\`, then /login)`;
+  return `Claude Code isn't signed in, and ${items.join('; ')}, which ${items.length > 1 ? 'need' : 'needs'} it; pick a model routed through a provider on the Models page, or sign in (run \`claude\`, then /login)`;
 }
 
 /** The step refusal's text (resolveGraph `roleUnset`), in the job refusal's words (model-roles.mjs roleUnsetMessage):

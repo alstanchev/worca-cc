@@ -101,7 +101,7 @@ test('an edit of a draft that was agreed and reopened meanwhile is refused: the 
   passGate(15, 'agree-stakeholder', { mode: 'po', who: 'Bo' });
   reopen(15, { mode: 'po', who: 'Bo', why: 'One more case' });
   const before = bytes();
-  assert.deepEqual(refused(15, proposal).reasons, ['What applying this would change is different now. Ask Chat to propose it again.']);
+  assert.deepEqual(refused(15, proposal).reasons, ['What applying this would change is different now. Ask in Chat to propose it again.']);
   assert.equal(bytes(), before);
 });
 
@@ -119,7 +119,7 @@ test('a dependant added meanwhile is refused: the card did not name it as becomi
   f.requirements.push({ ...f.requirements.find((r) => r.id === 'SWR-9-1'), id: 'SWR-9-9' });
   writeFileSync(file(), JSON.stringify(data));
   const before = bytes();
-  assert.deepEqual(refused(9, proposal).reasons, ['What applying this would change is different now. Ask Chat to propose it again.']);
+  assert.deepEqual(refused(9, proposal).reasons, ['What applying this would change is different now. Ask in Chat to propose it again.']);
   assert.equal(bytes(), before);
 });
 

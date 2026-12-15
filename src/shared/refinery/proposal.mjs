@@ -417,7 +417,7 @@ export function checkStored(f, stored, { who } = {}) {
   const result = validateProposal(f, { ...raw, feature: f.n }, { who });
   const reasons = [...staleChanges(f, raw.changes, befores).map(staleSentence), ...result.errors];
   if (!reasons.length && JSON.stringify(result.warnings) !== JSON.stringify(stored?.warnings || [])) {
-    reasons.push('What applying this would change is different now. Ask Chat to propose it again.');
+    reasons.push('What applying this would change is different now. Ask in Chat to propose it again.');
   }
   return { reasons, result };
 }

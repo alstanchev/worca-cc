@@ -23,7 +23,9 @@ export { staleFields };
 export function mountRefineryView(deps = {}) {
   const { doc, host, route, openChat } = deps;
   const fetchImpl = deps.fetchImpl || ((...a) => fetch(...a));
-  const storage = deps.storage || (typeof localStorage !== 'undefined' ? localStorage : null);
+  // A browser that blocks site data throws on reading `localStorage` itself: the page then keeps no stored choice.
+  let storage = deps.storage || null;
+  if (!storage) { try { storage = typeof localStorage !== 'undefined' ? localStorage : null; } catch { storage = null; } }
   const s = { shown: false, features: null, error: '', msg: '', mode: 'po', layout: 'columns', open: null, creating: false, view: 'list', kind: 'StRS', copied: null, row: null, editing: null, editNeed: false,
     proposal: null, proposals: new Map(), gapPicks: new Set(), propEdit: null, answering: null, scrollTo: null, projects: null, projectsAsked: false, workflows: null, form: null,
     treeShut: false, folded: new Set(), unfolded: new Set(), needsOnly: false, narrow: false };   // form: { kind: 'start' | 'done' | 'project', taskId?, … }

@@ -109,6 +109,17 @@ test('missing local branch: restored from the remote-tracking ref, else BRANCH_M
   await assert.rejects(checkoutRun({ id: id2 }), (e) => e.code === 'BRANCH_MISSING');
 });
 
+test('a round on its source whose own branch is gone: no-branch, never BRANCH_MISSING (its work landed on the source)', async () => {
+  const repo = await freshRepo();
+  const { id } = await seedDoneRun(repo, 'worca-cc/round-2');
+  // The stored merge back was refused (the source was checked out elsewhere); the work landed later and the branch went.
+  getDb().prepare(`UPDATE pipelines SET branch = json_set(branch, '$.sameAsSource', json('true'), '$.mergeBack', json(?)) WHERE id = ?`)
+    .run(JSON.stringify({ merged: false, kind: 'in-use' }), id);
+  const r = await checkoutRun({ id, by: 'test' });
+  assert.equal(r.members[0].state, 'no-branch', JSON.stringify(r));
+  assert.equal(checkoutRecordsFor(getDb().prepare('SELECT * FROM pipelines WHERE id = ?').get(id)), null, 'nothing stamped');
+});
+
 test('refuses running, interrupted, retained, archived and branch-less runs', async () => {
   for (const [status, code] of [['running', 'NOT_FINISHED'], ['interrupted', 'NOT_FINISHED']]) {
     const { id } = await seedDoneRun(await freshRepo(), 'worca-cc/z', { status });
@@ -255,6 +266,18 @@ test('membersOfRow: a run merged back into its source has no branch of its own (
   assert.equal(membersOfRow(same({ merged: true, sha: 'a'.repeat(40) }))[0].br.feature, null);
   assert.equal(membersOfRow(same({ merged: false, kind: 'dirty' }))[0].br.feature, 'worca-cc/h-1', 'refused: the work is on its branch');
   assert.equal(membersOfRow({ ...same(null), branch: JSON.stringify({ feature: 'worca-cc/f', source: 'main' }) })[0].br.feature, 'worca-cc/f');
+});
+
+test('membersOfRow: a run whose branch was dropped as unchanged has no branch of its own', () => {
+  const dropped = { feature: 'worca-cc/n-1', source: 'main', branchKept: false, branchDeleted: { reason: 'unchanged', at: 'x' } };
+  const single = { id: 'dr1', target: 'project', project_key: 'no-such-project-00000000', branch: JSON.stringify(dropped) };
+  const [m] = membersOfRow(single);
+  assert.equal(m.br.feature, null, 'Check out, Try it and the keep policy see no-branch');
+  assert.equal(m.br.source, 'main', 'the rest of the record is kept');
+  const ws = { id: 'dr2', target: 'workspace', workspace_meta: JSON.stringify({
+    projects: [{ projectKey: 'a-1', projectName: 'a', projectDir: '/a' }, { projectKey: 'b-2', projectName: 'b', projectDir: '/b' }],
+    branches: { 'a-1': { feature: 'worca-cc/w', source: 'main', branchKept: true }, 'b-2': { ...dropped, feature: 'worca-cc/w' } } }) };
+  assert.deepEqual(membersOfRow(ws).map((x) => x.br.feature), ['worca-cc/w', null], 'a workspace member dropped as unchanged gives no branch');
 });
 
 test('3.7: the boot sweep keeps a terminal run root whose checkout still holds uncommitted work', async () => {

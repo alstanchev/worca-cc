@@ -23,7 +23,7 @@ The results come in groups:
 |---|---|
 | **Chats** | a chat by its title, a message in it, or its topic group |
 | **Runs** | a run by its title, project, state or tag |
-| **Projects, workflows, schedules** | a project, a workspace, a workflow, a repeating schedule, a scheduled one-off run, and a **Runs labelled** row that filters the Runs list by that label |
+| **Projects, workflows, schedules** | a project, a workspace, a workflow, a repeating schedule, a scheduled one-off run, and a **Runs tagged** row that filters the Runs list by that tag |
 | **Settings** | a Settings tab or a card inside one |
 | **Add-ons** | a setting on the Marketplace, Connectors or Models pages |
 | **Plugins** | an installed plugin or one you can install from a marketplace |
@@ -66,7 +66,7 @@ Click **Activity** in the top bar. A pop-over opens under the button with three 
 Each tab shows how many rows it holds. The pop-over opens on the first tab that has rows. A tab with none says
 **Nothing needs you**, **Nothing running** or **Nothing scheduled**.
 
-Every row is a link. Click it, or press **Enter**, and Worca opens that run (or Design build, or the Schedules tab)
+Every row is a link. Click it, or press **Enter**, and Worca opens that run (or Design build, or that schedule's row on the Schedules page)
 and closes the pop-over. Each row shows a title, the project, a state word and a time.
 
 On **Scheduled**, rows are grouped by when they start: **Missed**, **Today**, **Tomorrow**, **This week**,

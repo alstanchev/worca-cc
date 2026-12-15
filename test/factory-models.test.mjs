@@ -18,7 +18,7 @@ test('factoryNodePick: one pick per helper and role-review step, null elsewhere'
   assert.deepEqual(factoryNodePick('workspaceUsageMapper', null), { setting: 'workspaceScan', pick: scan });
   assert.deepEqual(factoryNodePick('workspaceSynthesizer', null), { setting: 'workspaceScan', pick: { model: 'claude-sonnet-5', effort: 'medium' } });
   assert.deepEqual(factoryNodePick('planReviewer', RR), { setting: 'steps.planReviewer', pick: { model: 'claude-sonnet-5-5', effort: 'medium' } });
-  assert.deepEqual(factoryNodePick('requirementsReviewer', { roles: [] }), { setting: 'steps.requirementsReviewer', pick: { model: 'claude-sonnet-5-5', effort: 'medium' } });
+  assert.equal(factoryNodePick('requirementsReviewer', { roles: [] }), null, 'the old Shaper\'s requirements reviewer has no factory pick (08-12a)');
   assert.equal(factoryNodePick('planReviewer', null), null, 'a plain plan review keeps the user default');
   assert.equal(factoryNodePick('planner', RR), null);
   assert.equal(FACTORY_MODELS.helpers.workspaceScan, WORKSPACE_SCAN_DEFAULT_MODELS);
@@ -96,7 +96,7 @@ test('signInRefusalText: one item per source', () => {
   const labels = { 'claude-opus-5-5': 'Opus 5.5' };
   const item = (source, extra = {}) => ({ nodeId: 'n_roles', node: 'Plan Review', model: 'claude-opus-5-5', source, ...extra });
   const text = (b) => signInRefusalText([b], labels);
-  const frame = (where) => `Claude Code isn't signed in, and ${where} names Opus 5.5, which needs it — pick a model routed through a provider on the Models page, or sign in (run \`claude\`, then /login)`;
+  const frame = (where) => `Claude Code isn't signed in, and ${where} names Opus 5.5, which needs it; pick a model routed through a provider on the Models page, or sign in (run \`claude\`, then /login)`;
   assert.equal(text(item('run')), frame("this run's pick for Plan Review"));
   assert.equal(text(item('project')), frame("the project's pick for Plan Review"));
   assert.equal(text(item('legacy')), frame('Models › Jobs › Steps › Plan Review'));
@@ -110,12 +110,12 @@ test('signInRefusalText: one item per source', () => {
   assert.equal(text(item('project', { role: 'Product' })), frame("the project's pick for Plan Review · Product"));
   assert.equal(text({ model: 'claude-opus-5-5', source: 'runModel' }), frame("the run's model"));
   assert.equal(signInRefusalText([item('slot'), item('slot', { role: 'Product' })], labels),
-    "Claude Code isn't signed in, and Models › Jobs › Steps › Plan Review names Opus 5.5; Models › Jobs › Helper jobs › Second-opinion reviewer names Opus 5.5, which need it — pick a model routed through a provider on the Models page, or sign in (run `claude`, then /login)");
+    "Claude Code isn't signed in, and Models › Jobs › Steps › Plan Review names Opus 5.5; Models › Jobs › Helper jobs › Second-opinion reviewer names Opus 5.5, which need it; pick a model routed through a provider on the Models page, or sign in (run `claude`, then /login)");
 });
 
 test('factoryModelsPayload: the Claude steps and the two Models-page helpers', () => {
   assert.deepEqual(factoryModelsPayload(), { claude: {
-    steps: { planReviewer: { model: 'claude-sonnet-5-5', effort: 'medium' }, requirementsReviewer: { model: 'claude-sonnet-5-5', effort: 'medium' } },
+    steps: { planReviewer: { model: 'claude-sonnet-5-5', effort: 'medium' } },
     helpers: { secondOpinion: { model: 'claude-opus-5-5', effort: 'medium' } },
   } });
 });

@@ -1,6 +1,6 @@
 // src/core/ask/overview.mjs — what the tool panel's Overview shows for a chat that the browser has no source for (issue
-// 1064, GET /api/ask/threads/:id/overview): the runs the chat STARTED (a run link with a card, plus the runs its
-// recurring schedules fired) with their saved facts and the PR watch's fix runs nested under the run whose PR they fix,
+// 1064, GET /api/ask/threads/:id/overview): the runs the chat STARTED (a run card's link or a member of a sequence it
+// started, plus the runs its recurring schedules fired) with their saved facts and the PR watch's fix runs nested under the run whose PR they fix,
 // the runs it only MENTIONED (followed, tracked, named in a reply), the started runs' PRs and the chat's applied PR
 // cards (then the mentioned runs' PRs, marked), its designs (its own, the ones it asked for, the ones it named), the files it showed (show_files copies) and saved (its output folder), and the followed run's branch. Every
 // reader is injected; the route passes the real ones. Only the chat's own data: its links, messages, attachments and folder.
@@ -11,6 +11,7 @@ import { runCostKnown } from '../../shared/engine-switch.mjs';
 import { runEnginesOfRow } from '../artifacts.mjs';
 import { refFromHref, refsInText } from '../../shared/chip-refs.mjs';
 import { shownKindOf } from './show-files.mjs';
+import { linkStartedByChat } from './store.mjs';
 
 export const OVERVIEW_LIMIT = 50;
 const PID_RE = /^[0-9a-f]{8}$/;
@@ -64,11 +65,13 @@ export async function listOutFiles(dir, { max = 500, depth = 4 } = {}) {
   return out;
 }
 
-/** A PR watch fix round's parent (the marker names round 1, `branch.roundOf.pipelineId`, with `by: 'watch'`), or null. */
+/** A PR watch fix round's parent (the marker names round 1, `branch.roundOf.pipelineId`, with `by: 'watch'`, or `by: 'resolve'` for a conflict-fix run), or null. */
 function watchParentOf(row) {
   const m = parse(row?.branch)?.roundOf;
-  return m && m.by === 'watch' && typeof m.pipelineId === 'string' && PID_RE.test(m.pipelineId) && m.pipelineId !== row.id ? m.pipelineId : null;
+  return m && (m.by === 'watch' || m.by === 'resolve') && typeof m.pipelineId === 'string' && PID_RE.test(m.pipelineId) && m.pipelineId !== row.id ? m.pipelineId : null;
 }
+/** True for a conflict-fix run (marker `by: 'resolve'`), false for a Watch PR fix run. */
+function isResolveFix(row) { return parse(row?.branch)?.roundOf?.by === 'resolve'; }
 /** A round's number from its own marker (Infinity for a legacy fix run with none: it sorts by its start). */
 function roundNo(row) { const n = parse(row?.branch)?.roundOf?.round; return Number.isInteger(n) ? n : Infinity; }
 const usable = (row) => !!row && !row.deleted_at;
@@ -134,11 +137,12 @@ export async function buildThreadOverview(threadId, deps) {
     fixes.set(pid, { runId: runId || pid, parent: watchParentOf(rowOf(pid)) || origin, prUrl: typeof fix?.prUrl === 'string' ? fix.prUrl : null });
   };
 
-  // Started runs (D8): a link with a card (track_run leaves card_id NULL), minus the PR watch's fix runs, plus the
-  // occurrences of the chat's recurring schedules (never linked to the chat).
+  // Started runs (D8): a link the chat's own start made (store.mjs linkStartedByChat: a run card's, or a member of a
+  // sequence it started; track_run's is neither), minus the PR watch's fix runs, plus the occurrences of the chat's
+  // recurring schedules (never linked to the chat).
   const started = new Map();   // pipelineId → runId
   for (const l of links) {
-    if (!l.cardId) continue;
+    if (!linkStartedByChat(l)) continue;
     if (deps.isPrFix(l)) { noteFix(l.pipelineId, l.runId, deps.prFixOf?.(l) || null); continue; }
     if (!started.has(l.pipelineId)) started.set(l.pipelineId, l.runId || l.pipelineId);
   }
@@ -221,7 +225,7 @@ export async function buildThreadOverview(threadId, deps) {
   const frow = pid ? deps.findPipelineRowById(pid) : null;
   if (frow && !frow.deleted_at) followedRun = { pipelineId: frow.id, title: frow.title || frow.id, branch: firstBranch(frow) };
 
-  // Mentioned: the runs the chat only followed or tracked (a link without a card), the followed run, and the runs its
+  // Mentioned: the runs the chat only followed or tracked (a link it did not start), the followed run, and the runs its
   // replies named (each confirmed by its History row). A started run never repeats here; their PRs join Pull requests
   // last, marked `mentioned`.
   const mentioned = new Map();   // pipelineId → { runId, source }
@@ -232,7 +236,7 @@ export async function buildThreadOverview(threadId, deps) {
     if (watchParentOf(row)) { noteFix(p, runId, null); return; }
     mentioned.set(p, { runId: runId || p, source });
   };
-  for (const l of links) if (!l.cardId) mention(l.pipelineId, l.runId, 'link');
+  for (const l of links) if (!linkStartedByChat(l)) mention(l.pipelineId, l.runId, 'link');
   if (pid) mention(pid, pid, 'followed');
   for (const p of namedRunIds(messages)) mention(p, p, 'reply');
 
@@ -245,7 +249,7 @@ export async function buildThreadOverview(threadId, deps) {
   const rounds = parents.length && typeof deps.roundsOf === 'function' ? deps.roundsOf(parents) : null;
   for (const [origin, list] of rounds instanceof Map ? rounds : []) {
     for (const r of Array.isArray(list) ? list : []) {
-      if (!r || r.by !== 'watch' || typeof r.pipelineId !== 'string' || !PID_RE.test(r.pipelineId)) continue;
+      if (!r || (r.by !== 'watch' && r.by !== 'resolve') || typeof r.pipelineId !== 'string' || !PID_RE.test(r.pipelineId)) continue;
       noteFix(r.pipelineId, r.pipelineId, null);
       if (!fixes.get(r.pipelineId).parent) fixes.get(r.pipelineId).parent = origin;
     }
@@ -262,7 +266,7 @@ export async function buildThreadOverview(threadId, deps) {
     .map(({ row, runId }, i) => {
       const runEngine = runEngineOf(row);
       const runEngines = runEnginesOfRow(row);
-      return { runId, pipelineId: row.id, n: i + 1, status: row.status || 'unknown', phase: row.phase || null,
+      return { runId, pipelineId: row.id, n: i + 1, ...(isResolveFix(row) ? { by: 'resolve' } : {}), status: row.status || 'unknown', phase: row.phase || null,
         ...(withCost ? { costUsd: costOf(row, runEngine, runEngines), runEngine, ...(runEngines ? { runEngines } : {}) } : {}), startedAt: row.started_at || null, href: hrefOf(row) };
     });
   for (const r of runs) r.fixes = fixRows(r.pipelineId, true);

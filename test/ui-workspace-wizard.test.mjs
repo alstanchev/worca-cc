@@ -1058,7 +1058,7 @@ test('switching the engine drops a Claude model and posts engine + the codex pic
 
 test('a 428 marks the pick needed: the next Scan sends the pickers', async () => {
   const posts = [];
-  const required = { status: 428, body: { code: 'SCAN_MODEL_REQUIRED', engine: 'codex', error: `No scan model is set for ${engineLabel('codex')} — choose one to scan.` } };
+  const required = { status: 428, body: { code: 'SCAN_MODEL_REQUIRED', engine: 'codex', error: `No scan model is set for ${engineLabel('codex')}; choose one to scan.` } };
   const { window } = await boot({ fetchHandler: withEngine(posts, { ...CLAUDE_SETTINGS, runEngine: 'codex' }, (i) => (i === 0 ? required : null)) });
   goCreate(window);
   await tick(); await tick(); await tick();
@@ -1095,6 +1095,27 @@ test('a 409 overridable opens the consent; ticked OK posts again with allowUngua
   assert.ok(viewShown(doc, 'runs'), 'the run started');
 });
 
+test('a copilot-only install: engine untouched, a 409 overridable opens the consent; ticked, the same body is posted with allowUnguardedEngine', async () => {
+  const posts = [];
+  const refusal = { code: 'engine-refused', overridable: true, engines: ['copilot'], error: 'engine copilot: guardrail set "normal" has permission rules this engine cannot enforce: run it with the Permissive set, or tick Allow unguarded to run it without them' };
+  const { window } = await boot({ fetchHandler: withEngine(posts, { ...CLAUDE_SETTINGS, runEngine: 'copilot' }, (i) => (i === 0 ? { status: 409, body: refusal } : null)) });
+  goCreate(window);
+  await tick(); await tick(); await tick();
+  const doc = window.document;
+  await startScan(window);
+  assert.ok(confirmShown(doc), 'the consent dialog is open');
+  assert.equal(doc.getElementById('confirm-title').textContent, `Not scanned on ${engineLabel('copilot')}`);
+  assert.equal('engine' in posts[0], false, 'the untouched engine is not sent');
+  doc.getElementById('confirm-checkbox').checked = true;
+  doc.getElementById('confirm-ok').click();
+  for (let i = 0; i < 8; i += 1) await tick();
+  assert.equal(posts.length, 2);
+  assert.equal(posts[1].allowUnguardedEngine, true);
+  const { allowUnguardedEngine, ...again } = posts[1];
+  assert.deepEqual(again, posts[0], 'the same body, once more');
+  assert.ok(viewShown(doc, 'runs'), 'the run started');
+});
+
 test('… unticked or Cancel posts nothing more, shows the error, re-enables Scan', async () => {
   for (const how of ['unticked', 'cancel']) {
     const posts = [];
@@ -1115,7 +1136,7 @@ test('… unticked or Cancel posts nothing more, shows the error, re-enables Sca
 
 test('a 409 not overridable shows the error and posts once', async () => {
   const posts = [];
-  const refusal = { code: 'engine-refused', overridable: false, error: 'engine codex: codex is not signed in — run `codex login`' };
+  const refusal = { code: 'engine-refused', overridable: false, error: 'engine codex: codex is not signed in; run `codex login`' };
   const { window } = await boot({ fetchHandler: withEngine(posts, CLAUDE_SETTINGS, () => ({ status: 409, body: refusal })) });
   goCreate(window);
   await tick(); await tick(); await tick();

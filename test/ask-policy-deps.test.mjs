@@ -14,7 +14,6 @@ import { projectKey } from '../src/core/store.mjs';
 import { POLICY_BRANCH, POLICY_FILE, publishPolicy, resolveProjectPolicy, policyEvents, _testing } from '../src/core/policy/sync.mjs';
 import { _testing as metricsTesting } from '../src/core/metrics/sync.mjs';
 import { validatePolicyChange, applyPolicyChange, defaultPolicyDeps } from '../src/core/ask/policy-deps.mjs';
-import { scopePolicyValue } from '../src/core/policy/scope.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 
 const skip = process.platform === 'win32' ? 'pre-receive hooks / sh not portable to win32' : false;
@@ -44,7 +43,7 @@ before(async () => {
 
 test('enable here: the card, then the branch with an empty policy', { skip }, async () => {
   const card = await propose({ kind: 'enable', projectKey: gwKey, title: 'Gateway team policy' });
-  assert.equal(card.summary, 'Set up a team policy on gateway — on its own worca-policy branch');
+  assert.equal(card.summary, 'Set up a team policy on gateway, on its own worca-policy branch');
   const r = await applyPolicyChange(card);
   assert.deepEqual(r, { ok: true, action: 'created', detail: 'branch created on origin' });
   const doc = policyOn(gwBare);
@@ -56,7 +55,7 @@ test('enable here: the card, then the branch with an empty policy', { skip }, as
 test('edit: publishes ONE commit with the change; a no-op edit is refused at proposal', { skip }, async () => {
   const card = await propose({ kind: 'edit', projectKey: gwKey, message: 'set the team caps',
     set: [{ key: 'cost.pipelineLimitUsd', value: 10, kind: 'soft', requireReason: true }, { key: 'cost.totalLimitUsd', value: 150, kind: 'soft' }, { key: 'cost.pipelineLimitUsd', value: 25, kind: 'soft', forWorkspaceRuns: true }] });
-  assert.equal(card.summary, "Edit gateway's team policy — 3 changes");
+  assert.equal(card.summary, "Edit gateway's team policy (3 changes)");
   assert.deepEqual(card.changes.map((c) => [c.label, c.before, c.after]), [
     ['Per-pipeline cap (USD)', null, 'soft $10.00 · reason required'],
     ['Total cap per period (USD)', null, 'soft $150.00'],
@@ -102,17 +101,6 @@ test('follow: billing follows gateway; an edit proposed on billing publishes to 
   assert.equal(policyOn(blBare).fields, undefined, 'the marker is untouched');
 });
 
-test('scopePolicyValue: the team value from the cached policy; undefined when there is none or the read throws', { skip }, async () => {
-  const key = 'metrics.showLevels';
-  assert.equal(await scopePolicyValue({ kind: 'project', id: gwKey }, key), undefined, 'a policy that does not set the field');
-  await applyPolicyChange(await propose({ kind: 'edit', projectKey: gwKey, set: [{ key, value: true, kind: 'default' }] }));
-  assert.equal(await scopePolicyValue({ kind: 'project', id: gwKey }, key), true);
-  assert.equal(await scopePolicyValue({ kind: 'project', id: blKey }, key), true, 'a follower reads its home');
-  assert.equal(await scopePolicyValue({ kind: 'project', id: edKey }, key), undefined, 'no policy at all');
-  assert.equal(await scopePolicyValue({ kind: 'project', id: 'nope-00000000' }, key), undefined, 'the resolver throws: off, not an error');
-  assert.equal(await scopePolicyValue({ kind: 'workspace', id: 'nope' }, key), undefined);
-});
-
 test('workspace: set the policy home, read it for workspace runs, route the rest, clear the home', { skip }, async () => {
   ws = await createWorkspace({ name: 'IoT Platform', projectPaths: [gw, bl, ed] });
   assert.match((await validatePolicyChange({ kind: 'workspace_home', workspaceId: ws.id, homeProjectKey: edKey })).errors[0], /no team policy of its own/);
@@ -127,7 +115,6 @@ test('workspace: set the policy home, read it for workspace runs, route the rest
   assert.equal(read.policy.home, 'gateway'); assert.equal(read.policy.workspaceRun, true);
   assert.equal(read.rows.find((x) => x.key === 'cost.pipelineLimitUsd').team.value, 25, 'the workspaceRuns block applies to workspace runs');
   assert.ok(Array.isArray(read.deviations));
-  assert.equal(await scopePolicyValue({ kind: 'workspace', id: ws.id }, 'metrics.showLevels'), true, 'a workspace reads its policy home');
   const none = await defaultPolicyDeps().policy.read({ kind: 'project', id: edKey });
   assert.deepEqual([none.policy, none.reason], [null, 'not-enabled']);
   await assert.rejects(defaultPolicyDeps().policy.read({ kind: 'project', id: 'nope-00000000' }), { code: 'NOT_FOUND' });

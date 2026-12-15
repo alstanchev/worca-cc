@@ -84,14 +84,14 @@ test('an invalid layer is skipped once with a warning, never thrown (Review Focu
   const orig = console.warn;
   console.warn = (m) => warns.push(String(m));
   try {
-    writeUser({ runEngine: 'gpt', pipelineCostLimitUsd: -3, stepModels: { codex: { planner: { model: 'gpt-5.5', effort: 'max' } } },
+    writeUser({ runEngine: 'gpt', pipelineCostLimitUsd: -3, stepModels: { codex: { planner: { model: 'gpt-5.5', effort: 'none' } } },
       utilityModels: { codex: { title: { model: 'claude-opus-5-5' } } } });
     writeProjectRow({ extra: { settings: { runEngine: 'codex', askMaxTurns: 'lots' } } });
     assert.deepEqual(pick(resolveSetting('run.engine', { projectDir: dir })), { value: 'codex', source: 'project' });
     assert.deepEqual(pick(resolveSetting('pipelineCostLimitUsd', { projectDir: dir })), { value: null, source: 'default' });
     assert.deepEqual(pick(resolveSetting('pipelineCostLimitUsd', { projectDir: dir })), { value: null, source: 'default' });
     assert.deepEqual(pick(resolveSetting('askMaxTurns', { projectDir: dir })), { value: 400, source: 'default' });
-    assert.deepEqual(pick(resolveSetting('models.codex.steps.planner', { projectDir: dir })), { value: undefined, source: 'default' }, 'max is not a Codex effort');
+    assert.deepEqual(pick(resolveSetting('models.codex.steps.planner', { projectDir: dir })), { value: undefined, source: 'default' }, 'none is not a Codex effort');
     assert.deepEqual(pick(resolveSetting('models.codex.utility.title', { projectDir: dir })), { value: undefined, source: 'default' }, 'a known Claude model is invalid in a Codex slot');
     writeProjectRow({ extra: { settings: { runEngine: 'nope' } } });
     writeUser({ runEngine: 'codex' });
@@ -99,7 +99,7 @@ test('an invalid layer is skipped once with a warning, never thrown (Review Focu
   } finally { console.warn = orig; }
   const capWarns = warns.filter((w) => w.includes('pipelineCostLimitUsd'));
   assert.equal(capWarns.length, 1, warns.join('\n'));
-  assert.match(capWarns[0], /^\[worca\] ignoring invalid pipelineCostLimitUsd -3 in settings\.json — the next layer applies$/);
+  assert.match(capWarns[0], /^\[worca\] ignoring invalid pipelineCostLimitUsd -3 in settings\.json; the next layer applies$/);
   assert.ok(warns.some((w) => /askMaxTurns "lots" in project settings/.test(w)), warns.join('\n'));
 });
 
@@ -190,10 +190,10 @@ test('Gemini CLI and Qwen Code: step slots only, like Cursor', () => {
 test('pr.open: project > team default > none; no user layer (settings.json is ignored)', () => {
   const doc = (fields) => writeTeamPolicyPrefs(projectKey(dir), { present: true, docKnown: true, slug: 'acme/cascade', headSha: 'abc1234', delegateTo: null, doc: { ...TEAM_DOC, fields }});
   assert.deepEqual(pick(resolveSetting('pr.open', { projectDir: dir })), { value: 'none', source: 'default' });
-  assert.deepEqual(pick(resolveSetting('pr.slices', { projectDir: dir })), { value: 'each', source: 'default' });
-  doc({ 'pr.open': { kind: 'default', value: 'ready' }, 'pr.slices': { kind: 'default', value: 'one' } });
+  // Plan 08: pr.slices left the registry; a resolve of it is an unknown setting.
+  assert.throws(() => resolveSetting('pr.slices', { projectDir: dir }), /unknown setting "pr\.slices"/);
+  doc({ 'pr.open': { kind: 'default', value: 'ready' } });
   assert.deepEqual(pick(resolveSetting('pr.open', { projectDir: dir })), { value: 'ready', source: 'team' });
-  assert.deepEqual(pick(resolveSetting('pr.slices', { projectDir: dir })), { value: 'one', source: 'team' });
   writeUser({ pr: { open: 'draft' } });
   assert.equal(resolveSetting('pr.open', { projectDir: dir }).source, 'team', 'a user layer never applies');
   writeProjectRow({ extra: { settings: { pr: { open: 'draft' } } } });
@@ -205,26 +205,30 @@ test('pr.open: project > team default > none; no user layer (settings.json is ig
 
 test('chat.sourceBranch: project only', async () => {
   const { chatSourceBranchMode } = await import('../src/core/settings-cascade.mjs');
-  assert.deepEqual(pick(resolveSetting('chat.sourceBranch', { projectDir: dir })), { value: 'ask', source: 'default' });
-  assert.deepEqual(pick(resolveSetting('chat.sourceBranch')), { value: 'ask', source: 'default' });
+  assert.deepEqual(pick(resolveSetting('chat.sourceBranch', { projectDir: dir })), { value: 'current', source: 'default' });
+  assert.deepEqual(pick(resolveSetting('chat.sourceBranch')), { value: 'current', source: 'default' });
   // A value left in settings.json by an older Worca is never read, and never an error.
-  for (const stale of ['current', 'bogus']) {
+  for (const stale of ['require', 'bogus']) {
     writeUser({ chat: { sourceBranch: stale } });
     for (const scope of [{ projectDir: dir }, null]) {
       const r = resolveSetting('chat.sourceBranch', scope);
-      assert.deepEqual(pick(r), { value: 'ask', source: 'default' });
+      assert.deepEqual(pick(r), { value: 'current', source: 'default' });
       assert.equal(r.layers.user, undefined);
     }
-    assert.deepEqual(chatSourceBranchMode(null), { mode: 'ask', source: 'default' });
-    assert.deepEqual(resolveAll({ projectDir: dir })['chat.sourceBranch'].value, 'ask');
+    assert.deepEqual(chatSourceBranchMode(null), { mode: 'current', source: 'default', branch: null });
+    assert.deepEqual(resolveAll({ projectDir: dir })['chat.sourceBranch'].value, 'current');
   }
   writeUser({ chat: { sourceBranch: 'current' } });
   writeProjectRow({ extra: { settings: { chat: { sourceBranch: 'require' } } } });
   assert.deepEqual(pick(resolveSetting('chat.sourceBranch', { projectDir: dir })), { value: 'require', source: 'project' });
-  assert.deepEqual(chatSourceBranchMode({ projectDir: dir }), { mode: 'require', source: 'project' });
+  assert.deepEqual(chatSourceBranchMode({ projectDir: dir }), { mode: 'require', source: 'project', branch: null });
+  writeProjectRow({ extra: { settings: { chat: { sourceBranch: 'ask' } } } });
+  assert.deepEqual(chatSourceBranchMode({ projectDir: dir }), { mode: 'require', source: 'project', branch: null }, 'the retired ask reads require');
+  writeProjectRow({ extra: { settings: { chat: { sourceBranch: 'fixed', sourceBranchFixed: 'release/x' } } } });
+  assert.deepEqual(chatSourceBranchMode({ projectDir: dir }), { mode: 'fixed', source: 'project', branch: 'release/x' });
   writeProjectRow({ extra: { settings: { chat: { sourceBranch: 'bogus' } } } });
-  assert.deepEqual(pick(resolveSetting('chat.sourceBranch', { projectKey: projectKey(dir) })), { value: 'ask', source: 'project' });
-  assert.deepEqual(chatSourceBranchMode({ projectKey: 42 }), { mode: 'ask', source: 'default' }, 'a bad scope still answers');
+  assert.deepEqual(pick(resolveSetting('chat.sourceBranch', { projectKey: projectKey(dir) })), { value: 'current', source: 'project' });
+  assert.deepEqual(chatSourceBranchMode({ projectKey: 42 }), { mode: 'current', source: 'default', branch: null }, 'a bad scope still answers');
 });
 
 test('run.execEnv: user default, project override, the run wins, an invalid stored value is skipped', () => {

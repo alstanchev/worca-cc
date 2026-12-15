@@ -28,7 +28,8 @@ const finishGuide = (win, doc) => { const next = () => modal(doc).querySelector(
 test('every area shows one How it works button, on its own page and never in the top bar; nothing opens by itself (R-po-1, R-po-5, I-1)', async () => {
   const { doc, show } = await boot();
   assert.equal(doc.getElementById('howto-btn'), null, 'the top-bar button is gone');
-  for (const area of AREAS) {
+  // Design has no page of its own: its button shows in a design chat (the reloaded design chat's case below).
+  for (const area of AREAS.filter((a) => a !== 'design')) {
     await show(hashOf(area));
     assert.equal(modal(doc), null, `${area}: no modal on a first visit`);
     assert.equal(doc.querySelector('.topnav .page-howto, .topnav [data-howto-slot], .topnav [id*="howto"]'), null, `${area}: nothing in the top bar`);
@@ -46,8 +47,9 @@ test('every area shows one How it works button, on its own page and never in the
       assert.equal(doc.getElementById('wfv-howto-slot').previousElementSibling.querySelector('button').id, 'wfv-zoom', 'after the zoom menu');
     } else {
       assert.equal(btn.dataset.howtoArea, area, `${area}: the page's own guide`);
-      assert.equal(btn.title, `How ${pageTitle(area)} works`, `${area}: the tooltip names the page`);
-      assert.equal(btn.getAttribute('aria-label'), `How ${pageTitle(area)} works, new`);
+      const name = pageTitle(area);
+      assert.equal(btn.title, `How ${name} works`, `${area}: the tooltip names the page`);
+      assert.equal(btn.getAttribute('aria-label'), `How ${name} works, new`);
     }
   }
   await show('getting-started');
@@ -55,7 +57,7 @@ test('every area shows one How it works button, on its own page and never in the
 });
 
 test('Settings shows one How it works button on each section, at its line\'s end; in Simple mode too (R-po-1)', async () => {
-  const { doc, show } = await boot({ flags: ['design', 'requirements', 'gitAutomations'] });   // Automations is behind its flag
+  const { doc, show } = await boot({ flags: ['design', 'requirements'] });
   const pane = () => doc.querySelector('[data-view="settings"] .settings-pane:not(.hidden)');
   const reached = [];
   for (const tab of ['general', 'tags', 'presets', 'automations', 'runs', 'experimental', 'ask', 'guardrails', 'memory']) {
@@ -106,18 +108,22 @@ test('Chat keeps exactly one button whether its list shows or is folded: the lis
   click(window, doc.querySelector('.chat-history-toggle'));
   assert.deepEqual(where(), want(), 'and back');
   await show('chat/new/design');
-  assert.deepEqual(shownHowto(doc).map((b) => b.title), ['How Design works'], 'both follow the route');
-  assert.deepEqual([...doc.querySelectorAll('.chat-page .page-howto')].map((b) => b.dataset.howtoArea), ['design', 'design']);
+  assert.equal(window.location.hash, '#chat', 'precondition: #chat/new/design is the Chat home');
+  assert.deepEqual(shownHowto(doc).map((b) => b.title), ['How Chat works'], 'both follow the route');
+  assert.deepEqual([...doc.querySelectorAll('.chat-page .page-howto')].map((b) => b.dataset.howtoArea), ['chat', 'chat']);
 });
 
-test('the design start opens the Design guide, not the Chat one', async () => {
-  const { window, doc, show } = await boot();
-  await show('chat/new/design');
+test('#chat/new/design is the Chat home: its button opens the Chat guide; the Design guide follows a chat with a design only', async () => {
+  // A boot on the address routes once (show() routes twice, and the second route reads #chat whatever the first did).
+  const { window, doc } = await boot({ hash: 'chat/new/design' });
+  await settle();
+  assert.equal(window.location.hash, '#chat', 'precondition: the alias swapped to #chat');
+  assert.deepEqual(shownHowto(doc).map((b) => b.title), ['How Chat works'], 'one route paints the Chat guide');
   click(window, shownHowto(doc)[0]);
-  assert.equal(modal(doc).dataset.area, 'design');
+  assert.equal(modal(doc).dataset.area, 'chat');
 });
 
-test('a design chat reloaded on its address is Design once its design shows: the button says so and opens the Design guide; when the design goes it is Chat again', async () => {
+test('a design chat reloaded on its address has the Design guide once its design shows: the button says so and opens the Design guide; when the design goes it is Chat again', async () => {
   const TID = 'ask_00000001';
   const DID = 'd_0000000000a1';
   // The chats list has no row for it yet (this stub lists none), so the route paints Chat and Design comes only once the
@@ -133,9 +139,9 @@ test('a design chat reloaded on its address is Design once its design shows: the
   await settle();
   assert.equal(window.location.hash, `#chat/${TID}`, 'precondition: still on the design chat');
   const lit = () => [...doc.querySelectorAll('.nav button.active')].map((b) => b.dataset.nav);
-  assert.deepEqual(lit(), ['design'], 'precondition: the mounted design lights Design');
-  assert.equal(doc.getElementById('topnav-title').textContent, 'Design');
-  assert.deepEqual(shownHowto(doc).map((b) => b.title), ['How Design works'], 'the button follows the sidebar');
+  assert.deepEqual(lit(), ['chat'], 'precondition: a design chat lights Chat (the sidebar has no Design row)');
+  assert.equal(doc.getElementById('topnav-title').textContent, 'Chat');
+  assert.deepEqual(shownHowto(doc).map((b) => b.title), ['How Design works'], 'the button follows the route');
   click(window, shownHowto(doc)[0]);
   assert.equal(modal(doc).dataset.area, 'design');
   click(window, modal(doc).querySelector('.wg-close'));
