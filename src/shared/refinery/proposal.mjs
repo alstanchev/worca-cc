@@ -4,6 +4,7 @@
 
 import { GRADES, LEVELS, METHODS, MODE_LABELS, SIZES, STATUSES, TYPES, editableLevels, levelOf, stageBefore, taskEditable, tasksEditable, unsettledBy, untaskedBy, wasAgreed } from './model.mjs';
 import { checkRequirement, failing } from './checks.mjs';
+import { retireResult } from './verification.mjs';
 import { ANSWER_MAX, QUESTIONS_MAX, QUESTION_TEXT_MAX, openQuestions } from './question.mjs';
 
 export const PROPOSAL_LIMITS = Object.freeze({ summary: 200, changes: 20, text: 4000, ref: /^[a-z][a-z0-9_-]{0,15}$/i, id: 40 });
@@ -296,6 +297,7 @@ export function validateProposal(feature, raw, { who } = {}) {
         if (r.agreedVersion === undefined) r.agreedVersion = r.version;
         r.version += 1;
         r.status = STATUSES[0];
+        retireResult(r);
         const hit = dependants(copy, r.id);
         for (const x of hit) x.suspect = true;
         const ids = hit.map((x) => x.id);

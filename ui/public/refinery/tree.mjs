@@ -10,6 +10,7 @@ import { reopenForm } from './form.mjs';
 import { addRequirement, goTo } from './rows.mjs';
 import { addTaskForm, autoSwitch, projectLine } from './tasks.mjs';
 import { questionsCard } from './questions.mjs';
+import { acceptanceCard, verificationCard } from './results.mjs';
 import { openQuestions } from '../../../src/shared/refinery/question.mjs';
 
 // The drawing of the menu's #side-toggle (shell/main-column.html): a frame, a thin line while open, a block while shut.
@@ -110,6 +111,7 @@ export function overview(ctx, f) {
       missing.map((m) => h('div', { class: 'rf-missing-line' }, h('span', { text: m.text }), m.id && order.includes(m.id) ? h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: `Open ${m.id}`, onclick: () => goTo(ctx, m.id) }) : null)),
       door('Ask in Chat what is missing', () => ({ text: DOORS.missing }))));
   }
+  for (const part of [verificationCard(ctx, f), acceptanceCard(ctx, f)]) if (part) out.push(part);
   const gaps = gapsDrawn(f, s.mode, s.proposal);
   if (gaps.length) {
     out.push(cardNoted('Gaps', openChat ? 'Select the ones to resolve, or resolve all.' : null, gaps.map((g) => gapRow(ctx, g, resolve)), openChat ? resolve.el : null));

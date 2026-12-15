@@ -4,6 +4,7 @@
 
 import { stageBefore, taskState } from './model.mjs';
 import { openQuestions } from './question.mjs';
+import { resultCounts } from './verification.mjs';
 
 const list = (v) => (Array.isArray(v) ? v : []);
 
@@ -34,11 +35,29 @@ export function earlierNotDone(feature, taskId) {
   return tasks.slice(0, Math.max(0, tasks.findIndex((t) => t.id === taskId))).filter((t) => taskState(t) !== 'done').map((t) => t.id);
 }
 
-/** The chips a board card in Build carries about its work: [{ text, tone }]. */
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+/** The chips of the results of one owner's requirements: "k of n verified" (dev) or "k of n accepted" (po), then warn chips. */
+export function resultChips(feature, owner) {
+  const c = resultCounts(feature, owner);
+  if (!c.total) return [];
+  const dev = owner === 'dev';
+  const out = [{ text: `${c.done} of ${c.total} ${dev ? 'verified' : 'accepted'}`, tone: c.done === c.total ? 'ok' : '' }];
+  const warn = (n, text) => { if (n > 0) out.push({ text, tone: 'warn' }); };
+  warn(c.failed, dev ? `${c.failed} failed` : `${c.failed} not accepted`);
+  warn(c.again, `${c.again} to check again`);
+  const gaps = dev ? c.gap : resultCounts(feature, 'dev').gap;
+  warn(gaps, plural(gaps, 'gap', 'gaps'));
+  return out;
+}
+
+/** The chips a board card carries about its work or its results: [{ text, tone }]. */
 export function cardChips(feature, mode) {
   const tasks = list(feature.tasks);
   const asked = mode === 'dev' && !stageBefore(feature.stage, 'ready') && feature.stage !== 'done' ? openQuestions(feature).length : 0;
   const questions = asked ? [{ text: asked === 1 ? '1 question' : `${asked} questions`, tone: '' }] : [];
+  if (feature.stage === 'verify') return [...resultChips(feature, 'dev'), ...questions];
+  if (feature.stage === 'validate') return [...resultChips(feature, 'po'), ...questions];
   if (feature.stage !== 'build' || !tasks.length) return questions;
   const dev = mode === 'dev';
   const first = (state) => tasks.find((t) => taskState(t) === state);

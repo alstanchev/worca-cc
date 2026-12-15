@@ -98,13 +98,20 @@ export function seedFeatures() {
     feature(6, 'Rerun after a partial failure', 'After a partial failure the whole rollout has to be started again by hand.', 'validate', {
       br: [['A failed rollout shall be recoverable without repeating finished work.']],
       str: [['An operator shall be able to rerun a rollout for the failed environments only.', { acceptance: 'A rerun after a failure on test-2 touches test-2 only.' }]],
-      swr: [['The rollout job shall accept a list of environments to rerun.', { criterion: 'A rerun request with one environment changes that environment only.' }]],
-      tasks: [['Add the rerun list to the rollout job', [1], 'M']],
+      swr: [
+        ['The rollout job shall accept a list of environments to rerun.', { criterion: 'A rerun request with one environment changes that environment only.',
+          result: { outcome: 'passed', evidence: 'Reran test-2 alone: test-1 and test-3 kept their snapshot.', method: 'Test', version: 1, by: DEV, at: '2026-12-02T10:00:00.000Z' } }],
+        ['The rollout job shall write the name of each rerun environment to the job log.', { criterion: 'A rerun of test-2 writes one log line that names test-2.', status: 'agreed',
+          result: { outcome: 'gap', evidence: 'The log line is written, but the job log is not shown in the operator page yet.', method: 'Test', version: 1, by: DEV, at: '2026-12-02T10:30:00.000Z' } }],
+      ],
+      tasks: [['Add the rerun list to the rollout job', [1], 'M'], ['Write the rerun environments to the job log', [2], 'S']],
     }),
     feature(5, 'Read the snapshot from the source database', 'Snapshots are typed in by hand from the source system, with mistakes every month.', 'done', {
       br: [['Configuration snapshots shall come from the source system without retyping.']],
-      str: [['The service shall create a snapshot from the current state of the source database.', { acceptance: 'A new snapshot equals the source database content at that moment.' }]],
-      swr: [['The snapshot job shall read every configuration table of the source database in one read transaction.', { criterion: 'A snapshot taken during concurrent writes is consistent.' }]],
+      str: [['The service shall create a snapshot from the current state of the source database.', { acceptance: 'A new snapshot equals the source database content at that moment.',
+        result: { outcome: 'accepted', evidence: '', version: 1, by: PO, at: '2026-12-02T12:00:00.000Z' } }]],
+      swr: [['The snapshot job shall read every configuration table of the source database in one read transaction.', { criterion: 'A snapshot taken during concurrent writes is consistent.',
+        result: { outcome: 'passed', evidence: 'Took a snapshot during 200 concurrent writes: the content matched one point in time.', method: 'Test', version: 1, by: DEV, at: '2026-12-02T11:00:00.000Z' } }]],
       tasks: [['Read the source tables in one transaction', [1], 'L']],
     }),
   ];

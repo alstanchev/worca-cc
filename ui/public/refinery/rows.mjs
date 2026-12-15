@@ -9,6 +9,7 @@ import { chip } from './shared.mjs';
 import { gapsOf, placeOf, proposedRows, readOnlyNote, statusChips, treeOrder, treeRows, vagueSpans } from './derive.mjs';
 import { checkChips, proposalForm, requirementForm, suspectWhy } from './form.mjs';
 import { addTaskForm } from './tasks.mjs';
+import { resultBlock } from './results.mjs';
 
 const live = (f) => f.requirements.filter((r) => r.status !== 'dropped');
 const GAP_TEXT = Object.freeze({
@@ -89,6 +90,7 @@ export function selectedRequirement(ctx, f, r) {
       door('Resolve in Chat', () => ({ text: resolveText([g]) })))),
     checkChips(ctx, checks),
     said ? h('div', { class: 'rf-said' }, h('span', { class: 'rf-label', text: said[0] }), h('p', { text: said[1] || 'Not said yet' })) : null,
+    resultBlock(ctx, f, r),
     h('dl', { class: 'rf-facts' }, facts.map(([k, v]) => [h('dt', { text: k }), h('dd', { text: v || '–' })]),
       h('dt', { text: 'Derives from' }), h('dd', {}, parents.length ? parents.map((id) => idLink(ctx, f, id)) : '–')),
     r.suspect ? h('p', { class: 'rf-note', text: `Suspect: ${suspectWhy(f, r)}` }) : null,

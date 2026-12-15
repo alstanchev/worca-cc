@@ -3,6 +3,7 @@
 // ISO/IEC/IEEE 29148:2018 and MUST be checked against the standard before a document is called conforming.
 
 import { levelOf } from './model.mjs';
+import { RESULT_WORDS, resultLevel, resultState } from './verification.mjs';
 
 /** A section: { n, title, level?, types? } lists requirements of that level (and types); `verify` mirrors them. */
 export const OUTLINES = Object.freeze({
@@ -37,7 +38,21 @@ export const OUTLINES = Object.freeze({
 
 const cell = (v) => String(v ?? '').replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim() || '–';
 
-function requirementBlock(r) {
+const day = (iso) => String(iso || '').slice(0, 10);
+/** What the SRS says a software requirement's evidence is: the text, or the reason of a gap. */
+const evidenceOf = (r) => (r.result.outcome === 'gap' ? `Gap: ${r.result.evidence}` : r.result.evidence);
+
+/** The acceptance rows of a stakeholder requirement that has a result (W22). */
+function acceptanceRows(f, r) {
+  const res = r.result;
+  const state = resultState(f, r);
+  let word = RESULT_WORDS.po[state];
+  if (state === 'accepted' && res.gaps?.length) word = `Accepted with the gap ${res.gaps.join(', ')}`;
+  else if (state === 'rejected') word = `Not accepted: ${res.evidence}`;
+  return [['Acceptance', word], ['Accepted by', `${res.by}, ${day(res.at)}`]];
+}
+
+function requirementBlock(f, r) {
   const dev = levelOf(r.level)?.mode === 'dev';
   const rows = [
     ['Type', r.type], ['Version', r.version], ['Status', r.status], ['Owner', r.owner], ['Source', r.source],
@@ -45,6 +60,7 @@ function requirementBlock(r) {
     ...(dev ? [['Difficulty', r.difficulty]] : []),
     ['Derives from', (r.derivesFrom || []).join(', ')],
     ...(r.level === 'stakeholder' ? [['Acceptance criterion', r.acceptance]] : []),
+    ...(r.level === 'stakeholder' && r.result ? acceptanceRows(f, r) : []),
   ];
   return [`**${r.id}** ${String(r.statement || '').trim()}`, '', '| Attribute | Value |', '|---|---|', ...rows.map(([k, v]) => `| ${k} | ${cell(v)} |`), ''];
 }
@@ -64,13 +80,18 @@ export function renderDocument(kind, feature) {
     if (s.verify) {
       const rows = all.filter((r) => r.level === s.verify);
       if (!rows.length) { out.push('_No requirements yet._', ''); continue; }
+      if (rows.some((r) => r.result)) {
+        out.push('| Requirement | Method | Passes when | Result | Evidence |', '|---|---|---|---|---|',
+          ...rows.map((r) => `| ${r.id} | ${cell(r.method)} | ${cell(r.criterion)} | ${r.result ? cell(RESULT_WORDS[resultLevel(r)][resultState(feature, r)]) : '–'} | ${r.result ? cell(evidenceOf(r)) : '–'} |`), '');
+        continue;
+      }
       out.push('| Requirement | Method | Passes when |', '|---|---|---|', ...rows.map((r) => `| ${r.id} | ${cell(r.method)} | ${cell(r.criterion)} |`), '');
       continue;
     }
     if (!s.level) { out.push('_Not applicable to this feature (tailored out in the proof of concept)._', ''); continue; }
     const rows = all.filter((r) => r.level === s.level && (!s.types || s.types.includes(r.type)));
     if (!rows.length) { out.push('_None._', ''); continue; }
-    for (const r of rows) out.push(...requirementBlock(r));
+    for (const r of rows) out.push(...requirementBlock(feature, r));
   }
   return out.join('\n');
 }

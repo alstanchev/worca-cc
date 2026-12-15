@@ -4,9 +4,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { mountRefineryView, staleFields } from '../ui/public/refinery/view.mjs';
-import { gapsDrawn, cardChip, columnsOf, developerSummary, gapsOf, gateSummary, groupFeatures, historyDays, isGap, missingRows, needsYou, nextStep, placeOf, proposalApplies, proposedRows, readOnlyNote, rfTabFor, staleIds, statusChips, trackSteps, treeChip, treeOrder, treeRows, vagueSpans } from '../ui/public/refinery/derive.mjs';
+import { gapsDrawn, cardChip, columnsOf, developerSummary, gapsOf, gateSummary, groupFeatures, historyDays, isGap, missingRows, needsYou, nextStep, placeOf, proposalApplies, proposedRows, readOnlyNote, rfTabFor, staleIds, statusChips, trackSteps, treeChip, treeOrder, resultChip, treeRows, vagueSpans } from '../ui/public/refinery/derive.mjs';
 import { seedFeatures } from '../src/core/refinery/seed.mjs';
-import { LATER } from '../ui/public/refinery/shared.mjs';
+import { renderDocument } from '../src/shared/refinery/documents.mjs';
+import { createHash } from 'node:crypto';
+import { cardChips } from '../src/shared/refinery/progress.mjs';
 import { STAGES } from '../src/shared/refinery/model.mjs';
 import { summarize } from '../src/shared/refinery/checks.mjs';
 import { previewProposal, validateProposal } from '../src/shared/refinery/proposal.mjs';
@@ -135,9 +137,11 @@ test('T-H1 gateSummary: counts, first open check, the other mode, later stages',
   assert.equal(empty.text, 'At least one stakeholder requirement');
   const ok = gateSummary(seed(11, { stage: 'stakeholder' }), 'po');
   assert.deepEqual([ok.text, ok.enabled], ['3 of 3 pass', true]);
-  assert.equal(gateSummary(seed(7), 'dev').text, LATER);
+  assert.equal(gateSummary(seed(7), 'dev').text, '0 of 1 verified');
+  assert.equal(gateSummary(seed(6), 'po').text, '0 of 1 accepted');
+  assert.equal(gateSummary(seed(6), 'dev').text, 'Waiting for the PO: accept feature.');
   const done = gateSummary(seed(5), 'po');
-  assert.deepEqual([done.accepted, done.text], [true, LATER]);
+  assert.deepEqual([done.accepted, done.text], [true, '']);
 });
 
 test('T-D2 historyDays: newest first by local day, HH:MM, the later push first on a tie, year only when it differs', () => {
@@ -424,7 +428,7 @@ test('S-placeof: the keys above a row and the PO line', () => {
 test('S-next: every case of the next-step line', () => {
   const n = (f, mode) => nextStep(f, mode);
   assert.deepEqual(n(seed(5), 'po'), { tone: 'green', kicker: 'Done', text: 'Accepted.', goTo: null });
-  assert.deepEqual([n(seed(7), 'dev').tone, n(seed(7), 'dev').kicker, n(seed(6), 'po').kicker], ['blue', 'Later', 'Later']);
+  assert.deepEqual([n(seed(7), 'po').kicker, n(seed(6), 'dev').kicker], ['With the developer', 'With the PO']);
   assert.deepEqual(n(seed(10), 'po'), { tone: 'blue', kicker: 'With the developer', text: gateSummary(seed(10), 'po').text, goTo: null });
   assert.equal(n(seed(12), 'dev').kicker, 'With the PO');
   const five = n(seed(10), 'dev');
@@ -514,4 +518,114 @@ test('S-reopened-po: gaps and the next step leave out rows the PO tree does not 
   assert.match(n.text, /At least one stakeholder requirement/);
   assert.doesNotMatch(n.text, /gap/);
   assert.ok(!['SYR-9-1', 'SWR-9-3'].includes(n.goTo));
+});
+
+const rec = (f, id, outcome, at = '2026-12-09T00:00:00.000Z', extra = {}) => {
+  const r = req(f, id);
+  r.result = { outcome, evidence: 'saw it', method: 'Test', version: 1, by: 'x', at, ...extra };
+  return f;
+};
+const resChipOf = (f, id) => resultChip(f, req(f, id));
+
+test('S-chip-1 the result chip: words, tones and where it shows', () => {
+  const seven = seed(7);
+  assert.deepEqual(resChipOf(seven, 'SWR-7-1'), { text: 'To verify', tone: 'grey' });
+  assert.equal(resChipOf(seven, 'STR-7-1'), null, 'a stakeholder row before Validate, no result');
+  assert.equal(resChipOf(seven, 'BR-7-1'), null);
+  assert.deepEqual(resChipOf(rec(seed(7), 'SWR-7-1', 'passed'), 'SWR-7-1'), { text: 'Verified', tone: 'ok' });
+  assert.deepEqual(resChipOf(rec(seed(7), 'SWR-7-1', 'failed'), 'SWR-7-1'), { text: 'Failed', tone: 'red' });
+  assert.deepEqual(resChipOf(rec(seed(7), 'SWR-7-1', 'gap'), 'SWR-7-1'), { text: 'Gap', tone: 'warn' });
+  const again = rec(seed(7), 'SWR-7-1', 'passed', '2026-11-01T00:00:00.000Z');
+  assert.deepEqual(resChipOf(again, 'SWR-7-1'), { text: 'Check again', tone: 'warn' });
+  const six = seed(6);
+  assert.deepEqual(resChipOf(six, 'STR-6-1'), { text: 'To accept', tone: 'grey' });
+  assert.deepEqual(resChipOf(rec(seed(6), 'STR-6-1', 'accepted', '2026-12-09T00:00:00.000Z'), 'STR-6-1'), { text: 'Accepted', tone: 'ok' });
+  assert.deepEqual(resChipOf(rec(seed(6), 'STR-6-1', 'rejected'), 'STR-6-1'), { text: 'Not accepted', tone: 'red' });
+  assert.equal(resChipOf(seed(9), 'SWR-9-1'), null, 'Plan');
+  assert.equal(resChipOf(seed(8), 'SWR-8-1'), null, 'Build, no result');
+  assert.equal(resChipOf(rec(seed(8), 'SWR-8-1', 'failed'), 'SWR-8-1').text, 'Failed');
+  assert.equal(resChipOf(rec(seed(7), 'STR-7-1', 'accepted'), 'STR-7-1').text, 'Accepted', 'a stakeholder result shows before Validate');
+});
+
+test('S-chip-2 the tree chip: gap, then Suspect, then the result chip', () => {
+  const f = seed(6);
+  assert.equal(treeChip(f, req(f, 'SWR-6-1'), 'dev').text, 'Verified');
+  req(f, 'SWR-6-1').suspect = true;
+  assert.equal(treeChip(f, req(f, 'SWR-6-1'), 'dev').text, 'Suspect');
+  assert.equal(statusChips(f, req(f, 'SWR-6-2'), true).map((c) => c.text).join('|'), 'Unsaved|Gap');
+});
+
+test('S-needs Needs you per mode and stage', () => {
+  const seven = seed(7);
+  assert.equal(needsYou(seven, req(seven, 'SWR-7-1'), 'dev'), true);
+  assert.equal(needsYou(seven, req(seven, 'SWR-7-1'), 'po'), false);
+  assert.equal(needsYou(rec(seed(7), 'SWR-7-1', 'passed'), req(rec(seed(7), 'SWR-7-1', 'passed'), 'SWR-7-1'), 'dev'), false);
+  const failed = rec(seed(7), 'SWR-7-1', 'failed');
+  assert.equal(needsYou(failed, req(failed, 'SWR-7-1'), 'dev'), true);
+  assert.equal(needsYou(rec(seed(7), 'SWR-7-1', 'gap'), req(rec(seed(7), 'SWR-7-1', 'gap'), 'SWR-7-1'), 'dev'), false);
+  const six = seed(6);
+  assert.equal(needsYou(six, req(six, 'STR-6-1'), 'po'), true);
+  assert.equal(needsYou(six, req(six, 'STR-6-1'), 'dev'), false);
+  assert.equal(needsYou(six, req(six, 'SWR-6-1'), 'dev'), false);
+  const rejected = rec(seed(6), 'STR-6-1', 'rejected', '2026-12-09T00:00:00.000Z');
+  assert.equal(needsYou(rejected, req(rejected, 'STR-6-1'), 'po'), true);
+});
+
+test('S-next-verify every case of the Verify line', () => {
+  const f = seed(7);
+  assert.deepEqual(nextStep(f, 'dev'), { tone: 'amber', kicker: 'Next step', text: 'Check SWR-7-1. 0 of 1 verified.', goTo: 'SWR-7-1' });
+  const failed = rec(seed(7), 'SWR-7-1', 'failed');
+  assert.deepEqual(nextStep(failed, 'dev'), { tone: 'red', kicker: 'Next step', text: 'SWR-7-1 failed. Fix it in Build, record a gap or change the requirement.', goTo: 'SWR-7-1' });
+  assert.deepEqual(nextStep(rec(seed(7), 'SWR-7-1', 'gap'), 'dev'), { tone: 'green', kicker: 'Next step', text: 'Every check passes. Verification done.', goTo: null });
+});
+
+test('S-next-verify names the first open row in tree order, a repeat check included', () => {
+  const f = seed(7);
+  const second = { ...req(f, 'SWR-7-1'), id: 'SWR-7-2' };
+  f.requirements.push(second);
+  const order = treeOrder(f, 'dev');
+  const [early, late] = ['SWR-7-1', 'SWR-7-2'].sort((a, b) => order.indexOf(a) - order.indexOf(b));
+  f.requirements = [req(f, late), ...f.requirements.filter((r) => r.id !== late)];
+  assert.equal(nextStep(f, 'dev').goTo, early);
+  rec(f, early, 'passed');
+  assert.equal(nextStep(f, 'dev').goTo, late);
+  f.tasks[0].satisfies = ['SWR-7-1', 'SWR-7-2'];
+  req(f, early).result.at = '2000-01-01T00:00:00.000Z';
+  assert.equal(nextStep(f, 'dev').goTo, early, 'a task finished after the result asks again; it comes first in tree order');
+});
+
+test('S-next-validate every case of the Validate line', () => {
+  const f = seed(6);
+  assert.deepEqual(nextStep(f, 'po'), { tone: 'amber', kicker: 'Next step', text: 'Decide on STR-6-1. 0 of 1 accepted.', goTo: 'STR-6-1' });
+  assert.deepEqual(nextStep(rec(seed(6), 'STR-6-1', 'rejected'), 'po'), { tone: 'red', kicker: 'Next step', text: 'STR-6-1 is not accepted. Send the feature back to the developer.', goTo: 'STR-6-1' });
+  assert.deepEqual(nextStep(rec(seed(6), 'STR-6-1', 'accepted'), 'po'), { tone: 'green', kicker: 'Next step', text: 'Every check passes. Accept feature.', goTo: null });
+});
+
+test('S-devline the PO fold row ends with the verified count', () => {
+  const rows = treeRows(seed(6), { mode: 'po', unfolded: new Set() });
+  assert.match(rows.find((r) => r.kind === 'fold').text, / · 1 of 2 verified$/);
+  assert.doesNotMatch(treeRows(seed(8), { mode: 'po' }).find((r) => r.kind === 'fold').text, /verified/);
+});
+
+test('S-card the board chip is the first warn chip, the list shows every chip', () => {
+  assert.deepEqual(cardChip(seed(6), 'po'), { text: '1 gap', tone: 'warn' });
+  assert.deepEqual(cardChips(seed(6), 'po').map((c) => c.text), ['0 of 1 accepted', '1 gap']);
+});
+
+const hash = (t) => createHash('sha256').update(t).digest('hex');
+test('S-doc-1 a feature with no result renders exactly as before', () => {
+  assert.equal(hash(renderDocument('SRS', seed(7))), 'a806c1d336e70ddcc2d5e67e9d6caf6c2569ba0c3e272bdadc61414df7da45c0');
+  assert.equal(hash(renderDocument('StRS', seed(7))), '8dff339265e2455b401b7fa1d765f92cdeb78ae7a294490f8d95f6f235dd7935');
+});
+
+test('S-doc-2/3 results reach the SRS and the StRS', () => {
+  const srs = renderDocument('SRS', seed(6));
+  assert.match(srs, /\| Requirement \| Method \| Passes when \| Result \| Evidence \|/);
+  assert.match(srs, /\| SWR-6-1 \|.*\| Verified \| Reran test-2 alone/);
+  assert.match(srs, /\| Gap \| Gap: The log line is written/);
+  const st = renderDocument('StRS', seed(5));
+  assert.match(st, /\| Acceptance \| Accepted \|\n\| Accepted by \| Maria \(PO\), 2026-12-02 \|/);
+  assert.doesNotMatch(renderDocument('StRS', seed(7)), /Accepted by/);
+  const gap = rec(seed(6), 'STR-6-1', 'accepted', '2026-12-09T00:00:00.000Z', { gaps: ['SWR-6-2'], evidence: '' });
+  assert.match(renderDocument('StRS', gap), /Accepted with the gap SWR-6-2/);
 });

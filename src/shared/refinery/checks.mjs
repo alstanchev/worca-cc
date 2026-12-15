@@ -2,6 +2,7 @@
 // and on a plan. Pure and browser-safe, so the card shows the same verdict while typing that the server gives at a
 // gate. The characteristics and the word lists follow ISO/IEC/IEEE 29148 as remembered: check them against the text.
 
+import { resultLevel, resultState } from './verification.mjs';
 import { PARENT_LEVELS, TASK_STATES, levelOf, taskState, taskStateLabel } from './model.mjs';
 
 /** Wording the standard warns about, one list per kind. English only. */
@@ -147,12 +148,38 @@ export function checkBuild(feature) {
   ];
 }
 
+const idsIn = (feature, owner, ...states) => list(feature.requirements)
+  .filter((r) => r.status !== 'dropped' && resultLevel(r) === owner && states.includes(resultState(feature, r))).map((r) => r.id);
+const withIds = (ids, lead) => (ids.length ? `${lead}: ${ids.join(', ')}.` : '');
+
+/** The checks on a card leaving Verify: every system and software requirement has a result that is not a failure. */
+export function checkVerify(feature) {
+  const open = idsIn(feature, 'dev', 'todo', 'again');
+  const failed = idsIn(feature, 'dev', 'failed');
+  return [
+    { key: 'checked', label: 'Every requirement has a result', ok: open.length === 0, detail: withIds(open, 'To verify') },
+    { key: 'failed', label: 'No requirement is failed', ok: failed.length === 0, detail: withIds(failed, 'Failed') },
+  ];
+}
+
+/** The checks on a card leaving Validate: every stakeholder requirement is accepted. */
+export function checkAccept(feature) {
+  const open = idsIn(feature, 'po', 'todo', 'again');
+  const rejected = idsIn(feature, 'po', 'rejected');
+  return [
+    { key: 'decided', label: 'Every stakeholder requirement has a decision', ok: open.length === 0, detail: withIds(open, 'To decide') },
+    { key: 'rejected', label: 'Every stakeholder requirement is accepted', ok: rejected.length === 0, detail: withIds(rejected, 'Not accepted') },
+  ];
+}
+
 /** The checks a gate runs, by gate key. */
 export function checkGate(gate, feature) {
   if (gate === 'agree-stakeholder') return checkSet(feature, ['business', 'stakeholder']);
   if (gate === 'agree-software') return checkSet(feature, ['system', 'software']);
   if (gate === 'create-tasks') return checkPlan(feature);
   if (gate === 'finish-build') return checkBuild(feature);
+  if (gate === 'finish-verify') return checkVerify(feature);
+  if (gate === 'accept') return checkAccept(feature);
   return [];
 }
 

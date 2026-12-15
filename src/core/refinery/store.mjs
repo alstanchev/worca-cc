@@ -8,6 +8,7 @@ import { worcaHome } from '../projects.mjs';
 import { writeJsonAtomic } from '../json-atomic.mjs';
 import { GATES, LEVELS, MODE_LABELS, SIZES, STATUSES, editableLevels, levelOf, projectLockedByRuns, reopenTarget, stageBefore, stageOf, taskEditable, taskState, taskStateLabel, tasksEditable, unsettledBy, untaskedBy, wasAgreed } from '../../shared/refinery/model.mjs';
 import { checkGate } from '../../shared/refinery/checks.mjs';
+import { EVIDENCE_MAX, RESULT_STAGE, below, gapsBelow, resultLevel, resultProblem, resultState, retireResult, withResult } from '../../shared/refinery/verification.mjs';
 import { checkStored, editStoredChange, previewProposal, splitStored, validateProposal } from '../../shared/refinery/proposal.mjs';
 import { ANSWER_MAX, QUESTIONS_MAX, QUESTION_TEXT_MAX, openQuestions } from '../../shared/refinery/question.mjs';
 import { seedFeatures } from './seed.mjs';
@@ -152,7 +153,8 @@ function landing(f, to) {
     }
     if (stage === 'plan') { if (checkGate('create-tasks', f).some((c) => !c.ok)) break; stage = 'build'; continue; }
     if (stage === 'build') { if (checkGate('finish-build', f).some((c) => !c.ok)) break; stage = 'verify'; continue; }
-    stage = from;   // verify and later: nothing in the proof of concept holds a card there
+    if (stage === 'verify') { if (checkGate('finish-verify', f).some((c) => !c.ok)) break; stage = 'validate'; continue; }
+    stage = from;   // validate and later: nothing in the proof of concept holds a card there
   }
   return stage;
 }
@@ -196,6 +198,7 @@ export function updateRequirement(n, id, { mode, who, ...body }) {
       if (r.agreedVersion === undefined) r.agreedVersion = r.version;
       r.version += 1;
       r.status = STATUSES[0];
+      retireResult(r);
       markSuspect(f, r);
       event(f, who, `${r.id} changed: version ${r.version}`);
     } else event(f, who, `${r.id} changed`);
@@ -542,6 +545,108 @@ export function answerQuestion(n, id, { text: raw, mode, who } = {}) {
     if (q.answer && q.answer.text === t) return unchanged(f);
     q.answer = { text: t, by: who || 'Developer', at: new Date().toISOString() };
     event(f, who, `${q.id} answered`);
+    return f;
+  });
+}
+
+/** A result stamp later than every result already on the card, so "newer" is never a tie. */
+function stamp(f) {
+  const latest = Math.max(0, ...f.requirements.map((r) => (r.result ? Date.parse(r.result.at) || 0 : 0)));
+  return new Date(Math.max(Date.now(), latest + 1)).toISOString();
+}
+
+const OWNER_WORDS = { dev: 'Developer', po: 'PO' };
+
+/** The developer (system, software) or the PO (stakeholder) records what they saw on one requirement. */
+export function recordResult(n, id, { outcome, evidence, gaps, mode, who }) {
+  modeOf(mode);
+  return mutate((data) => {
+    const f = find(data, n);
+    const r = f.requirements.find((x) => x.id === id);
+    if (!r) throw new RefineryError('No such requirement', 404);
+    const owner = resultLevel(r);
+    if (!owner) throw new RefineryError(resultProblem(f, r, { outcome, evidence }), 400);
+    if (mode !== owner) throw new RefineryError(`Results on ${levelOf(r.level).label.toLowerCase()}s are recorded by the ${OWNER_WORDS[owner]}.`, 403);
+    if (f.stage !== RESULT_STAGE[owner]) throw new RefineryError(`Results on ${levelOf(r.level).label.toLowerCase()}s are recorded in ${owner === 'dev' ? 'Verify' : 'Validate'}.`, 409);
+    const problem = resultProblem(f, r, { outcome, evidence });
+    if (problem) throw new RefineryError(problem, 400);
+    let listed = [];
+    if (outcome === 'accepted') {
+      listed = gaps === undefined ? [] : idList(gaps, 'gaps');
+      const now = gapsBelow(f, id).map((x) => x.id);
+      if (listed.length !== now.length || listed.some((g) => !now.includes(g))) {
+        throw new RefineryError(`The gaps below ${id} changed. Look at them again.`, 409, 'GAPS_CHANGED');
+      }
+    }
+    const said = typeof evidence === 'string' ? evidence.trim() : '';
+    const by = who || MODE_LABELS[mode];
+    withResult(r, { outcome, evidence: said, ...(owner === 'dev' ? { method: r.method } : {}), version: r.version, by, at: stamp(f), ...(listed.length ? { gaps: listed } : {}) });
+    const what = { passed: 'verified', failed: 'failed verification', gap: 'recorded as a gap', accepted: listed.length ? `accepted with a gap: ${listed.join(', ')}` : 'accepted', rejected: 'not accepted' }[outcome];
+    event(f, who, `${id} ${what}`);
+    return f;
+  });
+}
+
+/** Fix in Build: one new task at the end for each failed requirement, and the card goes back to Build. */
+export function fixInBuild(n, { ids, mode, who }) {
+  devOnly(mode, 'Only the developer sends a fix to Build.');
+  return mutate((data) => {
+    const f = find(data, n);
+    if (f.stage !== 'verify') throw new RefineryError('Fix in Build is pressed in Verify.', 409);
+    if (!Array.isArray(ids) || !ids.length) throw new RefineryError('Name the failed requirements to fix.');
+    const wanted = idList(ids, 'ids');
+    const rows = wanted.map((id) => {
+      const r = f.requirements.find((x) => x.id === id && x.status !== 'dropped');
+      if (!r) throw new RefineryError('No such requirement', 404);
+      if (resultLevel(r) !== 'dev') throw new RefineryError(`${id} is not a system or software requirement.`);
+      return r;
+    });
+    const notFailed = rows.filter((r) => resultState(f, r) !== 'failed').map((r) => r.id);
+    if (notFailed.length) {
+      const err = new RefineryError(`${notFailed.join(', ')} ${notFailed.length === 1 ? 'has' : 'have'} not failed its verification.`, 409);
+      err.ids = notFailed;
+      throw err;
+    }
+    const plan = rows.map((r) => {
+      const satisfies = r.level === 'software' ? [r.id] : below(f, r.id).requirements.filter((x) => x.level === 'software').map((x) => x.id);
+      if (!satisfies.length) throw new RefineryError(`No software requirement derives from ${r.id}: reopen the software requirements.`, 409);
+      return { r, satisfies };
+    });
+    for (const { r, satisfies } of plan) {
+      f.seq.task = (f.seq.task || 0) + 1;
+      const id = `T-${f.n}-${f.seq.task}`;
+      f.tasks.push({ id, title: `Fix ${r.id}: ${r.statement}`.slice(0, 120), size: 'S', satisfies,
+        description: `${r.id} failed its verification: ${r.result.evidence}\nKeep what the other tasks built.` });
+      event(f, who, `Back to Build: ${id} fixes ${r.id}`);
+    }
+    f.stage = 'build';
+    return f;
+  });
+}
+
+/** The PO sends the feature back: every software requirement below a not accepted stakeholder requirement fails. */
+export function sendBack(n, { mode, who }) {
+  if (modeOf(mode) !== 'po') throw new RefineryError('Only the PO sends the feature back.', 403);
+  return mutate((data) => {
+    const f = find(data, n);
+    if (f.stage !== 'validate') throw new RefineryError('The feature is sent back from Validate.', 409);
+    const rejected = f.requirements.filter((r) => r.status !== 'dropped' && r.level === 'stakeholder' && resultState(f, r) === 'rejected');
+    if (!rejected.length) throw new RefineryError('No stakeholder requirement is not accepted.', 409);
+    const reasons = new Map();   // target -> [parts], in requirement order
+    for (const s of rejected) {
+      const under = below(f, s.id).requirements;
+      const soft = under.filter((x) => x.level === 'software');
+      for (const t of soft.length ? soft : under.filter((x) => x.level === 'system')) {
+        reasons.set(t, [...(reasons.get(t) || []), { id: s.id, text: `${s.id} was not accepted: ${s.result.evidence}` }]);
+      }
+    }
+    const at = stamp(f);
+    const by = who || MODE_LABELS.po;
+    for (const [t, parts] of reasons) {
+      withResult(t, { outcome: 'failed', evidence: parts.map((p) => p.text).join('; ').slice(0, EVIDENCE_MAX), method: t.method, version: t.version, by, at, rejected: parts[0].id });
+    }
+    f.stage = 'verify';
+    event(f, who, `Sent back to the developer: ${rejected.map((r) => r.id).join(', ')} not accepted`);
     return f;
   });
 }

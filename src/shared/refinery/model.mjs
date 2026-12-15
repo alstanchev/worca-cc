@@ -43,6 +43,8 @@ export const GATES = Object.freeze({
   'agree-software': Object.freeze({ label: 'Agree software requirements', mode: 'dev', from: ['software'], to: 'plan' }),
   'create-tasks': Object.freeze({ label: 'Create tasks', mode: 'dev', from: ['plan'], to: 'build' }),
   'finish-build': Object.freeze({ label: 'Work is done', mode: 'dev', from: ['build'], to: 'verify' }),
+  'finish-verify': Object.freeze({ label: 'Verification done', mode: 'dev', from: ['verify'], to: 'validate' }),
+  'accept': Object.freeze({ label: 'Accept feature', mode: 'po', from: ['validate'], to: 'done' }),
 });
 
 /** The states of a task, as its stored facts say them. */

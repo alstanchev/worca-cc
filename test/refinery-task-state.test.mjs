@@ -106,7 +106,9 @@ test('card chips per mode', () => {
   assert.deepEqual(texts(held, 'po'), ['0 of 1 done', 'Waiting for the developer']);
   assert.deepEqual(texts(feature([task('b', { run: run('running') })]), 'dev'), ['0 of 1 done', 'Being built']);
   assert.deepEqual(cardChips(feature([task('a', { done: done() })]), 'dev')[0], { text: '1 of 1 done', tone: 'ok' });
-  for (const stage of ['plan', 'verify', 'done']) assert.deepEqual(cardChips(feature([task('a')], { stage }), 'dev'), [], stage);
+  for (const stage of ['plan', 'done']) assert.deepEqual(cardChips(feature([task('a')], { stage }), 'dev'), [], stage);
+  assert.deepEqual(cardChips(feature([task('a')], { stage: 'verify' }), 'dev'), [{ text: '0 of 1 verified', tone: '' }]);
+  assert.deepEqual(cardChips({ ...feature([task('a')], { stage: 'verify' }), requirements: [] }, 'dev'), []);
   assert.deepEqual(cardChips(feature([]), 'dev'), []);
 });
 

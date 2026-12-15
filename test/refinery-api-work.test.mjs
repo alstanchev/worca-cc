@@ -167,6 +167,51 @@ test('done by hand on the second task; "Work is done" moves the card to Verify',
   assert.equal(passed.body.features.find((f) => f.n === 8).stage, 'verify');
 });
 
+test('A-round: Verify, Fix in Build, a fix run, Verify again, Validate, Done', async () => {
+  const rec = (id, body, mode = 'dev') => req('POST', `/api/refinery/features/8/requirements/${id}/result`, { mode, ...body });
+  const at = async () => (await card());
+  assert.equal((await rec('SWR-8-1', { outcome: 'failed', evidence: '' })).status, 400);
+  const bad = await rec('SWR-8-1', { outcome: 'accepted', evidence: 'x' });
+  assert.equal(bad.status, 400);
+  assert.equal((await rec('SWR-8-1', { outcome: 'passed', evidence: 'x' }, 'po')).status, 403);
+  assert.equal((await rec('SWR-8-1', { outcome: 'failed', evidence: 'It accepts two ids.' })).status, 200);
+  assert.equal((await rec('SWR-8-2', { outcome: 'passed', evidence: 'One transaction.' })).status, 200);
+  const early = await req('POST', '/api/refinery/features/8/gates/finish-verify', { mode: 'dev' });
+  assert.equal(early.status, 422);
+  assert.deepEqual(early.body.checks.map((c) => c.key), ['failed']);
+  const fix = await req('POST', '/api/refinery/features/8/fix', { mode: 'dev', ids: ['SWR-8-1'] });
+  assert.equal(fix.status, 200);
+  assert.deepEqual([(await at()).stage, (await at()).tasks.at(-1).id], ['build', 'T-8-3']);
+  const r = await start('T-8-3');
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const run = r.body.features.find((f) => f.n === 8).tasks[2].run;
+  assert.equal(run.sourceBranch, stored().tasks[0].run.branch, 'it starts from the branch of the last task done by a run');
+  const entry = mod.runs.get(run.runId);
+  let answered = null;
+  await waitFor(async () => {
+    const pq = entry.pendingQuestion;
+    if (pq && pq.id !== answered) { answered = pq.id; await answer(entry); }
+    return stored().tasks[2].done;
+  }, 'the fix task to be done');
+  await entry.launch;
+  assert.equal((await req('POST', '/api/refinery/features/8/gates/finish-build', { mode: 'dev' })).status, 200);
+  const stateOf = async (id) => (await at()).requirements.find((x) => x.id === id);
+  assert.equal((await stateOf('SWR-8-1')).result.outcome, 'failed');
+  assert.equal((await req('POST', '/api/refinery/features/8/gates/finish-verify', { mode: 'dev' })).status, 422, 'the fixed requirement is to check again');
+  assert.equal((await rec('SWR-8-1', { outcome: 'passed', evidence: 'Refused now.' })).status, 200);
+  assert.equal((await rec('SWR-8-2', { outcome: 'passed', evidence: 'Still one transaction.' })).status, 200);
+  assert.equal((await req('POST', '/api/refinery/features/8/gates/finish-verify', { mode: 'dev' })).status, 200);
+  const noGaps = await rec('STR-8-1', { outcome: 'accepted', evidence: '' }, 'po');
+  assert.equal(noGaps.status, 200);
+  assert.equal((await req('POST', '/api/refinery/features/8/gates/accept', { mode: 'po' })).status, 200);
+  assert.equal((await at()).stage, 'done');
+});
+
+test('a gap changed since the PO looked answers GAPS_CHANGED', async () => {
+  const r = await req('POST', '/api/refinery/features/6/requirements/STR-6-1/result', { mode: 'po', outcome: 'accepted', gaps: [] });
+  assert.deepEqual([r.status, r.body.code], [409, 'GAPS_CHANGED']);
+});
+
 test('with the flag off the routes answer 404', async () => {
   process.env.WORCA_FLAGS = '-refinery';
   try {
@@ -177,6 +222,9 @@ test('with the flag off the routes answer 404', async () => {
       ['POST', '/api/refinery/features/8/tasks/T-8-1/start', { mode: 'dev' }],
       ['POST', '/api/refinery/features/8/tasks/T-8-1/done', { mode: 'dev' }],
       ['POST', '/api/refinery/features/8/auto', { mode: 'dev', on: true }],
+      ['POST', '/api/refinery/features/8/requirements/SWR-8-1/result', { mode: 'dev' }],
+      ['POST', '/api/refinery/features/8/fix', { mode: 'dev' }],
+      ['POST', '/api/refinery/features/8/send-back', { mode: 'po' }],
     ];
     for (const [method, path, body] of calls) {
       const r = await req(method, path, body);

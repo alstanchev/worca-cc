@@ -70,7 +70,36 @@ back. Editing a done task, or one whose run is live, marks it suspect: in Plan, 
 In Build the developer edits a task that has no run, no earlier runs and is not done (title, description, size, what it satisfies); every software requirement that had a task still has one afterwards, and every task satisfies one. A task that has started is not edited, and nothing is edited while a start is in progress for the card. Adding and removing a task stay in Plan.
 
 **Work is done** moves the card to Verify once every task is done and the tasks still cover every software requirement.
-Verification and acceptance are not part of Refinery yet.
+
+## Verifying
+
+In Verify the developer records what they saw for every live system and software requirement. Open the requirement,
+write what you saw, and press **Passed**, **Failed** or **Record a gap**. A note is needed for all three. Recording
+again replaces the result; the older one is kept under **Earlier results**.
+
+A **failed** requirement has three ways on: **Fix in Build** adds a new task at the end that satisfies it (it starts
+from the work of the last task done by a run) and puts the card back in Build, with no reopened mark; **Record a gap**;
+or **Change the requirement**, which opens the Overview where the developer reopens the software requirements. The
+Verification card on the Overview does the same for every failed requirement at once.
+
+A result stays valid when other tasks finish later, and the block names them ("Checked before T-7-3."), so the person
+decides if it still holds. It reads **Check again** only when a task that satisfies the requirement, or something
+derived from it, was finished after the result. A change to a requirement moves its result to the earlier results;
+**Still holds** keeps it.
+
+**Verification done** opens when every requirement has passed or is a gap, and moves the card to Validate.
+
+## Accepting
+
+In Validate the PO decides on every live stakeholder requirement. **Accept** records it; when gaps were recorded below
+it, the button reads **Accept with the gap** (or the number of gaps) and names them, and a gap recorded since is
+refused so the PO looks again. **Not accepted** needs a note. **Send back to the developer** shows once a requirement
+is not accepted: the card returns to Verify and the software requirements below it are marked failed with the PO's
+reason, so the developer sees what to fix.
+
+**Accept feature** opens when every stakeholder requirement is accepted, and moves the card to Done. The documents show
+the results: a Result and Evidence column in the software requirements specification and Acceptance rows in the
+stakeholder one.
 
 ## With Chat
 

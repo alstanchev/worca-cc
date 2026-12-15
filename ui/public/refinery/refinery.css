@@ -22,7 +22,7 @@ body.view-refinery .main{display:flex;flex-direction:column;overflow:hidden;padd
 .rf-newneed{padding:12px;}
 .rf-lrow{display:flex;align-items:center;gap:12px;width:100%;min-height:52px;padding:8px 12px;border:0;background:none;color:var(--ink);font:inherit;text-align:left;cursor:pointer;}
 .rf-lrow:hover{background:var(--field);}
-.rf-lrow:focus-visible,.rf-bcard:focus-visible,.rf-gap:focus-visible,.rf-crumb:focus-visible,.rf-add-row:focus-visible,.rf-pick:focus-visible,.rf-fold:focus-visible,.rf-poline:focus-visible,.rf-idlink:focus-visible,.rf-overview-row:focus-visible{outline:2px solid var(--ink);outline-offset:-2px;}
+.rf-lrow:focus-visible,.rf-bcard:focus-visible,.rf-gap:focus-visible,.rf-crumb:focus-visible,.rf-add-row:focus-visible,.rf-pick:focus-visible,.rf-fold:focus-visible,.rf-poline:focus-visible,.rf-idlink:focus-visible,.rf-overview-row:focus-visible,.rf-earlier summary:focus-visible{outline:2px solid var(--ink);outline-offset:-2px;}
 .rf-ltitle{flex:1 1 0;min-width:0;display:flex;flex-direction:column;}
 .rf-track{display:inline-flex;gap:3px;}
 .rf-step{width:12px;height:4px;border-radius:var(--r-xs);background:var(--line-2);}
@@ -237,3 +237,12 @@ form.rf-project{display:grid;}
 .rf-gapline{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px;}
 .rf-reasons{margin:0;padding-left:18px;}
 .ask-rfcard-edited{font-size:var(--fs-meta);color:var(--ink-3);}
+/* Verify and Validate: the result block of a requirement and its earlier results */
+.rf-result{display:flex;flex-direction:column;gap:6px;margin:0 0 12px;}
+.rf-result p{margin:0;overflow-wrap:anywhere;}
+.rf-result-evidence{font-size:var(--fs-body);}
+.rf-result-below{display:flex;flex-direction:column;gap:4px;}
+.rf-result-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:var(--fs-meta);}
+.rf-earlier{font-size:var(--fs-meta);}
+.rf-earlier summary{cursor:pointer;}
+.rf-earlier-item{padding:6px 0 0 12px;}

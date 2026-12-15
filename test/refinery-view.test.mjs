@@ -228,8 +228,10 @@ test('T-H2 the gate: disabled; the Overview says what is missing, enabled when c
   assert.ok(ready.doc.querySelector('.rf-page'));
   const build = await mount(8, { mode: 'dev' });
   assert.equal(build.button('Work is done').disabled, true, 'the finish-build gate');
-  assert.match((await mount(7, { mode: 'dev' })).doc.querySelector('.rf-gate').textContent, /^Verification and acceptance are not part of Refinery yet\.$/);
-  assert.match((await mount(5)).doc.querySelector('.rf-gate').textContent, /^AcceptedVerification and acceptance are not part of Refinery yet\.$/);
+  const verify = await mount(7, { mode: 'dev' });
+  assert.match(verify.doc.querySelector('.rf-gate').textContent, /^0 of 1 verifiedVerification done$/);
+  assert.equal(verify.button('Verification done').disabled, true);
+  assert.equal((await mount(5)).doc.querySelector('.rf-gate').textContent, 'Accepted');
 });
 
 test('T-H3 the need: Edit beside the title for the PO, saved with today\'s PATCH; the reopened line', async () => {
@@ -1623,4 +1625,132 @@ test('a saved edit of a task in Build closes an open start form of that task', a
   p.submit('.rf-item form');
   await p.tick();
   assert.equal(p.doc.querySelector('.rf-startform'), null);
+});
+
+const verifyUrl = (n, id) => `/api/refinery/features/${n}/requirements/${id}/result`;
+const typeEvidence = (p, value) => { const el = p.doc.querySelector('.rf-result [name="evidence"]'); el.value = value; input(p, el); };
+
+test('V-res-1 the developer records a result on a software requirement in Verify', async () => {
+  const p = await mount(7, { mode: 'dev' });
+  p.openRow('SWR-7-1');
+  assert.ok(p.doc.querySelector('.rf-result'));
+  assert.equal(p.doc.querySelector('.rf-result form[data-key="result:7:SWR-7-1"]') !== null, true);
+  p.click('Passed');
+  assert.equal(p.calls.some((c) => c.path === verifyUrl(7, 'SWR-7-1')), false, 'an empty text posts nothing');
+  assert.equal(p.doc.querySelector('.rf-msg').textContent, 'Say what you saw first.');
+  typeEvidence(p, 'It ran.');
+  p.openRow('STR-7-1');
+  p.openRow('SWR-7-1');
+  assert.equal(p.doc.querySelector('.rf-result [name="evidence"]').value, 'It ran.', 'typing survives a repaint');
+  await p.tick();
+  p.click('Passed');
+  await p.tick();
+  const call = p.calls.find((c) => c.path === verifyUrl(7, 'SWR-7-1'));
+  assert.deepEqual(call.body, { outcome: 'passed', evidence: 'It ran.', mode: 'dev' });
+});
+
+test('V-res-2 no form for the other mode or another stage; the block still shows with a result', async () => {
+  const po = await mount(7, { mode: 'po' });
+  po.openRow('STR-7-1');
+  assert.equal(po.doc.querySelector('.rf-result'), null, 'a stakeholder row before Validate');
+  const six = await mount(6, { mode: 'dev' });
+  six.openRow('SWR-6-1');
+  assert.ok(six.doc.querySelector('.rf-result'));
+  assert.equal(six.doc.querySelector('.rf-result form'), null);
+  assert.match(six.doc.querySelector('.rf-result').textContent, /Method: Test/);
+});
+
+test('V-res-3 a failed requirement offers Fix in Build and Change the requirement', async () => {
+  const features = seedFeatures();
+  features.find((f) => f.n === 7).requirements.find((r) => r.id === 'SWR-7-1').result = { outcome: 'failed', evidence: 'No.', method: 'Test', version: 1, by: 'Ivan', at: '2026-12-09T00:00:00.000Z' };
+  const p = await mount(7, { mode: 'dev', features });
+  p.openRow('SWR-7-1');
+  p.click('Fix in Build');
+  await p.tick();
+  assert.deepEqual(p.calls.find((c) => c.path === '/api/refinery/features/7/fix').body, { ids: ['SWR-7-1'], mode: 'dev' });
+  p.openRow('SWR-7-1');
+  p.click('Change the requirement');
+  assert.ok(p.doc.querySelector('.rf-overview'));
+});
+
+test('V-acc-1/2 the PO accepts with the gap, and Send back shows only when something is not accepted', async () => {
+  const p = await mount(6, { mode: 'po' });
+  assert.ok(p.doc.querySelector('.rf-overview'));
+  assert.equal(p.button('Send back to the developer'), undefined, 'nothing is rejected on the Overview');
+  p.openRow('STR-6-1');
+  assert.match(p.doc.querySelector('.rf-result').textContent, /Gap SWR-6-2: The log line is written/);
+  assert.equal(p.button('Accept with the gap') !== undefined, true);
+  p.click('Not accepted');
+  assert.equal(p.calls.some((c) => c.path === verifyUrl(6, 'STR-6-1')), false);
+  typeEvidence(p, 'Not what I asked.');
+  p.click('Not accepted');
+  await p.tick();
+  assert.deepEqual(p.calls.find((c) => c.path === verifyUrl(6, 'STR-6-1')).body, { outcome: 'rejected', evidence: 'Not what I asked.', mode: 'po' });
+  p.calls.length = 0;
+  typeEvidence(p, 'Fine.');
+  p.click('Accept with the gap');
+  await p.tick();
+  assert.deepEqual(p.calls.find((c) => c.path === verifyUrl(6, 'STR-6-1')).body, { outcome: 'accepted', evidence: 'Fine.', gaps: ['SWR-6-2'], mode: 'po' });
+  assert.equal(p.button('Send back to the developer'), undefined);
+  const features = seedFeatures();
+  features.find((f) => f.n === 6).requirements.find((r) => r.id === 'STR-6-1').result = { outcome: 'rejected', evidence: 'No.', version: 1, by: 'Maria', at: '2026-12-09T00:00:00.000Z' };
+  const q = await mount(6, { mode: 'po', features });
+  q.click('Send back to the developer');
+  await q.tick();
+  assert.equal(q.calls.at(-1).path, '/api/refinery/features/6/send-back');
+});
+
+test('V-ov-1 the Overview cards', async () => {
+  const dev = await mount(7, { mode: 'dev' });
+  assert.match(dev.doc.querySelector('.rf-overview').textContent, /Verification/);
+  const six = await mount(6, { mode: 'po' });
+  assert.match(six.doc.querySelector('.rf-overview').textContent, /Acceptance0 of 1 accepted1 gapGap SWR-6-2/);
+});
+
+const resultOf = (over) => ({ outcome: 'passed', evidence: 'It ran.', method: 'Test', version: 1, by: 'Ivan', at: '2026-12-09T00:00:00.000Z', ...over });
+
+test('V-res-4 the block shows evidence, by and date, earlier results newest first, the run link and Checked before', async () => {
+  const features = seedFeatures();
+  const f = features.find((x) => x.n === 7);
+  const r = f.requirements.find((x) => x.id === 'SWR-7-1');
+  r.result = resultOf({ run: { runId: 'abcdef1234567890' } });
+  r.results = [resultOf({ outcome: 'failed', evidence: 'First try.' }), resultOf({ outcome: 'failed', evidence: 'Second try.' })];
+  f.tasks.push({ ...f.tasks[0], id: 'T-7-2', satisfies: [], done: { how: 'hand', by: 'I', at: '2026-12-10T00:00:00.000Z' } });
+  const p = await mount(7, { mode: 'dev', features });
+  p.openRow('SWR-7-1');
+  const block = p.doc.querySelector('.rf-result');
+  assert.match(block.textContent, /It ran\./);
+  assert.match(block.textContent, /Verified · Ivan · 2026-12-\d\d/);
+  assert.deepEqual([...block.querySelectorAll('.rf-earlier-item .rf-result-evidence')].map((e) => e.textContent), ['Second try.', 'First try.']);
+  assert.equal(block.querySelector('a').getAttribute('href'), '#running/abcdef1234567890');
+  assert.match(block.textContent, /Checked before T-7-2\./);
+});
+
+test('V-tree V-board the tree chips, the Needs you filter, the board card and the list chips', async () => {
+  const dev = await mount(7, { mode: 'dev' });
+  assert.ok('To verify' in dev.chips('SWR-7-1'));
+  dev.click('Needs you');
+  assert.ok(dev.doc.querySelector('.rf-tree [data-row="SWR-7-1"]'), 'a requirement to verify needs the developer');
+  const po = await mount(6, { mode: 'po' });
+  assert.ok('To accept' in po.chips('STR-6-1'));
+  const board = await mount('', { mode: 'po', layout: 'board' });
+  const card = [...board.doc.querySelectorAll('.rf-bcard')].find((c) => c.textContent.startsWith('#6'));
+  assert.match(card.textContent, /1 gap/);
+  const list = await mount('', { mode: 'po', layout: 'list' });
+  assert.match([...list.doc.querySelectorAll('.rf-lrow')].find((r) => r.textContent.startsWith('#6')).textContent, /0 of 1 accepted/);
+});
+
+test('V-ov-1 failed: the Overview card counts them and Fix in Build posts every failed id', async () => {
+  const features = seedFeatures();
+  const f = features.find((x) => x.n === 7);
+  const [first] = f.requirements.filter((x) => x.id === 'SWR-7-1');
+  first.result = resultOf({ outcome: 'failed', evidence: 'No.' });
+  f.requirements.push({ ...first, id: 'SWR-7-2', result: resultOf({ outcome: 'failed', evidence: 'Nor this.' }) });
+  const p = await mount(7, { mode: 'dev', features });
+  const card = p.doc.querySelector('.rf-overview').textContent;
+  assert.match(card, /2 failed/);
+  assert.match(card, /SWR-7-1 failed: No\./);
+  p.click('Fix in Build');
+  await p.tick();
+  assert.deepEqual(p.calls.find((c) => c.path === '/api/refinery/features/7/fix').body, { ids: ['SWR-7-1', 'SWR-7-2'], mode: 'dev' });
 });

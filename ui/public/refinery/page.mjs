@@ -25,7 +25,7 @@ function header(ctx, f) {
         canEdit ? h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Edit', onclick: () => { s.editNeed = true; paint(); } }) : null]),
     h('div', { class: 'rf-gate' },
       g.accepted ? chip(h, 'Accepted', 'ok') : null,
-      h('p', { class: 'rf-note', text: g.text }),
+      g.text ? h('p', { class: 'rf-note', text: g.text }) : null,
       g.gate ? h('button', { type: 'button', class: `btn ${g.enabled ? 'btn-primary' : ''}`.trim(), disabled: !g.enabled, text: g.label,
         onclick: () => { s.row = null; void write('POST', `/api/refinery/features/${f.n}/gates/${g.gate}`); } }) : null));
 }

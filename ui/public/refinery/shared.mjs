@@ -9,7 +9,6 @@ const BASES_KEY = 'worca.refinery.draftBases';
 export const FIELD_LABELS = Object.freeze({ statement: 'Statement', type: 'Type', priority: 'Stakeholder priority', owner: 'Owner', source: 'Source', rationale: 'Rationale', risk: 'Risk',
   difficulty: 'Difficulty', derivesFrom: 'Derives from', acceptance: 'Accepted when', method: 'Verification method', criterion: 'Passes when', title: 'Title', need: 'The need',
   description: 'Description', size: 'Size', satisfies: 'Satisfies' });
-export const LATER = 'Verification and acceptance are not part of Refinery yet.';
 export const INTRO = 'Refine a feature from a need to agreed requirements and tasks. The PO writes what stakeholders need; the developer derives what the software shall do.';
 
 /** The fields whose saved value differs between two form snapshots (`base`: what the typing started from). */

@@ -5,7 +5,7 @@ import { GATES, LEVELS, MODE_LABELS, PARENT_LEVELS, STAGES, editableLevels, leve
 import { checkGate, checkRequirement, failing, summarize, vagueWords } from '../../../src/shared/refinery/checks.mjs';
 import { splitStored, staleChanges, validateProposal } from '../../../src/shared/refinery/proposal.mjs';
 import { autoLine, cardChips } from '../../../src/shared/refinery/progress.mjs';
-import { LATER } from './shared.mjs';
+import { RESULT_WORDS, below, resultCounts, resultLevel, resultState } from '../../../src/shared/refinery/verification.mjs';
 
 const list = (v) => (Array.isArray(v) ? v : []);
 const live = (f) => list(f.requirements).filter((r) => r.status !== 'dropped');
@@ -96,7 +96,7 @@ export function proposedRows(f, proposal) {
 /** The header's gate: `{ gate, label, text, enabled, open, accepted }` (P3). `gate` is set only for this mode's gate. */
 export function gateSummary(f, mode) {
   const entry = Object.entries(GATES).find(([, g]) => g.from.includes(f.stage));
-  if (!entry) return { gate: null, label: '', text: LATER, enabled: false, open: [], accepted: f.stage === 'done' };
+  if (!entry) return { gate: null, label: '', text: '', enabled: false, open: [], accepted: f.stage === 'done' };
   const [key, g] = entry;
   if (g.mode !== mode) return { gate: null, label: g.label, text: `Waiting for the ${MODE_LABELS[g.mode]}: ${g.label.toLowerCase()}.`, enabled: false, open: [], accepted: false };
   const open = checkGate(key, f).filter((c) => !c.ok);
@@ -107,6 +107,10 @@ export function gateSummary(f, mode) {
     const mine = all.filter((r) => levels.includes(r.level));
     const k = mine.filter((r) => failing(checkRequirement(r, all)).length > 0).length;
     text = k === 0 && open.length ? open[0].label : `${mine.length - k} of ${mine.length} pass${k > 0 ? ` · ${k} to fix` : ''}`;
+  }
+  if (key === 'finish-verify' || key === 'accept') {
+    const c = resultCounts(f, key === 'accept' ? 'po' : 'dev');
+    text = `${c.done} of ${c.total} ${key === 'accept' ? 'accepted' : 'verified'}`;
   }
   return { gate: key, label: g.label, text, enabled: open.length === 0, open, accepted: false };
 }
@@ -136,13 +140,27 @@ export function gapsOf(f, mode) {
 
 // ---- a requirement row ----
 export { wasAgreed };
+const RESULT_TONES = Object.freeze({ todo: 'grey', passed: 'ok', accepted: 'ok', failed: 'red', rejected: 'red', gap: 'warn', again: 'warn' });
+/** The result chip of a requirement (W13): `{ text, tone } | null`. Business requirements and rows too early for a result get none. */
+export function resultChip(f, r) {
+  const owner = resultLevel(r);
+  if (!owner) return null;
+  const shown = owner === 'dev' ? !stageBefore(f.stage, 'verify') || (f.stage === 'build' && !!r.result)
+    : !stageBefore(f.stage, 'validate') || !!r.result;
+  if (!shown) return null;
+  const state = resultState(f, r);
+  return { text: RESULT_WORDS[owner][state], tone: RESULT_TONES[state] };
+}
+
 /** The chips of a requirement row, in order: [{ text, tone }]. */
 export function statusChips(f, r, hasDraft) {
   const out = [];
   if (hasDraft) out.push({ text: 'Unsaved', tone: 'warn' });
   if (r.version > 1) out.push({ text: `Version ${r.version}`, tone: 'grey' });
   const bad = failing(checkRequirement(r, live(f))).length;
+  const result = r.suspect ? null : resultChip(f, r);
   if (r.suspect) out.push({ text: 'Suspect', tone: 'warn' });
+  else if (result) out.push(result);
   else if (r.status !== 'draft') out.push({ text: r.status[0].toUpperCase() + r.status.slice(1), tone: 'slate' });
   else if (bad) out.push({ text: `${bad} to fix`, tone: 'warn' });
   else out.push({ text: wasAgreed(r) ? 'Changed' : 'Passes', tone: 'ok' });
@@ -317,6 +335,10 @@ function developerLine(f, id) {
   if (tasks) text += `${parts.length ? ' · ' : ''}${done} of ${tasks} tasks done`;
   else if (f.stage === 'software') text += ' · being written';
   else if (f.stage === 'plan') text += ' · tasks being written';
+  if (!stageBefore(f.stage, 'verify')) {
+    const dev = below(f, id).requirements.filter((r) => r.level === 'system' || r.level === 'software');
+    if (dev.length) text += ` · ${dev.filter((r) => resultState(f, r) === 'passed').length} of ${dev.length} verified`;
+  }
   return text;
 }
 
@@ -341,6 +363,10 @@ export function needsYou(f, row, mode) {
   if (row.proposed) return true;
   if (row.level) {
     if (gapsOf(f, mode).some((g) => g.id === row.id)) return true;
+    const owner = resultLevel(row);
+    if (owner === mode && f.stage === (mode === 'dev' ? 'verify' : 'validate')) {
+      return ['todo', 'again', mode === 'dev' ? 'failed' : 'rejected'].includes(resultState(f, row));
+    }
     if (!editableLevels(mode, f.stage).includes(row.level)) return false;
     return row.suspect === true || failing(checkRequirement(row, live(f))).length > 0;
   }
@@ -405,9 +431,21 @@ export function nextStep(f, mode) {
   const step = (tone, kicker, text, goTo = null) => ({ tone, kicker, text, goTo });
   if (f.stage === 'done') return step('green', 'Done', 'Accepted.');
   const entry = gateOf(f);
-  if (!entry) return step('blue', 'Later', LATER);
+  if (!entry) return step('green', 'Done', 'Accepted.');
   const [key, gate] = entry;
   if (gate.mode !== mode) return step('blue', gate.mode === 'dev' ? 'With the developer' : 'With the PO', gateSummary(f, mode).text);
+  if (key === 'finish-verify' || key === 'accept') {
+    const po = key === 'accept';
+    const c = resultCounts(f, po ? 'po' : 'dev');
+    const order = treeOrder(f, mode);
+    const rows = live(f).filter((r) => resultLevel(r) === (po ? 'po' : 'dev')).sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+    const first = (...states) => rows.find((r) => states.includes(resultState(f, r)));
+    const open = first('todo', 'again');
+    if (open) return step('amber', 'Next step', `${po ? 'Decide on' : 'Check'} ${open.id}. ${c.done} of ${c.total} ${po ? 'accepted' : 'verified'}.`, open.id);
+    const bad = first(po ? 'rejected' : 'failed');
+    if (bad) return step('red', 'Next step', po ? `${bad.id} is not accepted. Send the feature back to the developer.` : `${bad.id} failed. Fix it in Build, record a gap or change the requirement.`, bad.id);
+    return step('green', 'Next step', `Every check passes. ${gate.label}.`);
+  }
   const tasks = list(f.tasks);
   if (mode === 'dev' && f.stage === 'build' && tasks.length) {
     const first = (pred) => tasks.find(pred);
