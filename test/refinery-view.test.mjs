@@ -901,7 +901,9 @@ test('T-Y1 the stylesheet: tokens only, no .rf-mode, the narrow container rule',
   assert.match(rule('#refinery-host.rf-host-panes'), /padding:0;/);
   assert.match(css, /\.rf-kids>\.rf-branch::before\{[^}]*border-left:1px solid var\(--ink-3\);border-bottom:1px solid var\(--ink-3\);border-bottom-left-radius:var\(--r-sm\);/);
   assert.match(css, /\.rf-kids>\.rf-branch:not\(:last-child\)::after\{[^}]*border-left:1px solid var\(--ink-3\);/);
-  assert.match(rule('.rf-state'), /flex:0 1000 auto;/);
+  // The statement takes what is left, so the state keeps its words beside a long statement.
+  assert.match(rule('.rf-state'), /flex:0 1 auto;/);
+  assert.match(rule('.rf-pick .rf-stmt'), /flex:1 1 0;min-width:4ch;/);
   assert.match(css, /\.rf-kids \.rf-kids\{margin-left:24px;\}/);
   assert.match(css, /\.rf-node\.is-current\{background:var\(--row-list-selected\);\}/);
   assert.doesNotMatch(rule('.rf-node'), /border-top|var\(--d/);

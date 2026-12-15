@@ -149,6 +149,8 @@ for (const scheme of ['light', 'dark']) for (const mode of ['po', 'dev']) {
     const room = await ev(`${$('.rf-tree-body')}.scrollHeight - ${$('.rf-tree-body')}.clientHeight`);
     check(after === Math.min(before, room), `${tag}: a click and a fold keep the tree's scroll (to what is left of it)`, `${before} -> ${after}, room ${room}`);
     await ev(`${$('.rf-fold')}.click(); 0`);
+    const cut = await ev(`[...document.querySelectorAll('.rf-tree .rf-state')].filter((x) => { const r = document.createRange(); r.selectNodeContents(x); const words = r.getBoundingClientRect().width; return words === 0 || words > x.getBoundingClientRect().width + 0.05; }).map((x) => x.textContent)`);
+    check(cut.length === 0, `${tag}: every state is readable at the default width`, cut.join(', '));
     // the 280px rule on the deepest row
     await ev(`${$('#refinery-host .runs-resize')}.focus(); 0`);
     await press('Home', 36);

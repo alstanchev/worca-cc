@@ -19,6 +19,7 @@ body.view-refinery .main{display:flex;flex-direction:column;overflow:hidden;padd
 .rf-card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r-card);}
 .rf-card>*+*{border-top:1px solid var(--line);}
 .rf-card>.rf-form,.rf-newneed>.rf-form{padding:12px;}
+.rf-card>.rf-actions,.rf-card>.rf-note{padding:8px 12px;}
 .rf-newneed{padding:12px;}
 .rf-lrow{display:flex;align-items:center;gap:12px;width:100%;min-height:52px;padding:8px 12px;border:0;background:none;color:var(--ink);font:inherit;text-align:left;cursor:pointer;}
 .rf-lrow:hover{background:var(--field);}
@@ -116,9 +117,10 @@ body.view-refinery .main{display:flex;flex-direction:column;overflow:hidden;padd
 .rf-fold[aria-expanded="true"] .ic,.rf-poline[aria-expanded="true"] .ic{transform:rotate(90deg);}
 .rf-pick{flex:1 1 0;min-width:0;display:flex;align-items:center;gap:8px;padding:4px 8px 4px 2px;border:0;background:none;color:var(--ink);font:inherit;text-align:left;cursor:pointer;}
 .rf-pick .rf-id{flex:none;min-width:0;color:var(--ink-2);}
-.rf-pick .rf-stmt{display:block;flex:1 1 auto;min-width:3ch;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.rf-pick .rf-stmt{display:block;flex:1 1 0;min-width:4ch;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .rf-mark{flex:none;}
-.rf-state{flex:0 1000 auto;min-width:0;margin-left:auto;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:var(--fs-caption);color:var(--ink-2);}
+/* The statement takes the room the state leaves: the state is said in words, not only by the mark's colour. */
+.rf-state{flex:0 1 auto;min-width:0;margin-left:auto;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:var(--fs-caption);color:var(--ink-2);}
 .rf-unsaved{flex:none;font-size:var(--fs-caption);font-weight:500;color:var(--amber-ink-strong);}
 .rf-node.is-top .rf-pick{display:grid;grid-template-columns:8px minmax(0,1fr);column-gap:8px;align-items:center;padding-block:6px;}
 .rf-node.is-top .rf-mark{grid-row:1 / span 2;grid-column:1;}
