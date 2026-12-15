@@ -412,6 +412,27 @@ export function treeRows(f, { mode, folded = new Set(), unfolded = new Set(), ne
   return out;
 }
 
+/**
+ * The flat rows of `treeRows` as a forest by depth: `[{ row, kids }]`. A row hangs on the nearest row above it with a smaller
+ * depth, unless a group heading lies between them; group rows and what follows one with no parent are top-level.
+ */
+export function nestRows(rows) {
+  const top = [];
+  const stack = [];   // the open ancestors, shallowest first
+  for (const row of rows) {
+    const node = { row, kids: [] };
+    if (row.kind === 'group') { stack.length = 0; top.push(node); continue; }
+    while (stack.length && stack.at(-1).row.depth >= row.depth) stack.pop();
+    (stack.length ? stack.at(-1).kids : top).push(node);
+    stack.push(node);
+  }
+  return top;
+}
+
+const MARKS = Object.freeze({ warn: 'amber', ok: 'green', peach: 'peach', red: 'red', blue: 'blue', slate: 'grey', grey: 'grey-ring' });
+/** The status dot of a tree row, from its state chip (`null` = not started). */
+export function markOf(chip) { return chip ? MARKS[chip.tone] || 'grey-ring' : 'todo'; }
+
 // ---- the next step, what is missing ----
 const gateOf = (f) => Object.entries(GATES).find(([, g]) => g.from.includes(f.stage)) || null;
 const GATE_LEVELS = Object.freeze({ 'agree-stakeholder': ['business', 'stakeholder'], 'agree-software': ['system', 'software'] });

@@ -5,13 +5,17 @@ holding the features at that stage as cards; a card opens the feature. The **Col
 back the list grouped by whose turn it is (**Your turn**, the other mode, **Done**), where each row shows the feature's
 stage as a track of nine steps. The browser remembers the choice. Open one and the feature has one page: a stage
 line, the title and the need, the gate, a **Next step** line that says what to do now (with a **Go to** button when
-there is a row to go to), and two columns. On the left is a **tree** of the requirements and tasks: business
-requirements at the top, what derives from each below it, and the tasks under the software requirement they satisfy.
-Every row ends in one state chip, and **All · Needs you** keeps only the rows that need you now. The button at the head
-of the tree collapses it to a narrow rail; the browser remembers the choice. On the right is **one selected item**: a
+there is a row to go to), and one selected item. The page has two panes. On the left, full height like the Runs list,
+is the **tree** of the requirements and tasks: business requirements at the top, what derives from each below it on
+connector lines, and the tasks under the software requirement they satisfy. Its rows are drawn like run rows: a mark for
+the state, the statement, the id and the state in words (**Unsaved** shows while a row has typing nobody has saved).
+**All · Needs you** keeps only the rows that need you now. The button at the head of the tree collapses it to a narrow
+rail; the browser remembers the choice. Drag the tree's edge to set its width (arrow keys move it, Home or a double-click
+resets it); the browser remembers that too. Everything else sits in the right pane, which scrolls on its own. The right
+pane shows **one selected item**: a
 requirement or a task with its checks, its facts (each id in **Derives from** goes to that row) and its form. With no
 row selected it shows the **Overview**: what is missing before the gate, the gaps, the work, and the buttons that add
-requirements and tasks. The PO's tree ends at the stakeholder requirements; one line under each says what the
+requirements and tasks. At narrow widths the two panes stack, with **Back to the tree** in the item. The PO's tree ends at the stakeholder requirements; one line under each says what the
 developer has done with it and unfolds the developer's rows, read only. There is also a **Documents** view and a
 **History** view. The PO writes business and stakeholder requirements; the Developer derives system and software
 requirements and the tasks. Every row shows rule checks, and a gate moves the feature only when they pass.

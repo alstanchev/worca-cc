@@ -7,7 +7,16 @@ import { readStyleCss } from '../src/core/read-style-css.mjs';
 
 const css = readStyleCss();
 const BANNER = '/* ===== Chat P6: home ===== */';
-const block = () => { const i = css.indexOf(BANNER); return i < 0 ? '' : css.slice(i); };
+// The chat home's section runs to the stylesheet's end, minus the Refinery part (a neutral tree connector there is not
+// a coloured accent): the parts after it (chat run groups and the rest) stay judged.
+const REFINERY = '/* ---------- Refinery (proof of concept)';
+const NEXT = '/* ---------- Chat: moment track';
+const block = () => {
+  const i = css.indexOf(BANNER); if (i < 0) return '';
+  const r = css.indexOf(REFINERY, i); if (r < 0) return css.slice(i);
+  const m = css.indexOf(NEXT, r);
+  return m < 0 ? css.slice(i, r) : css.slice(i, r) + css.slice(m);
+};
 
 test('the Chat home styles live in ONE appended P6 section', () => {
   assert.equal(css.split(BANNER).length - 1, 1);

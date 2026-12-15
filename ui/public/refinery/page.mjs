@@ -39,20 +39,26 @@ function nextLine(ctx, f) {
     n.goTo && treeOrder(f, s.mode, s.proposal).includes(n.goTo) ? h('button', { type: 'button', class: 'btn btn-sm', text: `Go to ${n.goTo}`, onclick: () => goTo(ctx, n.goTo) }) : null);
 }
 
-/** The tree and the selected item. A selection the tree no longer draws falls back to the Overview (T18, C3). */
-function splitView(ctx, f) {
-  const { h, s } = ctx;
+/** The item the tree selects. A selection the tree no longer draws falls back to the Overview (T18, C3). */
+function selectedItem(ctx, f) {
+  const { s } = ctx;
   if (s.row !== null && !treeOrder(f, s.mode, s.proposal).includes(s.row)) { s.row = null; s.editing = null; }
   const { added } = proposedRows(f, s.proposal);
   const proposed = s.row ? [...Object.values(added).flat()].find((a) => a.id === s.row) : null;
   const r = s.row && !proposed ? f.requirements.find((x) => x.id === s.row && x.status !== 'dropped') : null;
   const t = s.row && !proposed && !r ? f.tasks.find((x) => x.id === s.row) : null;
-  const item = proposed ? selectedProposed(ctx, f, proposed) : r ? selectedRequirement(ctx, f, r) : t ? selectedTask(ctx, f, t) : overview(ctx, f);
-  if (s.narrow) item.prepend(h('button', { type: 'button', class: 'rf-totree', text: 'Back to the tree', onclick: () => {
+  return proposed ? selectedProposed(ctx, f, proposed) : r ? selectedRequirement(ctx, f, r) : t ? selectedTask(ctx, f, t) : overview(ctx, f);
+}
+
+/** The narrow tree view: the tree above the selected item, with a way back up. */
+function splitView(ctx, f) {
+  const { h, s } = ctx;
+  const item = selectedItem(ctx, f);
+  item.prepend(h('button', { type: 'button', class: 'rf-totree', text: 'Back to the tree', onclick: () => {
     const tree = [...ctx.host.querySelectorAll('.rf-tree [data-row]')].find((x) => x.dataset.row === s.row) || ctx.host.querySelector('.rf-tree');
     if (typeof tree?.scrollIntoView === 'function') tree.scrollIntoView({ block: 'start' });
   } }));
-  return h('div', { class: `rf-split${s.treeShut && !s.narrow ? ' is-shut' : ''}` }, treePanel(ctx, f), item);
+  return h('div', { class: 'rf-split' }, treePanel(ctx, f), item);
 }
 
 export function documentsView(ctx, f) {
@@ -84,12 +90,15 @@ export function historyView(ctx, f) {
     h('div', { class: 'rf-card' }, d.rows.map((r) => h('div', { class: 'rf-event' }, h('span', { class: 'rf-time', text: r.time }), h('span', { class: 'rf-stmt', text: r.what }), h('span', { class: 'rf-note', text: r.who }))))));
 }
 
-export function featurePage(ctx, f) {
+/** Whether the feature page draws the tree as a full-height pane beside everything else. */
+export const panesLayout = (s) => s.view === 'list' && !s.narrow;
+
+/** The page's own lines above the view: the stage line, the crumbs, the header, the reopened line and the next step. */
+function pageHead(ctx, f) {
   const { h, s, doc, route, paint } = ctx;
   const stage = stageOf(f.stage);
   const view = (key, label) => h('button', { type: 'button', class: 'rf-crumb', 'aria-current': s.view === key ? 'page' : null, text: label, onclick: () => { s.view = key; paint(); } });
-  const body = s.view === 'documents' ? documentsView(ctx, f) : s.view === 'history' ? historyView(ctx, f) : splitView(ctx, f);
-  return h('div', { class: `rf-page${s.view === 'list' ? ' is-tree' : ''}`, 'aria-label': `Feature ${f.n}` },
+  return [
     h('div', { class: 'rf-topline' },
       h('nav', { class: 'rf-stages', 'aria-label': 'Stage' }, STAGES.map((st) => h('span', { class: 'rf-stage', title: st.label, 'aria-current': st.key === f.stage ? 'step' : null, text: shortStage(st.key) })),
         stage?.turn === s.mode ? chip(h, 'Your turn', 'blue') : null),
@@ -100,6 +109,18 @@ export function featurePage(ctx, f) {
       ctx.door('Ask in Chat', () => ({}))),
     header(ctx, f),
     f.reopened ? h('p', { class: 'rf-reopened', text: `Reopened${f.reopened.who ? ` by ${f.reopened.who}` : ''} from ${stageOf(f.reopened.from).label}: ${f.reopened.why}` }) : null,
-    nextLine(ctx, f),
-    h('div', { class: 'rf-views' }, body));
+    nextLine(ctx, f)];
+}
+
+/** The feature page. `msg` (the refusal line) is drawn inside the right pane in the panes layout; elsewhere paint places it. */
+export function featurePage(ctx, f, { msg = null } = {}) {
+  const { h, s } = ctx;
+  if (panesLayout(s)) {
+    const item = selectedItem(ctx, f);
+    return h('div', { class: `rf-page is-tree is-panes${s.treeShut ? ' is-shut' : ''}`, 'aria-label': `Feature ${f.n}` },
+      treePanel(ctx, f),
+      h('div', { class: 'rf-main' }, h('div', { class: 'rf-main-in' }, msg, pageHead(ctx, f), h('div', { class: 'rf-views' }, item))));
+  }
+  const body = s.view === 'documents' ? documentsView(ctx, f) : s.view === 'history' ? historyView(ctx, f) : splitView(ctx, f);
+  return h('div', { class: `rf-page${s.view === 'list' ? ' is-tree' : ''}`, 'aria-label': `Feature ${f.n}` }, pageHead(ctx, f), h('div', { class: 'rf-views' }, body));
 }

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { mountRefineryView } from '../ui/public/refinery/view.mjs';
-import { proposalApplies } from '../ui/public/refinery/derive.mjs';
+import { markOf, proposalApplies, treeRows } from '../ui/public/refinery/derive.mjs';
 import { seedFeatures } from '../src/core/refinery/seed.mjs';
 import { DOORS, DRAFT_TEXT } from '../src/shared/refinery/chat-texts.mjs';
 import { editStoredChange, previewProposal, splitStored, validateProposal } from '../src/shared/refinery/proposal.mjs';
@@ -47,7 +47,7 @@ async function mount(n, { door = true, mode = 'po', features = seedFeatures(), f
   const submit = (selector) => doc.querySelector(selector).dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
   const editRow = () => [...doc.querySelectorAll('.rf-item button')].find((b) => b.textContent === 'Edit').click();
   const openButtons = () => [...doc.querySelectorAll('.rf-item button')].map((b) => b.textContent);
-  const chips = (id) => Object.fromEntries([...doc.querySelectorAll(`.rf-tree [data-row="${id}"] .rf-chip:not(.rf-unsaved)`)].map((c) => [c.textContent, c.className.replace('rf-chip', '').trim()]));
+  const chips = (id) => Object.fromEntries([...doc.querySelectorAll(`.rf-tree [data-row="${id}"] .rf-state`)].map((c) => [c.textContent, c.dataset.tone]));
   return { shown, window, doc, view, board, opened, calls, map, button, click, openRow, type, count, tick, text, submit, openButtons, chips, editRow };
 }
 const ticks = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0)); };
@@ -657,8 +657,8 @@ test('the project line: pick one, set, none registered, and the PO sentence', as
 
 test('a repaint keeps the focused field, the opened details, a pressed toggle\'s focus and the scroll', async () => {
   const p = await building();
-  let top = 0;
-  Object.defineProperty(p.doc.getElementById('h'), 'scrollTop', { get: () => top, set: (v) => { top = v; } });
+  const store = new WeakMap();
+  Object.defineProperty(p.window.HTMLElement.prototype, 'scrollTop', { configurable: true, get() { return store.get(this) ?? 0; }, set(v) { store.set(this, v); } });
   p.openRow('T-8-2');
   p.click('Start work');
   await p.tick();
@@ -668,7 +668,7 @@ test('a repaint keeps the focused field, the opened details, a pressed toggle\'s
   note.value = 'abc';
   input(p, note);
   note.setSelectionRange(1, 2);
-  top = 120;
+  p.doc.querySelector('.rf-main').scrollTop = 120;
   p.board.features.find((x) => x.n === 8).title = 'Renamed';
   await p.view.changed();
   const again = p.doc.querySelector('.rf-startform [name="note"]');
@@ -676,9 +676,9 @@ test('a repaint keeps the focused field, the opened details, a pressed toggle\'s
   assert.equal(p.doc.activeElement, again);
   assert.deepEqual([again.value, again.selectionStart, again.selectionEnd], ['abc', 1, 2]);
   assert.equal(p.doc.querySelector('details.rf-prompt').open, true);
-  assert.equal(top, 120, 'same place: the scroll stays');
+  assert.equal(p.doc.querySelector('.rf-main').scrollTop, 120, 'same place: the scroll stays');
   p.click('Documents');
-  assert.equal(top, 0, 'another place: the top');
+  assert.equal(p.doc.getElementById('h').scrollTop, 0, 'another place: the top');
   const q = await mount(10, { mode: 'dev' });
   q.openRow('SWR-10-2');
   q.editRow();
@@ -791,10 +791,10 @@ test('T-Q1 a waiting proposal draws Proposed nodes under their parents: the chan
   assert.deepEqual(proposed(p), ['SWR-10-1', 'SWR-10-3']);
   const added = p.doc.querySelector('.rf-tree [data-row="SWR-10-3"]');
   assert.equal(added.closest('.rf-node').dataset.path, '/BR-10-1/STR-10-2/SWR-10-3');
-  assert.equal(added.querySelector('.rf-chip.blue').textContent, 'Proposed');
+  assert.equal(added.querySelector('.rf-state[data-tone=blue]').textContent, 'Proposed');
   const changed = p.doc.querySelector('.rf-tree [data-row="SWR-10-1"]');
   assert.match(changed.querySelector('.rf-stmt').textContent, /list every changed key/);
-  assert.equal(changed.querySelector('.rf-chip.blue').textContent, 'Proposed');
+  assert.equal(changed.querySelector('.rf-state[data-tone=blue]').textContent, 'Proposed');
   assert.equal(p.doc.querySelector('.rf-tree .rf-dots'), null);
   p.openRow('SWR-10-1');
   const item = p.doc.querySelector('.rf-item');
@@ -888,11 +888,26 @@ test('T-Y1 the stylesheet: tokens only, no .rf-mode, the narrow container rule',
   assert.match(narrow, /\.rf-board\{flex-direction:column/);
   assert.match(narrow, /\.rf-col\.is-empty\{display:none;\}/);
   assert.match(css, /\.rf-lrow:focus-visible,\.rf-bcard:focus-visible/);
-  assert.match(css, /#refinery-host>\.rf-page\.is-tree\{max-width:1120px;\}/);
-  assert.match(css, /\.rf-item\{[^}]*position:sticky;top:0;max-height:var\(--rf-host-h,none\);overflow:auto;\}/);
+  assert.doesNotMatch(css, /1120px/);
+  assert.match(css, /\.rf-page\.is-panes\{display:grid;grid-template-columns:var\(--rf-tree-w,clamp\(280px,340px,min\(50%,640px\)\)\) minmax\(0,1fr\);/);
+  assert.match(css, /\.rf-page\.is-panes\.is-shut\{grid-template-columns:44px minmax\(0,1fr\);\}/);
+  const rule = (sel) => css.match(new RegExp(`${sel.replace(/[.>*]/g, '\\$&')}\\{([^}]*)\\}`))?.[1] || '';
+  const pane = rule('.rf-page.is-panes>.rf-tree');
+  assert.match(pane, /border-right:1px solid var\(--line\)/);
+  assert.match(pane, /background:var\(--panel\)/);
+  assert.doesNotMatch(pane, /radius|overflow/);
+  for (const sel of ['.rf-tree-body', '.rf-main']) assert.match(rule(sel), /overflow:auto;/), assert.match(rule(sel), /min-height:0;/);
+  assert.match(rule('#refinery-host.rf-host-panes'), /overflow:hidden;/);
+  assert.match(rule('#refinery-host.rf-host-panes'), /padding:0;/);
+  assert.match(css, /\.rf-kids>\.rf-branch::before\{[^}]*border-left:1px solid var\(--ink-3\);border-bottom:1px solid var\(--ink-3\);border-bottom-left-radius:var\(--r-sm\);/);
+  assert.match(css, /\.rf-kids>\.rf-branch:not\(:last-child\)::after\{[^}]*border-left:1px solid var\(--ink-3\);/);
+  assert.match(rule('.rf-state'), /flex:0 1000 auto;/);
+  assert.match(css, /\.rf-kids \.rf-kids\{margin-left:24px;\}/);
+  assert.match(css, /\.rf-node\.is-current\{background:var\(--row-list-selected\);\}/);
+  assert.doesNotMatch(rule('.rf-node'), /border-top|var\(--d/);
+  assert.doesNotMatch(rule('.rf-item'), /sticky/);
   assert.match(css, /\.rf-tree-toggle\[aria-expanded="false"\] \.rf-tree-toggle-fill\{display:inline;\}/);
   assert.match(narrowCss(css), /\.rf-split\{flex-direction:column;\}/);
-  assert.match(narrowCss(css), /\.rf-item\{position:static;max-height:none;overflow:visible;\}/);
   assert.doesNotMatch(css, /\.rf-(chain|dots|trace|row-head|missing)(?![-\w])/);
   assert.match(css, /^\s*\/\* -+ Refinery \(proof of concept\): the requirements board\. Tokens only\. -+ \*\//m);
 });
@@ -1172,6 +1187,8 @@ test('V-collapse: the button, the rail, the stored choice, Go to with the tree c
   assert.ok(tree.classList.contains('is-shut'));
   assert.equal(tree.querySelectorAll('[data-row], .seg, h2').length, 0);
   assert.ok(p.doc.querySelector('.rf-item'));
+  assert.ok(p.doc.querySelector('.rf-page.is-panes.is-shut'));
+  assert.equal(p.doc.querySelector('.runs-resize'), null, 'no handle on the rail');
   assert.equal(p.map.get('worca.refinery.tree'), 'shut');
   const again = await mount(9, { mode: 'dev', map: p.map });
   assert.ok(again.doc.querySelector('.rf-tree.is-shut'));
@@ -1179,6 +1196,7 @@ test('V-collapse: the button, the rail, the stored choice, Go to with the tree c
   assert.equal(again.doc.querySelector('.rf-item').dataset.item, 'SWR-9-2');
   assert.ok(again.doc.querySelector('.rf-tree.is-shut'));
   again.doc.querySelector('.rf-tree-toggle').click();
+  assert.ok(again.doc.querySelector('.rf-tree > .runs-resize'), 'the handle is back');
   assert.equal(again.map.get('worca.refinery.tree'), 'open');
   assert.equal(picks(again).includes('SWR-9-2'), true);
   assert.equal((await mount(10, { map: new Map([['worca.refinery.tree', 'bogus']]) })).doc.querySelector('.rf-tree.is-shut'), null);
@@ -1191,6 +1209,10 @@ test('V-narrow: no collapse button, the tree drawn even when stored shut, Back t
   assert.equal(p.doc.querySelector('.rf-tree-toggle'), null);
   assert.ok(picks(p).length > 0);
   assert.equal(p.doc.querySelector('.rf-split.is-shut'), null);
+  assert.equal(p.doc.querySelector('.runs-resize'), null);
+  assert.equal(p.doc.querySelector('.is-panes'), null);
+  assert.ok(!p.doc.getElementById('h').classList.contains('rf-host-panes'));
+  assert.ok(p.doc.querySelector('.rf-topline').compareDocumentPosition(p.doc.querySelector('.rf-split')) & 4, 'the header is above the tree');
   p.openRow('SWR-10-2');
   assert.deepEqual(seen.at(-1), ['rf-item', 'SWR-10-2', 'start']);
   assert.equal(p.doc.querySelector('.rf-item > .rf-totree').textContent, 'Back to the tree');
@@ -1201,19 +1223,38 @@ test('V-narrow: no collapse button, the tree drawn even when stored shut, Back t
   assert.equal(wide.doc.querySelector('.rf-totree'), null);
 });
 
-test('V-keep-place: the item keeps its scroll for the same row, a new row starts at the top, the focus stays on tree buttons', async () => {
+test('V-keep-place: both panes keep their scroll, a new row clamps the main pane to the item, the focus stays on tree buttons', async () => {
   const p = await mount(10, { mode: 'dev' });
   const store = new WeakMap();
   Object.defineProperty(p.window.HTMLElement.prototype, 'scrollTop', { configurable: true, get() { return store.get(this) ?? 0; }, set(v) { store.set(this, v); } });
+  let itemTop = 40;
+  Object.defineProperty(p.window.HTMLElement.prototype, 'offsetTop', { configurable: true, get() { return this.classList.contains('rf-item') ? itemTop : 0; } });
+  const q = (sel) => p.doc.querySelector(sel);
   p.openRow('SWR-10-2');
-  p.doc.querySelector('.rf-item').scrollTop = 70;
+  q('.rf-tree-body').scrollTop = 90;
+  q('.rf-main').scrollTop = 70;
   p.board.features.find((f) => f.n === 10).title = 'Renamed';
   await p.view.changed();
-  assert.equal(p.doc.querySelector('.rf-item').scrollTop, 70);
+  assert.deepEqual([q('.rf-tree-body').scrollTop, q('.rf-main').scrollTop], [90, 70]);
+  q('.rf-fold').click();
+  assert.deepEqual([q('.rf-tree-body').scrollTop, q('.rf-main').scrollTop], [90, 70], 'a fold keeps both');
+  q('.rf-fold').click();
   const pick = [...p.doc.querySelectorAll('.rf-tree [data-row]')].find((x) => x.dataset.row === 'STR-10-3');
   pick.focus();
   pick.click();
-  assert.equal(p.doc.querySelector('.rf-item').scrollTop, 0, 'a new row starts at the top');
+  assert.equal(q('.rf-tree-body').scrollTop, 90, 'the tree stays');
+  assert.equal(q('.rf-main').scrollTop, 40, 'another item: never below its top');
+  q('.rf-main').scrollTop = 70;
+  itemTop = 300;
+  p.openRow('SWR-10-2');
+  assert.equal(q('.rf-main').scrollTop, 70, 'a lower item keeps the reading place');
+  p.click('Documents');
+  assert.equal(p.doc.getElementById('h').scrollTop, 0);
+  p.click('#10');
+  assert.ok(q('.rf-page.is-panes'));
+  const again = [...p.doc.querySelectorAll('.rf-tree [data-row]')].find((x) => x.dataset.row === 'STR-10-3');
+  again.focus();
+  again.click();
   assert.equal(p.doc.activeElement.dataset.row, 'STR-10-3');
   p.button('Needs you').focus();
   p.click('Needs you');
@@ -1612,7 +1653,7 @@ test('a proposed removal is struck through with the chip Proposed: remove and no
   assert.equal(item.querySelector('.rf-statement del').textContent, 'The service shall keep a loose row.');
   assert.equal(item.querySelector('.rf-chip.blue').textContent, 'Proposed: remove');
   assert.ok(!p.openButtons().includes('Edit'));
-  assert.equal(p.doc.querySelector('.rf-tree [data-row="SWR-10-3"] .rf-chip.blue').textContent, 'Proposed: remove');
+  assert.equal(p.doc.querySelector('.rf-tree [data-row="SWR-10-3"] .rf-state[data-tone="blue"]').textContent, 'Proposed: remove');
 });
 
 test('a saved edit of a task in Build closes an open start form of that task', async () => {
@@ -1753,4 +1794,163 @@ test('V-ov-1 failed: the Overview card counts them and Fix in Build posts every 
   p.click('Fix in Build');
   await p.tick();
   assert.deepEqual(p.calls.find((c) => c.path === '/api/refinery/features/7/fix').body, { ids: ['SWR-7-1', 'SWR-7-2'], mode: 'dev' });
+});
+
+const nodeOf = (p, key) => [...p.doc.querySelectorAll('.rf-tree [data-path]')].find((x) => x.dataset.path === key);
+const keysOf = (p) => [...p.doc.querySelectorAll('.rf-tree [data-path]')].filter((x) => x.classList.contains('rf-node')).map((x) => x.dataset.path);
+
+test('V-panes-layout: the wide tree view is two panes; Documents, History, the board and a refusal', async () => {
+  for (const mode of ['po', 'dev']) {
+    const p = await mount(10, { mode });
+    const page = p.doc.querySelector('.rf-page.is-tree.is-panes');
+    assert.deepEqual([...page.children].map((c) => c.className), ['rf-tree', 'rf-main']);
+    const main = page.querySelector('.rf-main');
+    for (const sel of ['.rf-topline', '.rf-crumbs', '.rf-header', '.rf-next']) assert.ok(main.querySelector(sel), sel);
+    assert.equal(main.querySelectorAll('.rf-item').length, 1);
+    assert.ok(p.doc.getElementById('h').classList.contains('rf-host-panes'));
+    p.click('Documents');
+    assert.equal(p.doc.querySelector('.is-panes'), null);
+    assert.equal(p.doc.querySelector('.rf-tree'), null);
+    assert.ok(!p.doc.getElementById('h').classList.contains('rf-host-panes'));
+    p.click('History');
+    assert.equal(p.doc.querySelector('.is-panes'), null);
+    p.click('#10');
+    assert.ok(p.doc.querySelector('.is-panes'));
+    await p.view.show('');
+    assert.ok(!p.doc.getElementById('h').classList.contains('rf-host-panes'));
+  }
+  const bad = await mount(10, { mode: 'dev', answer: (call) => (call.method === 'POST' ? [409, { error: 'No way' }] : null) });
+  [...bad.doc.querySelectorAll('.rf-add-row')][0].click();
+  await bad.tick();
+  assert.equal(bad.doc.querySelectorAll('.rf-msg').length, 1);
+  const msg = bad.doc.querySelector('.rf-main-in > .rf-msg');
+  assert.equal(msg.textContent, 'No way');
+  assert.ok(!bad.doc.querySelector('.rf-page').previousElementSibling, 'nothing above the page');
+});
+
+test('V-row-top and V-row-one-line: two lines for a top row, one for the others, in words', async () => {
+  const p = await mount(10, { mode: 'dev' });
+  const top = nodeOf(p, '/BR-10-1');
+  assert.ok(top.classList.contains('is-top'));
+  assert.deepEqual([...top.querySelector('.rf-pick').children].map((c) => c.className.replace(/ is-\S+/, '')), ['status-dot rf-mark', 'rf-line1', 'rf-line2']);
+  assert.equal(top.querySelector('.rf-line1 .rf-stmt').textContent, p.board.features.find((f) => f.n === 10).requirements.find((r) => r.id === 'BR-10-1').statement);
+  assert.deepEqual([...top.querySelector('.rf-line2').children].map((c) => c.classList[0]).slice(0, 2), ['rf-id', 'rf-state']);
+  const one = nodeOf(p, '/BR-10-1/STR-10-3');
+  assert.ok(!one.classList.contains('is-top'));
+  assert.deepEqual([...one.querySelector('.rf-pick').children].map((c) => c.classList[0]), ['status-dot', 'rf-id', 'rf-stmt', 'rf-state', 'rf-unsaved']);
+  const state = one.querySelector('.rf-state');
+  assert.deepEqual([state.textContent, state.dataset.tone], ['Nothing derives', 'warn']);
+  assert.ok(one.querySelector('.rf-mark').classList.contains('is-amber'));
+});
+
+test('V-no-chips-in-tree and V-words-kept: every row, order and word of treeRows is drawn, as a state in words', async () => {
+  for (let n = 5; n <= 15; n++) for (const mode of ['po', 'dev']) {
+    const p = await mount(n, { mode });
+    const f = p.board.features.find((x) => x.n === n);
+    if (!f) continue;
+    for (let i = 0; i < 4; i++) for (const line of [...p.doc.querySelectorAll('.rf-poline[aria-expanded="false"]')]) line.click();
+    const open = [...p.doc.querySelectorAll('.rf-poline[aria-expanded="true"]')].map((l) => l.dataset.path);
+    const rows = treeRows(f, { mode, unfolded: new Set(open) }).filter((r) => r.kind === 'node');
+    assert.deepEqual(keysOf(p), rows.map((r) => r.key), `${n} ${mode}`);
+    assert.equal(p.doc.querySelectorAll('.rf-tree .rf-chip').length, 0, `${n} ${mode}`);
+    for (const r of rows) {
+      const state = nodeOf(p, r.key).querySelector('.rf-state');
+      if (r.chip) assert.deepEqual([state?.textContent, state?.dataset.tone], [r.chip.text, r.chip.tone], `${n} ${mode} ${r.key}`);
+      else assert.equal(state, null);
+    }
+  }
+});
+
+test('V-marks: the dot follows the state', async () => {
+  const p = await mount(8, { mode: 'dev' });
+  const f = p.board.features.find((x) => x.n === 8);
+  const rows = treeRows(f, { mode: 'dev' }).filter((r) => r.kind === 'node');
+  const dots = new Set();
+  for (const r of rows) {
+    const dot = nodeOf(p, r.key).querySelector('.rf-mark');
+    assert.ok(dot.classList.contains(`is-${markOf(r.chip)}`), r.key);
+    dots.add(markOf(r.chip));
+  }
+  assert.ok(dots.size >= 2, 'the sample board shows more than one kind of mark');
+});
+
+test('V-connectors: kids nest under their parent; the last branch ends the trunk', async () => {
+  const p = await mount(10, { mode: 'dev' });
+  const branchOf = (key) => nodeOf(p, key).parentElement;
+  const kids = branchOf('/BR-10-1/STR-10-1').parentElement;
+  assert.ok(kids.classList.contains('rf-kids'));
+  assert.equal(kids.parentElement, branchOf('/BR-10-1'));
+  assert.equal(branchOf('/BR-10-1/STR-10-1/SWR-10-1').parentElement.parentElement, branchOf('/BR-10-1/STR-10-1'));
+  assert.equal(branchOf('/BR-10-1/STR-10-2/SWR-10-1').parentElement.parentElement, branchOf('/BR-10-1/STR-10-2'));
+  assert.equal(kids.lastElementChild, branchOf('/BR-10-1/STR-10-3'));
+  p.openRow('SWR-10-1');
+  assert.equal(p.doc.querySelectorAll('.rf-tree .is-current').length, 2);
+  const folded = await mount(10, { mode: 'dev' });
+  folded.doc.querySelector('.rf-fold').click();
+  assert.equal(nodeOf(folded, '/BR-10-1').parentElement.querySelector('.rf-kids'), null);
+  const deep = await mount(8, { mode: 'dev' });
+  const task = [...deep.doc.querySelectorAll('.rf-tree .rf-node')].find((n) => n.dataset.path.endsWith('/T-8-1'));
+  let depth = 0;
+  for (let e = task.parentElement; e; e = e.parentElement) if (e.classList.contains('rf-kids')) depth++;
+  assert.equal(depth, task.dataset.path.split('/').length - 2);
+});
+
+test('V-resize: a handle in the tree, its own key, keys, Home, double-click, a stored width', async () => {
+  const p = await mount(10, { mode: 'dev' });
+  const handle = p.doc.querySelector('.rf-tree > .runs-resize');
+  assert.deepEqual([handle.getAttribute('role'), handle.getAttribute('aria-label'), handle.dataset.focus], ['separator', 'Resize the tree', 'resize']);
+  const host = p.doc.getElementById('h');
+  handle.dispatchEvent(new p.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+  assert.ok(p.map.has('worca.refinery.treeWidth'));
+  assert.ok(host.style.getPropertyValue('--rf-tree-w'));
+  assert.equal(p.map.has('worca-cc.runs.listWidth'), false);
+  handle.dispatchEvent(new p.window.KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+  assert.equal(p.map.has('worca.refinery.treeWidth'), false);
+  assert.equal(host.style.getPropertyValue('--rf-tree-w'), '');
+  handle.dispatchEvent(new p.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+  handle.dispatchEvent(new p.window.MouseEvent('dblclick', { bubbles: true }));
+  assert.equal(p.map.has('worca.refinery.treeWidth'), false);
+  const stored = await mount(10, { mode: 'dev', map: new Map([['worca.refinery.treeWidth', '400']]) });
+  assert.equal(stored.doc.getElementById('h').style.getPropertyValue('--rf-tree-w'), '400px');
+});
+
+test('V-resize-repaint and V-resize-drag-over-repaint: the same handle moves into the new tree; a drag survives', async () => {
+  const p = await mount(10, { mode: 'dev' });
+  const handle = p.doc.querySelector('.runs-resize');
+  handle.focus();
+  const host = p.doc.getElementById('h');
+  const ptr = (el, type, clientX) => el.dispatchEvent(new p.window.PointerEvent(type, { clientX, button: 0, bubbles: true }));
+  p.doc.querySelector('.rf-tree').getBoundingClientRect = () => ({ width: 300 });
+  ptr(handle, 'pointerdown', 100);
+  assert.ok(host.classList.contains('is-resizing'));
+  p.board.features.find((f) => f.n === 10).title = 'Renamed';
+  await p.view.changed();
+  assert.equal(p.doc.querySelector('.rf-tree > .runs-resize'), handle);
+  assert.equal(p.doc.activeElement, handle);
+  p.doc.querySelector('.rf-tree').getBoundingClientRect = () => ({ width: 300 });
+  ptr(p.doc, 'pointermove', 140);
+  assert.equal(host.style.getPropertyValue('--rf-tree-w'), '340px');
+  assert.ok(host.classList.contains('is-resizing'));
+  ptr(p.doc, 'pointerup', 140);
+  assert.ok(!host.classList.contains('is-resizing'));
+  assert.equal(p.map.get('worca.refinery.treeWidth'), '340');
+});
+
+test('V-narrow-border-box: the border box decides, the content box does not', async () => {
+  for (const [inline, panes] of [[760, true], [720, false]]) {
+    const { window } = new JSDOM('<!doctype html><body><div id="h"></div></body>');
+    window.ResizeObserver = class { constructor(cb) { this.cb = cb; } observe() { this.cb([{ borderBoxSize: [{ inlineSize: inline }], contentRect: { width: 712 } }]); } disconnect() {} };
+    const view = mountRefineryView({ doc: window.document, host: window.document.getElementById('h'), storage: { getItem: () => null, setItem() {}, removeItem() {} },
+      fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ features: seedFeatures() }) }) });
+    await view.show('10');
+    assert.equal(!!window.document.querySelector('.is-panes'), panes, String(inline));
+  }
+});
+
+test('V-css-scope: refinery.css touches the shared handle, dots and resizing only under #refinery-host', () => {
+  const css = readFileSync(new URL('../ui/public/refinery/refinery.css', import.meta.url), 'utf8');
+  for (const line of css.split('\n')) {
+    const sel = line.split('{')[0];
+    if (/runs-resize|status-dot|is-resizing/.test(sel)) assert.ok(sel.trim().startsWith('#refinery-host'), sel);
+  }
 });

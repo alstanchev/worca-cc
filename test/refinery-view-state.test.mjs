@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { mountRefineryView, staleFields } from '../ui/public/refinery/view.mjs';
-import { gapsDrawn, cardChip, columnsOf, developerSummary, gapsOf, gateSummary, groupFeatures, historyDays, isGap, missingRows, needsYou, nextStep, placeOf, proposalApplies, proposedRows, readOnlyNote, rfTabFor, staleIds, statusChips, trackSteps, treeChip, treeOrder, resultChip, treeRows, vagueSpans } from '../ui/public/refinery/derive.mjs';
+import { gapsDrawn, cardChip, columnsOf, developerSummary, gapsOf, gateSummary, groupFeatures, historyDays, isGap, missingRows, needsYou, nextStep, placeOf, proposalApplies, proposedRows, readOnlyNote, rfTabFor, staleIds, statusChips, trackSteps, treeChip, treeOrder, resultChip, treeRows, nestRows, markOf, vagueSpans } from '../ui/public/refinery/derive.mjs';
 import { seedFeatures } from '../src/core/refinery/seed.mjs';
 import { renderDocument } from '../src/shared/refinery/documents.mjs';
 import { createHash } from 'node:crypto';
@@ -628,4 +628,44 @@ test('S-doc-2/3 results reach the SRS and the StRS', () => {
   assert.doesNotMatch(renderDocument('StRS', seed(7)), /Accepted by/);
   const gap = rec(seed(6), 'STR-6-1', 'accepted', '2026-12-09T00:00:00.000Z', { gaps: ['SWR-6-2'], evidence: '' });
   assert.match(renderDocument('StRS', gap), /Accepted with the gap SWR-6-2/);
+});
+
+const flat = (nodes) => nodes.flatMap((n) => [n.row, ...flat(n.kids)]);
+test('S-nest-order: a pre-order walk of nestRows gives treeRows back, each kid one level down', () => {
+  const folds = [{}, { folded: new Set(['/BR-10-1']) }, { needsOnly: true }];
+  for (let n = 5; n <= 15; n++) for (const mode of ['po', 'dev']) for (const o of folds) {
+    const rows = rowsOf(seed(n), mode, o);
+    const nested = nestRows(rows);
+    assert.deepEqual(flat(nested).map((r) => r.key), rows.map((r) => r.key), `${n} ${mode}`);
+    const check = (nodes) => nodes.forEach((x) => x.kids.forEach((k) => { assert.equal(k.row.depth, x.row.depth + 1); check([k]); }));
+    check(nested);
+  }
+});
+
+test('S-nest-shape: two parents, the developer line, the unlinked group', () => {
+  const find = (nodes, key) => nodes.flatMap((n) => [n, ...find(n.kids, key)]).filter((n) => n.row.key === key);
+  const dev = nestRows(rowsOf(seed(10), 'dev'));
+  for (const parent of ['/BR-10-1/STR-10-1', '/BR-10-1/STR-10-2']) assert.deepEqual(find(dev, parent)[0].kids.map((k) => k.row.id), parent.endsWith('1') ? ['SWR-10-1', 'SWR-10-2'] : ['SWR-10-1']);
+  const f = seed(8);
+  const po = nestRows(rowsOf(f, 'po', { unfolded: new Set(['/BR-8-1/STR-8-1/developer']) }));
+  const str = find(po, '/BR-8-1/STR-8-1')[0];
+  const fold = str.kids.find((k) => k.row.kind === 'fold');
+  assert.ok(fold && fold.kids.length > 0);
+  const g = seed(9);
+  const lone = { ...g, requirements: g.requirements.map((r) => (r.id.startsWith('SWR') ? { ...r, derivesFrom: ['STR-9-9'] } : r)), tasks: [...g.tasks, { ...g.tasks[0], id: 'T-9-2', satisfies: ['SWR-9-9'] }] };
+  const rows = rowsOf(lone, 'dev');
+  const tree = nestRows(rows);
+  const at = tree.findIndex((n) => n.row.kind === 'group');
+  assert.ok(at > 0);
+  assert.equal(tree[at].kids.length, 0);
+  assert.deepEqual(tree.slice(at + 1).map((n) => n.row.id), ['SWR-9-1', 'SWR-9-2', 'T-9-2'], 'the roots under the group are top-level');
+  assert.deepEqual(tree[at + 1].kids.map((k) => k.row.id), ['T-9-1'], 'their own kids hang on them');
+});
+
+test('S-mark: the tone of a chip maps to a status dot', () => {
+  const map = { warn: 'amber', ok: 'green', peach: 'peach', red: 'red', blue: 'blue', slate: 'grey', grey: 'grey-ring' };
+  for (const [tone, dot] of Object.entries(map)) assert.equal(markOf({ text: 'x', tone }), dot, tone);
+  assert.equal(markOf(null), 'todo');
+  assert.equal(markOf({ text: 'x', tone: '' }), 'grey-ring');
+  assert.equal(markOf({ text: 'x', tone: 'odd' }), 'grey-ring');
 });

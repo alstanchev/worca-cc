@@ -5,7 +5,7 @@ import { editableLevels, levelOf, reopenTarget, taskState, taskStateLabel, tasks
 import { DOORS, DRAFT_TEXT, resolveText } from '../../../src/shared/refinery/chat-texts.mjs';
 import { icon } from '../icons.mjs';
 import { chip } from './shared.mjs';
-import { TONES, gapsDrawn, gateSummary, missingRows, treeOrder, treeRows, underivedStakeholder } from './derive.mjs';
+import { TONES, gapsDrawn, gateSummary, markOf, missingRows, nestRows, treeOrder, treeRows, underivedStakeholder } from './derive.mjs';
 import { reopenForm } from './form.mjs';
 import { addRequirement, goTo } from './rows.mjs';
 import { addTaskForm, autoSwitch, projectLine } from './tasks.mjs';
@@ -16,31 +16,45 @@ import { openQuestions } from '../../../src/shared/refinery/question.mjs';
 // The drawing of the menu's #side-toggle (shell/main-column.html): a frame, a thin line while open, a block while shut.
 const TOGGLE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="4.5" width="19" height="15" rx="4.5"></rect><path class="rf-tree-toggle-line" d="M7.25 9v6"></path><rect class="rf-tree-toggle-fill" x="6" y="8.25" width="4" height="7.5" rx="1.5" fill="currentColor" stroke="none"></rect></svg>';
 
+/** The state in words, no box: its tone rides on `data-tone`. */
+const stateText = (h, chip) => (chip ? h('span', { class: 'rf-state', 'data-tone': chip.tone, text: chip.text }) : null);
+
 /** The tree's own buttons keep their focus over a repaint through `data-focus` (holdPlace). */
-function pick(ctx, f, row) {
+function pick(ctx, f, row, top) {
   const { h, s, paint } = ctx;
   const selected = s.row === row.id;
-  return h('button', { type: 'button', class: 'rf-pick', 'data-row': row.id, 'data-path': row.key, 'data-focus': `pick:${row.key}`, title: row.text || null, 'aria-current': selected ? 'true' : null,
-    onclick: () => { s.row = row.id; if (s.narrow) s.scrollTo = row.id; paint(); } },
-  h('span', { class: 'rf-id', text: row.id }), h('span', { class: 'rf-stmt', text: row.text || 'No statement yet' }),
-  chip(h, 'Unsaved', 'warn', { class: 'rf-chip warn rf-unsaved', hidden: !row.unsaved }), row.chip ? chip(h, row.chip.text, row.chip.tone) : null);
+  const unsaved = h('span', { class: 'rf-unsaved', text: 'Unsaved', hidden: !row.unsaved });
+  const stmt = h('span', { class: 'rf-stmt', text: row.text || 'No statement yet' });
+  const id = h('span', { class: 'rf-id', text: row.id });
+  const mark = h('span', { class: `status-dot rf-mark is-${markOf(row.chip)}`, 'aria-hidden': 'true' });
+  const state = stateText(h, row.chip);
+  const body = top ? [h('span', { class: 'rf-line1' }, stmt), h('span', { class: 'rf-line2' }, id, state, unsaved)] : [id, stmt, state, unsaved];
+  return h('button', { type: 'button', class: 'rf-pick', 'data-row': row.id, 'data-path': row.key, 'data-focus': `pick:${row.key}`,
+    title: row.text ? `${row.text}${row.chip ? ` · ${row.chip.text}` : ''}` : null, 'aria-current': selected ? 'true' : null,
+    onclick: () => { s.row = row.id; if (s.narrow) s.scrollTo = row.id; paint(); } }, mark, body);
 }
 
-function treeRow(ctx, f, row) {
+/** One branch of the tree: a row and, below it, a `.rf-kids` group holding the branches that hang on it. */
+function branch(ctx, f, node, top) {
   const { h, doc, s, paint } = ctx;
+  const { row } = node;
   const toggle = (set) => () => { if (!set.delete(row.key)) set.add(row.key); paint(); };
-  if (row.kind === 'group') return h('p', { class: 'rf-tree-group', text: row.text });
+  const kids = node.kids.length ? h('div', { class: 'rf-kids', role: 'group' }, node.kids.map((k) => branch(ctx, f, k, false))) : null;
   if (row.kind === 'fold') {
-    return h('div', { class: 'rf-node rf-foldline', style: `--d:${row.depth}` },
-      h('button', { type: 'button', class: 'rf-poline', 'data-path': row.key, 'data-focus': `line:${row.key}`, 'aria-expanded': row.open ? 'true' : 'false', onclick: toggle(s.unfolded) },
-        icon(doc, 'chevron', 12), h('span', { text: row.summary }),
-        row.total > 0 ? h('span', { class: 'rf-bar', 'aria-hidden': 'true' }, h('span', { style: `--p:${Math.round((row.done / row.total) * 100)}%` })) : null));
+    return h('div', { class: 'rf-branch' },
+      h('div', { class: 'rf-node rf-foldline', style: `--d:${row.depth}` },
+        h('button', { type: 'button', class: 'rf-poline', 'data-path': row.key, 'data-focus': `line:${row.key}`, 'aria-expanded': row.open ? 'true' : 'false', onclick: toggle(s.unfolded) },
+          icon(doc, 'chevron', 12), h('span', { text: row.summary }),
+          row.total > 0 ? h('span', { class: 'rf-bar', 'aria-hidden': 'true' }, h('span', { style: `--p:${Math.round((row.done / row.total) * 100)}%` })) : null)),
+      kids);
   }
-  const cls = `rf-node${row.proposed ? ' is-proposed' : ''}${s.row === row.id ? ' is-current' : ''}`;
-  return h('div', { class: cls, 'data-path': row.key, style: `--d:${row.depth}` },
-    row.hasKids ? h('button', { type: 'button', class: 'rf-fold', 'data-focus': `fold:${row.key}`, 'aria-expanded': row.open ? 'true' : 'false', 'aria-label': `${row.open ? 'Fold' : 'Unfold'} ${row.id}`, onclick: toggle(s.folded) }, icon(doc, 'chevron', 12))
-      : h('span', { class: 'rf-fold-slot' }),
-    pick(ctx, f, row));
+  const cls = `rf-node${top ? ' is-top' : ''}${row.proposed ? ' is-proposed' : ''}${s.row === row.id ? ' is-current' : ''}`;
+  return h('div', { class: 'rf-branch' },
+    h('div', { class: cls, 'data-path': row.key, style: `--d:${row.depth}` },
+      row.hasKids ? h('button', { type: 'button', class: 'rf-fold', 'data-focus': `fold:${row.key}`, 'aria-expanded': row.open ? 'true' : 'false', 'aria-label': `${row.open ? 'Fold' : 'Unfold'} ${row.id}`, onclick: toggle(s.folded) }, icon(doc, 'chevron', 12))
+        : h('span', { class: 'rf-fold-slot' }),
+      pick(ctx, f, row, top)),
+    kids);
 }
 
 /** The tree column: the collapse button, the filter, the Overview row and the rows. */
@@ -59,8 +73,8 @@ export function treePanel(ctx, f) {
       h('div', { class: 'seg', role: 'group', 'aria-label': 'Show' }, seg('all', 'All', false), seg('needs', 'Needs you', true))),
     h('div', { class: 'rf-tree-body' },
       h('button', { type: 'button', class: 'rf-overview-row', 'data-focus': 'overview', 'aria-current': s.row === null ? 'true' : null, onclick: () => { s.row = null; paint(); } },
-        h('span', { text: 'Overview' }), open ? chip(h, `${open} open`, 'warn') : null),
-      rows.map((row) => treeRow(ctx, f, row)),
+        h('span', { text: 'Overview' }), open ? h('span', { class: 'rf-state', 'data-tone': 'warn', text: `${open} open` }) : null),
+      nestRows(rows).map((n) => (n.row.kind === 'group' ? h('p', { class: 'rf-tree-group', text: n.row.text }) : branch(ctx, f, n, true))),
       s.needsOnly && !rows.length ? h('p', { class: 'rf-note', text: 'Nothing needs you now.' }) : null));
 }
 

@@ -1,6 +1,6 @@
 // ui/public/runs-resize.mjs — QA 2: the handle on the border between the Runs list and the run / feature page. A
 // focusable vertical separator: drag, ←/→ by 16px, Home or a double-click resets to the default; the width is kept per
-// browser. Pure DOM over the shell's document; app.js mounts it once on #runs-shell.
+// browser. Pure DOM over the shell's document; app.js mounts it once on #runs-shell; the Chats column and the Refinery tree are the other callers.
 export const LIST_W_KEY = 'worca-cc.runs.listWidth';
 export const MIN_W = 280;
 export const MAX_W = 640;
@@ -22,7 +22,7 @@ export const defaultListWidth = (shellW) => Math.max(MIN_W, Math.min(DEFAULT_W, 
 
 /**
  * Mount the handle into `shell`'s `.runs-list-pane`. `storage` is app.js's guarded localStorage, `win` the window.
- * Returns { width() → the current px width, reset(), paint(), destroy() }. `key`, `cssVar`, `paneSel` and `label` default to the
+ * Returns { width() → the current px width, reset(), paint(), destroy(), handle }. `key`, `cssVar`, `paneSel` and `label` default to the
  * Runs list's; the Chats column (#948 s2) passes its own.
  */
 export function mountRunsResize(shell, { storage, win, key = LIST_W_KEY, cssVar = '--runs-list-w', paneSel = '.runs-list-pane',
@@ -43,7 +43,7 @@ export function mountRunsResize(shell, { storage, win, key = LIST_W_KEY, cssVar 
   // app.js mounts this at boot while the Runs view is usually hidden (0 wide). The formula covers jsdom and hidden.
   const width = () => {
     if (chosen != null) return clampListWidth(chosen, win.innerWidth);
-    const live = Math.round(pane.getBoundingClientRect().width);
+    const live = Math.round((shell.querySelector(paneSel) || pane).getBoundingClientRect().width);
     return live > 0 ? live : defaultListWidth(shell.clientWidth);
   };
   const paint = () => {
@@ -88,5 +88,5 @@ export function mountRunsResize(shell, { storage, win, key = LIST_W_KEY, cssVar 
   win.addEventListener('resize', paint);
   paint();
   const destroy = () => { win.removeEventListener('resize', paint); handle.remove(); };
-  return { width, reset, paint, destroy };
+  return { width, reset, paint, destroy, handle };
 }

@@ -6,7 +6,8 @@
 
 import { taskState } from '../../../src/shared/refinery/model.mjs';
 import { icon } from '../icons.mjs';
-import { LAYOUT_KEY, MODE_KEY, TREE_KEY, makeDrafts, makeH, staleFields } from './shared.mjs';
+import { mountRunsResize } from '../runs-resize.mjs';
+import { LAYOUT_KEY, MODE_KEY, TREE_KEY, TREE_W_KEY, makeDrafts, makeH, staleFields } from './shared.mjs';
 import { gapsDrawn, proposalApplies, rfTabFor } from './derive.mjs';
 import { listView } from './list.mjs';
 import { featurePage } from './page.mjs';
@@ -160,16 +161,26 @@ export function mountRefineryView(deps = {}) {
     const opened = new Set([...host.querySelectorAll('details[data-key][open]')].map((d) => d.dataset.key));
     const top = host.scrollTop;
     const board = host.querySelector('.rf-board')?.scrollLeft;
+    const treeTop = host.querySelector('.rf-tree-body')?.scrollTop ?? 0;
+    const mainTop = host.querySelector('.rf-main')?.scrollTop ?? 0;
     const oldItem = host.querySelector('.rf-item');
-    const item = oldItem ? { id: oldItem.dataset.item ?? null, top: oldItem.scrollTop } : null;   // the item that was drawn, not s.row: a click has changed that already
-    const same = lastPlace === `${s.open}|${s.view}`;
+    const itemId = oldItem ? oldItem.dataset.item ?? null : undefined;   // the item that was drawn, not s.row: a click has changed that already
+    const same = lastPlace === `${s.open}|${s.view}|${s.narrow}`;
     return () => {
-      lastPlace = `${s.open}|${s.view}`;
+      lastPlace = `${s.open}|${s.view}|${s.narrow}`;
       host.scrollTop = same ? top : 0;
       const now = host.querySelector('.rf-board');
       if (now && same && typeof board === 'number') now.scrollLeft = board;
-      const again = host.querySelector('.rf-item');
-      if (item && same && again && (again.dataset.item ?? null) === item.id) again.scrollTop = item.top;
+      const body = host.querySelector('.rf-tree-body');
+      if (body) body.scrollTop = same ? treeTop : 0;
+      const main = host.querySelector('.rf-main');
+      if (main) {
+        const again = host.querySelector('.rf-item');
+        // The same item keeps its place; another item keeps it too, but never below the new item's own top (D13).
+        if (!same) main.scrollTop = 0;
+        else if (itemId !== undefined && again && (again.dataset.item ?? null) !== itemId) main.scrollTop = Math.min(mainTop, again.offsetTop);
+        else main.scrollTop = mainTop;
+      }
       for (const d of host.querySelectorAll('details[data-key]')) if (opened.has(d.dataset.key)) d.open = true;
       if (treeFocus) [...host.querySelectorAll('.rf-tree [data-focus]')].find((x) => x.dataset.focus === treeFocus)?.focus();
       if (!focus) return;
@@ -179,6 +190,18 @@ export function mountRefineryView(deps = {}) {
       target.focus();
       if (typeof focus.from === 'number') target.setSelectionRange(focus.from, focus.to);
     };
+  }
+  // The tree's width handle: made once, on the host (which outlives every repaint), and moved into each new tree.
+  let resize = null;
+  function placeHandle() {
+    const tree = host.querySelector('.rf-page.is-panes > .rf-tree:not(.is-shut)');
+    if (!tree) { resize?.handle.remove(); return; }
+    if (!resize) {
+      resize = mountRunsResize(host, { storage, win: doc.defaultView, key: TREE_W_KEY, cssVar: '--rf-tree-w', paneSel: '.rf-page.is-panes > .rf-tree', label: 'Resize the tree' });
+      resize.handle.dataset.focus = 'resize';
+    }
+    if (resize.handle.parentNode !== tree) tree.append(resize.handle);
+    resize.paint();
   }
   function paint() {
     if (!host) return;
@@ -193,13 +216,17 @@ export function mountRefineryView(deps = {}) {
     }
     const restore = holdPlace();
     if (s.error || !s.features) {
+      host.classList.remove('rf-host-panes');
       host.replaceChildren(h('p', { class: 'empty-line', text: s.error ? `Refinery could not load: ${s.error}` : 'Loading…' }));
       return;
     }
-    host.replaceChildren(h('p', { class: 'rf-msg', 'aria-live': 'polite', text: s.msg }), f ? featurePage(ctx, f) : listView(ctx));
+    const msg = h('p', { class: 'rf-msg', 'aria-live': 'polite', text: s.msg });
+    const page = f ? featurePage(ctx, f, { msg }) : listView(ctx);
+    const panes = page.classList.contains('is-panes');
+    if (panes) host.replaceChildren(page); else host.replaceChildren(msg, page);
+    host.classList.toggle('rf-host-panes', panes);
+    placeHandle();
     restore();
-    const page = host.querySelector('.rf-page');
-    if (page) { const room = host.clientHeight - 48; if (room > 0) page.style.setProperty('--rf-host-h', `${room}px`); }
     if (s.scrollTo) {
       const target = s.narrow ? host.querySelector('.rf-item') : [...host.querySelectorAll('.rf-tree [data-row]')].find((x) => x.dataset.row === s.scrollTo);
       if (target && typeof target.scrollIntoView === 'function') target.scrollIntoView({ block: s.narrow ? 'start' : 'nearest' });
@@ -213,7 +240,8 @@ export function mountRefineryView(deps = {}) {
   const Observer = doc?.defaultView?.ResizeObserver;
   if (Observer && host) {
     narrowWatch = new Observer((entries) => {
-      const width = entries[entries.length - 1]?.contentRect?.width;
+      const last = entries[entries.length - 1];
+      const width = last?.borderBoxSize?.[0]?.inlineSize ?? last?.contentRect?.width;   // the border box: the host has padding in some layouts and none in others
       if (typeof width !== 'number') return;
       const narrow = width <= 720;
       if (narrow !== s.narrow) { s.narrow = narrow; if (s.shown) paint(); }
@@ -245,7 +273,7 @@ export function mountRefineryView(deps = {}) {
     leave() { s.shown = false; },
     /** Another tab (or this one) wrote to the board. */
     async changed() { if (s.shown) await load(); },
-    destroy() { s.shown = false; narrowWatch?.disconnect(); doc?.removeEventListener('refinery:proposal', onProposal); doc?.removeEventListener('refinery:proposal-edit-result', onEditResult); host?.replaceChildren(); },
+    destroy() { s.shown = false; narrowWatch?.disconnect(); resize?.destroy(); doc?.removeEventListener('refinery:proposal', onProposal); doc?.removeEventListener('refinery:proposal-edit-result', onEditResult); host?.replaceChildren(); },
   };
   return view;
 }

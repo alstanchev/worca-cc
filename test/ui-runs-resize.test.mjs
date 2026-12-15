@@ -146,3 +146,14 @@ test('#948 s2: key, cssVar, paneSel and label options; destroy() removes the han
   api.destroy();
   assert.equal(page.querySelector('.runs-resize'), null);
 });
+
+test('Refinery tree: returns its handle; width() follows a pane replaced after mount', () => {
+  const { shell, api } = setup();
+  assert.equal(api.handle, shell.querySelector('.runs-resize'));
+  const old = shell.querySelector('.runs-list-pane');
+  const fresh = old.ownerDocument.createElement('div');
+  fresh.className = 'runs-list-pane';
+  fresh.getBoundingClientRect = () => ({ width: 420 });
+  old.replaceWith(fresh);
+  assert.equal(api.width(), 420);
+});
