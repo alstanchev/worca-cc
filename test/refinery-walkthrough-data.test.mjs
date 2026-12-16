@@ -36,11 +36,14 @@ test('the mock text is the agreed one', async () => {
   assert.equal(f.need, 'People who forget their password call support and wait up to a day.');
   assert.deepEqual(question, { question: 'How should people get back in?', suggested: 'With a link sent to their email address.' });
   const pick = (id, keys) => { const r = f.requirements.find((x) => x.id === id); return Object.fromEntries(keys.map((k) => [k, r[k]])); };
-  assert.deepEqual(f.requirements.map((r) => r.id), ['STR-1-1', 'SYR-1-1', 'SWR-1-1']);
-  assert.deepEqual(pick('STR-1-1', ['statement', 'acceptance', 'source', 'rationale', 'priority']), {
+  assert.deepEqual(f.requirements.map((r) => r.id), ['BR-1-1', 'STR-1-1', 'SYR-1-1', 'SWR-1-1']);
+  assert.deepEqual(pick('BR-1-1', ['statement', 'source', 'rationale', 'priority', 'derivesFrom']), {
+    statement: 'The shop shall let a person who forgot the password sign in again without a call to support.',
+    source: 'Support lead', rationale: 'Password calls take a large share of the support time.', priority: 'High', derivesFrom: [] });
+  assert.deepEqual(pick('STR-1-1', ['statement', 'acceptance', 'source', 'rationale', 'priority', 'derivesFrom']), {
     statement: 'A registered person shall be able to set a new password through a link sent by email.',
     acceptance: 'A person opens the link, sets a new password and signs in with the new password.',
-    source: 'Support lead', rationale: 'Forgotten passwords are the most common reason for a support call.', priority: 'High' });
+    source: 'Support lead', rationale: 'Forgotten passwords are the most common reason for a support call.', priority: 'High', derivesFrom: ['BR-1-1'] });
   assert.deepEqual(pick('SYR-1-1', ['statement', 'method', 'criterion', 'rationale', 'difficulty', 'risk', 'priority', 'derivesFrom']), {
     statement: 'The shop shall email a single-use reset link to the registered address on request.', method: 'Demonstration',
     criterion: 'A person asks for a reset and receives one email with one link.', rationale: 'The link proves that the person owns the address.',
@@ -51,7 +54,7 @@ test('the mock text is the agreed one', async () => {
     difficulty: 'Low', risk: 'Low', priority: 'High', derivesFrom: ['SYR-1-1'] });
   const t = f.tasks[0];
   assert.deepEqual([t.id, t.title, t.description, t.size, t.satisfies], ['T-1-1', 'Send reset links that expire', 'Send a single-use link by email and refuse it after 30 minutes.', 'M', ['SWR-1-1']]);
-  assert.deepEqual(f.requirements.map((r) => r.result.evidence), ['Tried it with my own account.', 'One email arrived with one link.', 'The link was refused after 31 minutes.']);
+  assert.deepEqual(f.requirements.filter((r) => r.level !== 'business').map((r) => r.result.evidence), ['Tried it with my own account.', 'One email arrived with one link.', 'The link was refused after 31 minutes.']);
   assert.deepEqual([f.poOwner, f.devOwner], ['Maria', 'Ivan']);
   assert.deepEqual(f.project, { key: 'web-shop', name: 'web-shop' });
   assert.equal(f.startBranch, 'main');
@@ -61,7 +64,7 @@ test('the mock text is the agreed one', async () => {
 test('every card says what Apply writes, and the run text is the task\'s', async () => {
   const { cards, runText } = await load();
   assert.deepEqual(Object.keys(cards), ['interview', 'derive', 'tasks']);
-  assert.deepEqual(cards.interview.written, ['STR-1-1']);
+  assert.deepEqual(cards.interview.written, ['BR-1-1', 'STR-1-1']);
   assert.deepEqual(cards.derive.written, ['SYR-1-1', 'SWR-1-1']);
   assert.deepEqual(cards.tasks.written, ['T-1-1']);
   assert.equal(runText.workflowId, 'wf_default');

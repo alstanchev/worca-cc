@@ -20,7 +20,10 @@ const PROJECT = { key: 'web-shop', name: 'web-shop' };
 
 /** What Chat proposes, one entry per Apply of the path. */
 const PROPOSALS = {
-  interview: { summary: 'The stakeholder requirement from the interview.', changes: [{ op: 'add_requirement', level: 'stakeholder',
+  interview: { summary: 'One business and one stakeholder requirement.', changes: [{ op: 'add_requirement', level: 'business', ref: 'br',
+    statement: 'The shop shall let a person who forgot the password sign in again without a call to support.',
+    source: 'Support lead', rationale: 'Password calls take a large share of the support time.', priority: 'High' },
+  { op: 'add_requirement', level: 'stakeholder', derivesFrom: ['br'],
     statement: 'A registered person shall be able to set a new password through a link sent by email.',
     acceptance: 'A person opens the link, sets a new password and signs in with the new password.',
     source: 'Support lead', rationale: 'Forgotten passwords are the most common reason for a support call.', priority: 'High' }] },
