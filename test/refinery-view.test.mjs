@@ -83,11 +83,9 @@ test('the doors fill Chat: the page, a failing row with its quote, the gate', as
   assert.match(read.opened[0].quote.text, /^STR-12-3: The notification shall be sent quickly/);
 });
 
-test('Draft in Chat appears once, on the empty stakeholder, software and task levels', async () => {
+test('Draft in Chat is only for the tasks: the empty Stakeholder level has the interview, the Software level Derive in Chat', async () => {
   const need = await mount(15);
-  assert.equal(need.count('Draft in Chat'), 1);
-  need.click('Draft in Chat');
-  assert.deepEqual(need.opened[0], { text: DRAFT_TEXT.stakeholder });
+  assert.deepEqual([need.count('Draft in Chat'), need.count('Interview me')], [0, 1]);
   const features = seedFeatures();
   const f = features.find((x) => x.n === 9);
   Object.assign(f, { stage: 'software', requirements: f.requirements.filter((r) => r.level !== 'software'), tasks: [] });
@@ -152,7 +150,7 @@ test('Add and interview: a failed add opens nothing, and the next plain add does
 
 test('Interview me: once, on the empty Stakeholder level, for the PO, while there is no live stakeholder requirement', async () => {
   const p = await mount(15);
-  assert.deepEqual([p.count('Interview me'), p.count('Draft in Chat')], [1, 1]);
+  assert.deepEqual([p.count('Interview me'), p.count('Draft in Chat')], [1, 0]);
   p.click('Interview me');
   assert.deepEqual(p.opened, [{ text: DOORS.interview }]);
   const dev = await mount(15, { mode: 'dev' });
@@ -435,7 +433,7 @@ test('T-F5 the Overview add button creates the requirement and opens it in the f
     return null;
   };
   const p = await mount(15, { fetchImpl });
-  assert.deepEqual([p.count('Add a stakeholder requirement'), p.count('Add a business requirement'), p.count('Draft in Chat'), p.count('Interview me')], [1, 1, 1, 1]);
+  assert.deepEqual([p.count('Add a stakeholder requirement'), p.count('Add a business requirement'), p.count('Draft in Chat'), p.count('Interview me')], [1, 1, 0, 1]);
   p.click('Add a stakeholder requirement');
   await p.tick();
   assert.deepEqual(p.calls.find((c) => c.method === 'POST').body, { level: 'stakeholder', mode: 'po' });

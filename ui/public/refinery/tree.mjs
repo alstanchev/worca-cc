@@ -147,8 +147,7 @@ export function overview(ctx, f) {
       const none = !f.requirements.some((r) => r.level === l && r.status !== 'dropped');
       return h('div', { class: 'rf-add' },
         h('button', { type: 'button', class: 'rf-add-row', onclick: () => void addRequirement(ctx, f, { level: l }) }, icon(doc, 'plus', 14), `Add a ${levelOf(l).label.toLowerCase()}`),
-        l === 'software' ? (none || underivedStakeholder(f) ? door('Derive in Chat', () => ({ text: DRAFT_TEXT.software })) : null)
-          : none && DRAFT_TEXT[l] ? door('Draft in Chat', () => ({ text: DRAFT_TEXT[l] })) : null,
+        l === 'software' && (none || underivedStakeholder(f)) ? door('Derive in Chat', () => ({ text: DRAFT_TEXT.software })) : null,
         none && l === 'stakeholder' ? door('Interview me', () => ({ text: DOORS.interview })) : null);
     }), can && !f.tasks.length ? h('div', { class: 'rf-add' }, door('Draft in Chat', () => ({ text: DOORS.draftTasks }))) : null, can ? addTaskForm(ctx, f) : null));
   }

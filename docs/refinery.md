@@ -152,11 +152,12 @@ another reply, except on the proposal of an interview (below), which goes on wit
 
 **Doors from the page.** **Ask in Chat** on the feature, **Fix this in Chat** on a requirement with a failing check
 (it quotes what is typed, saved or not), **Ask in Chat what is missing** under a closed gate, **Draft in Chat** on
-an empty stakeholder level and on an empty plan, **Derive in Chat** on the Software level when it is empty or a
+an empty plan, **Derive in Chat** on the Software level when it is empty or a
 stakeholder requirement has nothing derived from it, **Resolve all in Chat** / **Resolve {k} in Chat** under the Gaps
 (the toggle in front of each gap picks it) and **Resolve in Chat** on the gap line of a selected requirement, **Add and interview** in the new-need card (it adds the
 need first), and **Interview me** on the empty Stakeholder level while the PO's feature has no stakeholder requirement.
-Each only fills the composer.
+Each only fills the composer. With a detailed need, ask for the stakeholder requirements in one go instead: an empty side chat
+suggests it on the Stakeholder tab, and the draft also adds the business requirement when the card has none.
 
 **Proposed rows.** While a proposal waits in the chat, the page draws it in the list: added requirements and tasks as
 rows marked **Proposed** at the end of their level, and a changed requirement or task with the new text and the saved

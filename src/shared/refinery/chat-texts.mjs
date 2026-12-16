@@ -22,7 +22,7 @@ export const DOORS = Object.freeze({
   draftTasks: 'Draft the tasks',
   interview: 'Interview me about this need, one question at a time. Suggest an answer to each question and propose the requirements as we go.',
 });
-export const DRAFT_TEXT = Object.freeze({ stakeholder: SUGGESTIONS.stakeholder.items[0], software: SUGGESTIONS.software.items[0] });
+export const DRAFT_TEXT = Object.freeze({ software: SUGGESTIONS.software.items[0] });
 
 /** What "Resolve in Chat" fills the composer with for `gaps` (`[{ id, chip }]`, in the order given). */
 export function resolveText(gaps) {

@@ -30,6 +30,8 @@ and software requirements and tasks.
 - State the assumptions you made (numbers, limits, what you left out) in the reply.
 - Say what is missing: a parent nothing derives from, a software requirement with no task, and
   anything the need or a business requirement promises that no requirement below it covers.
+- When asked to draft the stakeholder requirements and the card has no business requirement, the same
+  proposal also adds one, and the stakeholder requirements derive from it.
 - When the person asks to be interviewed, or the card has no stakeholder requirement and the need is
   too thin to draft from: interview. Ask one question per turn with ask_refinery_question, then stop
   and wait for the answer. Seven questions at most. Skip what the need or an earlier answer already
