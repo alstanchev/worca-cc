@@ -142,7 +142,10 @@ Documents or History), the open row and the mode.
 
 **Nothing reaches a card without Apply.** A proposal that fails a check, or names a level that is closed at the card's
 stage, is refused back to the model and never becomes a card. The card in the chat lists every change, says whether it
-applies as PO or as Developer, and has **Apply** and **Dismiss**.
+applies as PO or as Developer, and has **Apply**, **Dismiss** and **Discuss or change**.
+
+**A suggestion can be talked over.** **Discuss or change** starts your message with the ids of the suggestion ("About
+STR-16-4:") and sends nothing: say what should be different, or ask why. Chat proposes it again with the change. You can also edit the text yourself (below). Nothing is written until Apply.
 
 Apply writes all the changes at once, or none. It checks the proposal again against the card as it is then: if a row
 changed since the proposal was made, a level was agreed meanwhile, or the new versions and suspect rows are no longer
@@ -152,10 +155,11 @@ another reply, except on the proposal of an interview (below), which goes on wit
 
 **Doors from the page.** **Ask in Chat** on the feature, **Fix this in Chat** on a requirement with a failing check
 (it quotes what is typed, saved or not), **Ask in Chat what is missing** under a closed gate, **Draft in Chat** on
-an empty plan, **Derive in Chat** on the Software level when it is empty or a
+an empty plan, **Derive in Chat** for the system and software requirements when the Software level is empty or a
 stakeholder requirement has nothing derived from it, **Resolve all in Chat** / **Resolve {k} in Chat** under the Gaps
 (the toggle in front of each gap picks it) and **Resolve in Chat** on the gap line of a selected requirement, **Add and interview** in the new-need card (it adds the
-need first), and **Interview me** on the empty Stakeholder level while the PO's feature has no stakeholder requirement.
+need first), and **Interview me** for the business and stakeholder requirements while the PO's feature has no stakeholder requirement. These
+three are the first row of the Add card, above the adds they are for.
 Each only fills the composer. With a detailed need, ask for the stakeholder requirements in one go instead: an empty side chat
 suggests it on the Stakeholder tab, and the draft also adds the business requirement when the card has none.
 

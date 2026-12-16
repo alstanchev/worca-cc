@@ -18,19 +18,24 @@ const DEV = { mode: 'dev', who: 'Ivan' };
 const RUN_ID = '4e7c10a1';
 const PROJECT = { key: 'web-shop', name: 'web-shop' };
 
-/** What Chat proposes, one entry per Apply of the path. */
+const BUSINESS = { op: 'add_requirement', level: 'business', ref: 'br',
+  statement: 'The shop shall let a person who forgot the password sign in again without a call to support.',
+  source: 'Support lead', rationale: 'Password calls take a large share of the support time.', priority: 'High' };
+const stakeholder = (statement, acceptance) => ({ op: 'add_requirement', level: 'stakeholder', derivesFrom: ['br'], statement, acceptance,
+  source: 'Support lead', rationale: 'Forgotten passwords are the most common reason for a support call.', priority: 'High' });
+
+/** What Chat proposes: `interview` is talked over and proposed again as `revised`; every other one is applied. */
 const PROPOSALS = {
-  interview: { summary: 'One business and one stakeholder requirement.', changes: [{ op: 'add_requirement', level: 'business', ref: 'br',
-    statement: 'The shop shall let a person who forgot the password sign in again without a call to support.',
-    source: 'Support lead', rationale: 'Password calls take a large share of the support time.', priority: 'High' },
-  { op: 'add_requirement', level: 'stakeholder', derivesFrom: ['br'],
-    statement: 'A registered person shall be able to set a new password through a link sent by email.',
-    acceptance: 'A person opens the link, sets a new password and signs in with the new password.',
-    source: 'Support lead', rationale: 'Forgotten passwords are the most common reason for a support call.', priority: 'High' }] },
+  interview: { summary: 'One business and one stakeholder requirement.', changes: [BUSINESS, stakeholder(
+    'A registered person shall be able to set a new password through a link sent by email.',
+    'A person opens the link, sets a new password and signs in with the new password.')] },
+  revised: { summary: 'The email now has to arrive within one minute.', changes: [BUSINESS, stakeholder(
+    'A registered person shall be able to set a new password through a link sent by email within one minute.',
+    'A person asks for a link, gets the email within one minute and signs in with a new password.')] },
   derive: { summary: 'One system and one software requirement.', changes: [
     { op: 'add_requirement', level: 'system', ref: 'sy', derivesFrom: ['STR-1-1'],
-      statement: 'The shop shall email a single-use reset link to the registered address on request.', method: 'Demonstration',
-      criterion: 'A person asks for a reset and receives one email with one link.', rationale: 'The link proves that the person owns the address.',
+      statement: 'The shop shall email a single-use reset link to the registered address within one minute of the request.', method: 'Demonstration',
+      criterion: 'A person asks for a reset and receives one email with one link within one minute.', rationale: 'The link proves that the person owns the address.',
       difficulty: 'Medium', risk: 'Low', priority: 'High' },
     { op: 'add_requirement', level: 'software', derivesFrom: ['sy'],
       statement: 'The account service shall refuse a reset link that is older than 30 minutes.', method: 'Test',
@@ -63,18 +68,22 @@ export async function buildWalkthrough() {
     const at = (fn) => { now += 60_000; mock.timers.setTime(now); return fn(); };
     const feature = () => structuredClone(store.listFeatures()[0]);
     const board = (key, fn) => { at(fn); boards[key] = structuredClone(store.listFeatures()); };
-    const apply = (key, card, who) => {
+    const propose = (card, who) => {
       const f = feature();
       const result = validateProposal(f, { feature: 1, ...PROPOSALS[card] }, { who: () => who });
       if (!result.ok) throw new Error(`Proposal ${card} refused: ${result.errors.join(' ')}`);
-      const stored = previewProposal(f, result);
+      return previewProposal(f, result);
+    };
+    const apply = (key, card, who) => {
+      const stored = propose(card, who);
       board(key, () => { cards[card] = { ...stored, written: store.applyProposal(1, stored, { who }).written }; });
     };
     const gate = (key, gateKey, as) => board(key, () => store.passGate(1, gateKey, as));
     const result = (key, id, outcome, evidence, as, gaps) => board(key, () => store.recordResult(1, id, { outcome, evidence, gaps, ...as }));
 
     board('need', () => store.createFeature({ title: 'Reset a forgotten password', need: 'People who forget their password call support and wait up to a day.', who: PO.who }));
-    apply('stakeholder', 'interview', PO.who);
+    cards.interview = propose('interview', PO.who);
+    apply('stakeholder', 'revised', PO.who);
     gate('ready', 'agree-stakeholder', PO);
     gate('software', 'pick-up', DEV);
     apply('derived', 'derive', DEV.who);
@@ -90,7 +99,7 @@ export async function buildWalkthrough() {
       if (!changed) throw new Error('The run of T-1-1 took no news.');
     });
     gate('verify', 'finish-build', DEV);
-    result('syr', 'SYR-1-1', 'passed', 'One email arrived with one link.', DEV);
+    result('syr', 'SYR-1-1', 'passed', 'One email with one link arrived after 20 seconds.', DEV);
     result('swr', 'SWR-1-1', 'passed', 'The link was refused after 31 minutes.', DEV);
     gate('validate', 'finish-verify', DEV);
     result('accepted', 'STR-1-1', 'accepted', 'Tried it with my own account.', PO, []);
@@ -98,6 +107,7 @@ export async function buildWalkthrough() {
     return {
       boards, cards, runText, projects: [PROJECT], workflows: [{ id: 'wf_default', name: 'Default' }],
       question: { question: 'How should people get back in?', suggested: 'With a link sent to their email address.' },
+      discuss: 'the email has to arrive within one minute.',
     };
   } finally {
     mock.timers.reset();
@@ -114,7 +124,7 @@ export function walkthroughSource(data) {
     'export const WALKTHROUGH_DATA = {',
     '  "boards": {', ...lines(data.boards), '  },',
     '  "cards": {', ...lines(data.cards), '  },',
-    ...['question', 'runText', 'projects', 'workflows'].map((k) => `  ${JSON.stringify(k)}: ${JSON.stringify(data[k])},`),
+    ...['question', 'discuss', 'runText', 'projects', 'workflows'].map((k) => `  ${JSON.stringify(k)}: ${JSON.stringify(data[k])},`),
     '};',
     '',
   ].join('\n');

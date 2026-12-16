@@ -143,13 +143,20 @@ export function overview(ctx, f) {
   const levels = editableLevels(s.mode, f.stage);
   const can = tasksEditable(s.mode, f.stage);
   if (levels.length || can) {
-    out.push(card('Add', levels.map((l) => {
-      const none = !f.requirements.some((r) => r.level === l && r.status !== 'dropped');
-      return h('div', { class: 'rf-add' },
-        h('button', { type: 'button', class: 'rf-add-row', onclick: () => void addRequirement(ctx, f, { level: l }) }, icon(doc, 'plus', 14), `Add a ${levelOf(l).label.toLowerCase()}`),
-        l === 'software' && (none || underivedStakeholder(f)) ? door('Derive in Chat', () => ({ text: DRAFT_TEXT.software })) : null,
-        none && l === 'stakeholder' ? door('Interview me', () => ({ text: DOORS.interview })) : null);
-    }), can && !f.tasks.length ? h('div', { class: 'rf-add' }, door('Draft in Chat', () => ({ text: DOORS.draftTasks }))) : null, can ? addTaskForm(ctx, f) : null));
+    const none = (l) => !f.requirements.some((r) => r.level === l && r.status !== 'dropped');
+    // Chat's door is a row of its own above the adds: it is for all of them.
+    const withChat = (label, text, note) => {
+      const button = door(label, () => ({ text }));
+      button?.classList.remove('btn-quiet');
+      return button && h('div', { class: 'rf-add-chat' }, button, h('span', { class: 'rf-h-note', text: note }));
+    };
+    let chat = null;
+    if (levels.includes('stakeholder') && none('stakeholder')) chat = withChat('Interview me', DOORS.interview, 'Chat asks you, then suggests the business and stakeholder requirements.');
+    else if (levels.includes('software') && (none('software') || underivedStakeholder(f))) chat = withChat('Derive in Chat', DRAFT_TEXT.software, 'Chat asks you, then suggests the system and software requirements.');
+    else if (can && !f.tasks.length) chat = withChat('Draft in Chat', DOORS.draftTasks, 'Chat suggests the tasks.');
+    out.push(card('Add', chat, levels.map((l) => h('div', { class: 'rf-add' },
+      h('button', { type: 'button', class: 'rf-add-row', onclick: () => void addRequirement(ctx, f, { level: l }) }, icon(doc, 'plus', 14), `Add a ${levelOf(l).label.toLowerCase()}`))),
+    can ? addTaskForm(ctx, f) : null));
   }
   return h('section', { class: 'rf-item rf-overview' }, out.length ? out : h('p', { class: 'rf-note', text: 'Nothing to do here now.' }));
 }

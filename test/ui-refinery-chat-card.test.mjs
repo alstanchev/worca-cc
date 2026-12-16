@@ -54,6 +54,23 @@ test('applied and dismissed', () => {
   assert.equal(build({ id: 'card_1', state: 'dismissed', card: card() }).el.textContent, 'Dismissed.');
 });
 
+test('a waiting suggestion says it can be talked over; Discuss or change starts the message and sends nothing', () => {
+  const { el, calls, button } = build({ id: 'card_1', state: 'proposed', card: card() });
+  assert.equal(el.querySelector('.ask-rfcard-hint').textContent, 'Nothing is written yet. Talk it over with Chat, or edit it on the Refinery page.');
+  button('Discuss or change').click();
+  assert.deepEqual(calls, ['About SWR-9-1 and SWR-9-3:', 'focus']);
+  const text = (changes) => { const b = build({ id: 'c', state: 'proposed', card: { ...card(), changes } }); b.button('Discuss or change').click(); return b.calls[0]; };
+  assert.equal(text([{ op: 'edit_need', set: { need: 'x' } }]), 'About the need:');
+  assert.equal(text([1, 2, 3, 4, 5].map((n) => ({ op: 'add_requirement', level: 'software', id: `SWR-9-${n}`, statement: 's' }))), 'About this suggestion:');
+});
+
+test('superseded: one line, no buttons, and the page lets go of its proposed rows', () => {
+  const { seen, el } = listen({ id: 'card_1', state: 'superseded', card: card() });
+  assert.equal(el.textContent, 'Replaced by a newer suggestion.');
+  assert.equal(el.querySelector('button'), null);
+  assert.deepEqual(seen.map((d) => [d.cardId, d.state]), [['card_1', 'dismissed']]);
+});
+
 /** Builds `block` in a document that records the `refinery:proposal` events; `defaultView` may be replaced. */
 function listen(block, { view, postCard } = {}) {
   const { window } = new JSDOM('<!doctype html><body></body>');

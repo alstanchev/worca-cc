@@ -19,6 +19,7 @@ const door = onPage('button.rf-ask');
 /** A row of the tree, by its id: its text is the whole row. */
 const row = (lit) => (w) => w.stage.querySelector(`.rf-pick[data-row="${lit}"]`);
 const apply = inChat('.ask-rfcard.is-proposed .ask-rfcard-apply');
+const discuss = inChat('.ask-rfcard.is-proposed .ask-rfcard-discuss');
 const result = (id) => onPage(`.rf-item[data-item="${id}"] form button[type=submit]`);
 
 const at = (key) => (w) => w.at(key);
@@ -42,7 +43,9 @@ export const STEPS = Object.freeze([
   step('New need', 'Start here. This is a practice board: nothing is saved.', onPage('.rf-list-head button'), has('.rf-newneed'), []),
   step('Add and interview', 'It is filled in for you. Chat asks the rest.', onPage('.rf-newneed button[type=submit]'), (w) => w.at('need') && w.talk === 'question', ['.rf-newneed']),
   step('Answer', 'The need is added. Chat asks and suggests an answer.', inChat('form.chat-q-text button[type=submit]'), talk('interview'), ['.rf-title', '.rf-wt-chat .chat-q'], { chat: true }),
-  step('Apply', 'One business and one stakeholder requirement. You decide.', apply, at('stakeholder'), [CHANGES, inTree('BR-1-1'), inTree('STR-1-1')], { chat: true }),
+  step('Discuss or change', 'One business and one stakeholder requirement. Not quite right? Talk it over.', discuss, talk('discuss'), [CHANGES, inTree('BR-1-1'), inTree('STR-1-1')], { chat: true }),
+  step('Send', 'Say what should be different. This is typed for you.', inChat('form.rf-wt-composer button[type=submit]'), talk('revised'), ['.rf-wt-composer'], { chat: true }),
+  step('Apply', 'Chat suggests it again, with your change. Talk on, or apply it.', apply, at('stakeholder'), ['.rf-wt-chat .ask-rfcard-change:last-child', inTree('STR-1-1')], { chat: true }),
   step('BR-1-1', 'Both are added to the tree. Open the first.', row, item('BR-1-1'), [inTree('BR-1-1'), inTree('STR-1-1'), CHANGES], { chat: true, side: 'above' }),
   step('STR-1-1', 'The business requirement: why. Now open the second.', row, item('STR-1-1'), [opened('BR-1-1')]),
   step('Agree stakeholder requirements', 'The stakeholder requirement: what people need. Every check passes, so the PO can agree.', gate, at('ready'), [opened('STR-1-1')]),

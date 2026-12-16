@@ -12,7 +12,9 @@ const PATH = [
   ['New need', 'Start here. This is a practice board: nothing is saved.'],
   ['Add and interview', 'It is filled in for you. Chat asks the rest.'],
   ['Answer', 'The need is added. Chat asks and suggests an answer.'],
-  ['Apply', 'One business and one stakeholder requirement. You decide.'],
+  ['Discuss or change', 'One business and one stakeholder requirement. Not quite right? Talk it over.'],
+  ['Send', 'Say what should be different. This is typed for you.'],
+  ['Apply', 'Chat suggests it again, with your change. Talk on, or apply it.'],
   ['BR-1-1', 'Both are added to the tree. Open the first.'],
   ['STR-1-1', 'The business requirement: why. Now open the second.'],
   ['Agree stakeholder requirements', 'The stakeholder requirement: what people need. Every check passes, so the PO can agree.'],
@@ -42,17 +44,18 @@ const PATH = [
   ['Accept', 'Yes, it is.'],
   ['Accept feature', 'Accepted. Now the whole feature.'],
 ];
-const CHAT_STEPS = [3, 4, 5, 11, 12, 17, 18];
+const CHAT_STEPS = [3, 4, 5, 6, 7, 13, 14, 19, 20];
 /** The steps after an Apply: what was added is shown, and pressing it opens it. */
-const LOOKS = { 5: ['BR-1-1', 'STR-1-1'], 12: ['SYR-1-1', 'SWR-1-1'], 18: ['T-1-1'] };
+const LOOKS = { 7: ['BR-1-1', 'STR-1-1'], 14: ['SYR-1-1', 'SWR-1-1'], 20: ['T-1-1'] };
 /** What is filled in before the press, by step number: [selector, value]. */
 const FILLED = {
   2: [['.rf-newneed [name=title]', 'Reset a forgotten password'], ['.rf-newneed [name=need]', 'People who forget their password call support and wait up to a day.']],
   3: [['.rf-wt-chat .chat-q-input', 'With a link sent to their email address.']],
-  15: [['form.rf-project select', 'web-shop'], ['form.rf-project [name=startBranch]', 'main']],
-  25: [['.rf-item [name=evidence]', 'One email arrived with one link.']],
-  27: [['.rf-item [name=evidence]', 'The link was refused after 31 minutes.']],
-  31: [['.rf-item [name=evidence]', 'Tried it with my own account.']],
+  5: [['.rf-wt-composer textarea', 'About BR-1-1 and STR-1-1: the email has to arrive within one minute.']],
+  17: [['form.rf-project select', 'web-shop'], ['form.rf-project [name=startBranch]', 'main']],
+  27: [['.rf-item [name=evidence]', 'One email with one link arrived after 20 seconds.']],
+  29: [['.rf-item [name=evidence]', 'The link was refused after 31 minutes.']],
+  33: [['.rf-item [name=evidence]', 'Tried it with my own account.']],
 };
 
 const windows = [];
@@ -96,7 +99,7 @@ async function guarded(fn) {
   return seen;
 }
 
-test('the whole path: 32 presses of the lit button, from an empty board to an accepted feature', async () => {
+test('the whole path: 34 presses of the lit button, from an empty board to an accepted feature', async () => {
   const p = setup();
   p.wt.open();
   for (let i = 0; i < PATH.length; i++) {
@@ -176,16 +179,17 @@ test('a request the step does not expect is refused and moves nothing; the expec
   assert.deepEqual(await call('POST', '/api/refinery/features/1/gates/agree-stakeholder'), [409, { error: 'Not part of the walkthrough.' }]);
   assert.deepEqual(await call('POST', '/api/refinery/reset'), [409, { error: 'Not part of the walkthrough.' }]);
   assert.deepEqual(await call('GET', '/api/refinery'), [200, { features: [] }]);
-  await p.press(3);
-  await p.at(3);
+  await p.press(5);
+  await p.at(5);
   const [, before] = await call('GET', '/api/refinery');
   assert.equal(before.features[0].requirements.length, 0, 'nothing is written before Apply');
   const dismiss = p.wt.postCard;
-  await assert.rejects(dismiss('interview', { state: 'dismissed' }), (e) => /Not part of the walkthrough/.test(e.message) && !e.body);
+  await assert.rejects(dismiss('interview', { state: 'applied' }), /Not part of the walkthrough/, 'the suggestion that was talked over');
+  await assert.rejects(dismiss('revised', { state: 'dismissed' }), (e) => /Not part of the walkthrough/.test(e.message) && !e.body);
   await assert.rejects(dismiss('derive', { state: 'applied' }), /Not part of the walkthrough/);
   assert.deepEqual((await call('GET', '/api/refinery'))[1], before);
   p.lit().click();
-  await p.at(4);
+  await p.at(6);
   assert.deepEqual((await call('GET', '/api/refinery'))[1].features[0].requirements.map((r) => r.id), ['BR-1-1', 'STR-1-1']);
   p.wt.close();
 });
@@ -193,12 +197,12 @@ test('a request the step does not expect is refused and moves nothing; the expec
 test('a second press of the lit button, before the page has moved on, does nothing', async () => {
   const p = setup();
   p.wt.open();
-  await p.press(4);
-  await p.at(4);
+  await p.press(6);
+  await p.at(6);
   const b = p.lit();
   b.click();
   b.click();
-  await p.at(5);
+  await p.at(7);
   assert.equal(p.doc.querySelector('.rf-wt-stage .rf-msg')?.textContent || '', '');
   p.wt.close();
 });
@@ -213,15 +217,15 @@ test('no fetch and no localStorage is touched, and proposals do not cross betwee
     await p.at(3);
     assert.ok(p.doc.querySelector('.rf-wt-stage .rf-node.is-proposed'), 'its own card draws its proposed row');
     assert.deepEqual(heard, [], 'and says nothing on the document');
-    p.lit().click();
-    await p.at(4);
+    for (let i = 3; i < 6; i++) { await p.at(i); assert.ok(p.doc.querySelector('.rf-wt-stage .rf-node.is-proposed'), `step ${i + 1}`); p.lit().click(); }
+    await p.at(6);
     assert.equal(p.doc.querySelector('.rf-wt-stage .rf-node.is-proposed'), null);
     const card = WALKTHROUGH_DATA.cards.derive;
     p.doc.dispatchEvent(new p.window.CustomEvent('refinery:proposal', { detail: { feature: 1, cardId: 'real', state: 'waiting', summary: card.summary, changes: card.changes } }));
-    for (let i = 4; i < 10; i++) { await p.at(i); p.lit().click(); }
-    await p.at(10);
+    for (let i = 6; i < 12; i++) { await p.at(i); p.lit().click(); }
+    await p.at(12);
     assert.deepEqual([...p.doc.querySelectorAll('.rf-wt-stage .rf-node.is-proposed')].length > 0, true);
-    for (let i = 10; i < PATH.length; i++) { await p.at(i); p.lit().click(); }
+    for (let i = 12; i < PATH.length; i++) { await p.at(i); p.lit().click(); }
     await p.until(() => p.wt.step() === -1, 'the end');
   });
   assert.deepEqual(seen, []);
@@ -233,8 +237,8 @@ test('no fetch and no localStorage is touched, and proposals do not cross betwee
 test('a real proposal for #1 draws nothing in the practice page', async () => {
   const p = setup();
   p.wt.open();
-  await p.press(9);
-  await p.at(9);
+  await p.press(11);
+  await p.at(11);
   const card = WALKTHROUGH_DATA.cards.derive;
   p.doc.dispatchEvent(new p.window.CustomEvent('refinery:proposal', { detail: { feature: 1, cardId: 'real', state: 'waiting', summary: card.summary, changes: card.changes } }));
   assert.equal(p.doc.querySelector('.rf-wt-stage .rf-node.is-proposed'), null);
@@ -244,23 +248,38 @@ test('a real proposal for #1 draws nothing in the practice page', async () => {
 test('the door shows the person\'s message as sent and the prepared answer at once', async () => {
   const p = setup();
   p.wt.open();
-  await p.press(10);
-  await p.at(10);
+  await p.press(12);
+  await p.at(12);
   assert.deepEqual([...p.doc.querySelectorAll('.rf-wt-chat .ask-user-bubble')].map((x) => x.textContent), ['Derive the software requirements with me: ask me what you need first, then go through the stakeholder requirements one at a time.']);
   assert.equal(p.doc.querySelectorAll('.rf-wt-chat .ask-rfcard.is-proposed').length, 1);
+  p.wt.close();
+});
+
+test('a suggestion can be talked over: the wish is said, the first card steps back and the changed one is applied', async () => {
+  const p = setup();
+  p.wt.open();
+  await p.press(5);
+  await p.at(5);
+  const chat = p.doc.querySelector('.rf-wt-chat');
+  assert.equal([...chat.querySelectorAll('.ask-user-bubble')].at(-1).textContent, 'About BR-1-1 and STR-1-1: the email has to arrive within one minute.');
+  assert.match(chat.textContent, /Replaced by a newer suggestion\./);
+  assert.equal(chat.querySelectorAll('.ask-rfcard').length, 1);
+  assert.match(chat.querySelector('.ask-rfcard.is-proposed').textContent, /by email within one minute\./);
+  assert.equal(chat.querySelector('.rf-wt-composer'), null);
+  assert.equal(p.doc.querySelectorAll('.rf-wt-stage .rf-node.is-proposed').length, 2, 'the tree shows the changed suggestion');
   p.wt.close();
 });
 
 test('after Start nothing is lit and the balloon says the run works; then Work is done is lit', async () => {
   const p = setup({ runMs: 400 });
   p.wt.open();
-  await p.press(22);
+  await p.press(24);
   await p.until(() => p.balloon() === 'Worca is building it.', 'the run line');
   await new Promise((r) => setTimeout(r, 120));
   assert.equal(p.balloon(), 'Worca is building it.');
   assert.equal(p.doc.querySelector('.guide-ring').hidden, true, 'nothing is lit');
   assert.match(p.doc.querySelector('.rf-wt-stage').textContent, /Being built/i);
-  await p.at(22);
+  await p.at(24);
   p.wt.close();
 });
 
@@ -305,19 +324,19 @@ test('Back, from every step and from the end: the step before, exactly as it was
 test('Back while the run plays stops it and lights Start again', async () => {
   const p = setup({ runMs: 60 });
   p.wt.open();
-  await p.press(22);
+  await p.press(24);
   await p.until(() => p.balloon() === 'Worca is building it.', 'the run line');
   p.back().click();
-  await p.at(21);
+  await p.at(23);
   await new Promise((r) => setTimeout(r, 120));
-  assert.equal(p.wt.step(), 21, 'the run that was stopped moves nothing');
+  assert.equal(p.wt.step(), 23, 'the run that was stopped moves nothing');
   p.lit().click();
-  await p.at(22);
+  await p.at(24);
   p.wt.close();
 });
 
 test('leaving, at a page step and at a chat step, by Leave and by Esc, leaves nothing behind', async () => {
-  for (const [step, how] of [[4, 'Leave'], [4, 'Esc'], [3, 'Leave'], [3, 'Esc']]) {
+  for (const [step, how] of [[6, 'Leave'], [7, 'Esc'], [3, 'Leave'], [4, 'Esc']]) {
     const p = setup();
     p.wt.open();
     assert.equal(p.doc.getElementById('refinery-host').hidden, true);
@@ -341,7 +360,7 @@ test('leaving, at a page step and at a chat step, by Leave and by Esc, leaves no
 test('leaving while the run plays stops its timer', async () => {
   const p = setup({ runMs: 100 });
   p.wt.open();
-  await p.press(22);
+  await p.press(24);
   await p.until(() => p.balloon() === 'Worca is building it.', 'the run line');
   p.wt.close();
   const errors = [];

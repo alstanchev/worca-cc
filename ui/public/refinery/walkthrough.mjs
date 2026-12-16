@@ -15,7 +15,7 @@ import { END, FILLS, RUN, STEPS } from './walkthrough-steps.mjs';
 /** What moves the practice board, in the order of the path: a write of the page, or an Apply of a Chat card. */
 const MOVES = Object.freeze([
   { board: 'need', method: 'POST', path: '/api/refinery/features' },
-  { board: 'stakeholder', card: 'interview' },
+  { board: 'stakeholder', card: 'revised' },
   { board: 'ready', method: 'POST', path: '/api/refinery/features/1/gates/agree-stakeholder' },
   { board: 'software', method: 'POST', path: '/api/refinery/features/1/gates/pick-up' },
   { board: 'derived', card: 'derive' },
@@ -35,6 +35,8 @@ const MOVES = Object.freeze([
 
 /** The doors into Chat of the path, by the text each fills the composer with. */
 const DOOR_TALK = Object.freeze({ [DOORS.interview]: 'question', [DRAFT_TEXT.software]: 'derive', [DOORS.draftTasks]: 'tasks' });
+/** How far the interview's Chat is, in order. */
+const INTERVIEW = Object.freeze(['question', 'interview', 'discuss', 'revised']);
 const REFUSED = 'Not part of the walkthrough.';
 const DRAFTS_KEY = 'worca.refinery.drafts';
 
@@ -93,7 +95,7 @@ export function mountRefineryWalkthrough({ doc, win = doc.defaultView, section, 
   }
 
   // ---- the played Chat ----
-  const cardCtx = () => ({ doc, events, postCard: (block, body) => postCard(block.wt, body), appendToComposer() {}, focusComposer() {} });
+  const cardCtx = () => ({ doc, events, postCard: (block, body) => postCard(block.wt, body), appendToComposer: discuss, focusComposer() {} });
   function disposeCards() {
     for (const dispose of disposers) dispose?.();
     disposers = [];
@@ -109,9 +111,9 @@ export function mountRefineryWalkthrough({ doc, win = doc.defaultView, section, 
   }
   const questionBlock = (answered) => ({ id: 'walkthrough-question', wt: 'question', state: answered ? 'answered' : 'proposed',
     card: { answer: 'text', question: data.question.question, ...(answered ? { answerText: answered } : {}), refinery: { suggested: data.question.suggested } } });
-  function proposal(key, applied) {
+  function proposal(key, state) {
     const { written, ...card } = data.cards[key];
-    return { id: `walkthrough-${key}`, wt: key, state: applied ? 'applied' : 'proposed', card: applied ? { ...card, result: { ok: true, written } } : card };
+    return { id: `walkthrough-${key}`, wt: key, state, card: state === 'applied' ? { ...card, result: { ok: true, written } } : card };
   }
   function built(build, block) {
     const { el, dispose } = build(block, cardCtx());
@@ -125,13 +127,48 @@ export function mountRefineryWalkthrough({ doc, win = doc.defaultView, section, 
     taken = applied;
     if (!talk) { chat.replaceChildren(); return; }
     const parts = [says(said)];
-    if (talk === 'question' || talk === 'interview') {
+    const last = applied ? 'applied' : 'proposed';
+    if (INTERVIEW.includes(talk)) {
       parts.push(built(buildQuestionCard, questionBlock(answered)));
-      if (talk === 'interview') parts.push(built(buildRefineryCard, proposal('interview', applied)));
-    } else parts.push(built(buildRefineryCard, proposal(talk, applied)));
+      if (talk !== 'question') parts.push(built(buildRefineryCard, proposal('interview', talk === 'revised' ? 'superseded' : 'proposed')));
+      if (talk === 'discuss') parts.push(composer());
+      if (talk === 'revised') parts.push(says(wish), built(buildRefineryCard, proposal('revised', last)));
+    } else parts.push(built(buildRefineryCard, proposal(talk, last)));
     chat.replaceChildren(...parts);
   }
   let answerText = '';
+  let wish = '';   // what the person says about the suggestion
+  /** The box the person types in, as the real Chat has one: it is shown while a suggestion is talked over. */
+  function composer() {
+    const form = doc.createElement('form');
+    form.className = 'rf-wt-composer';
+    const box = doc.createElement('textarea');
+    box.className = 'chat-q-input';
+    box.setAttribute('aria-label', 'Message');
+    box.rows = 3;
+    box.value = wish;
+    const send = doc.createElement('button');
+    send.type = 'submit';
+    send.className = 'btn btn-sm btn-primary';
+    send.textContent = 'Send';
+    form.append(box, send);
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (talk !== 'discuss') return;
+      talk = 'revised';
+      drawChat(answerText, false);
+      later();
+    });
+    return form;
+  }
+  /** "Discuss or change" of a card fills that box; what the person would type is filled in too. */
+  function discuss(text) {
+    if (talk !== 'interview') return;
+    talk = 'discuss';
+    wish = `${text} ${data.discuss}`;
+    drawChat(answerText, false);
+    later();
+  }
   function door(o) {
     const next = DOOR_TALK[o && o.text];
     if (!next) return;
@@ -229,7 +266,7 @@ export function mountRefineryWalkthrough({ doc, win = doc.defaultView, section, 
   const onPress = (e) => {
     if (index < 0) return;
     if (pressed) { e.preventDefault(); e.stopImmediatePropagation(); return; }
-    past[index] = { view: view.state(), storage: storage.entries(), board, move, talk, said, answerText, taken, ran };
+    past[index] = { view: view.state(), storage: storage.entries(), board, move, talk, said, answerText, wish, taken, ran };
   };
 
   function mountPage(entries, state) {
@@ -252,7 +289,7 @@ export function mountRefineryWalkthrough({ doc, win = doc.defaultView, section, 
     timer = 0;
     running = false;
     root.querySelector('.rf-wt-end')?.remove();
-    ({ board, move, talk, said, answerText, ran } = was);
+    ({ board, move, talk, said, answerText, wish, ran } = was);
     mountPage(was.storage, was.view);
     drawChat(talk === 'question' ? '' : answerText, was.taken);
     light(i);
@@ -280,6 +317,7 @@ export function mountRefineryWalkthrough({ doc, win = doc.defaultView, section, 
     talk = '';
     said = '';
     answerText = '';
+    wish = '';
     taken = false;
     past = [];
     shows = [];

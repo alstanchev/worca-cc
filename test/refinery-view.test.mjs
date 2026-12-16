@@ -100,6 +100,17 @@ test('Draft in Chat is only for the tasks: the empty Stakeholder level has the i
   assert.deepEqual(plan.opened[0], { text: DOORS.draftTasks });
 });
 
+test('Chat\'s door in the Add card is one row above the adds, and says what it is for', async () => {
+  const features = seedFeatures();
+  const f = features.find((x) => x.n === 9);
+  Object.assign(f, { stage: 'software', requirements: f.requirements.filter((r) => r.level !== 'software'), tasks: [] });
+  const rows = (p) => { const row = p.doc.querySelector('.rf-add-chat'); return [row.textContent, row === row.parentElement.firstElementChild, [...row.parentElement.querySelectorAll('.rf-add-row')].map((b) => b.textContent)]; };
+  assert.deepEqual(rows(await mount(15)), ['Interview meChat asks you, then suggests the business and stakeholder requirements.', true, ['Add a business requirement', 'Add a stakeholder requirement']]);
+  assert.deepEqual(rows(await mount(9, { mode: 'dev', features })), ['Derive in ChatChat asks you, then suggests the system and software requirements.', true, ['Add a system requirement', 'Add a software requirement']]);
+  f.stage = 'plan';
+  assert.deepEqual(rows(await mount(9, { mode: 'dev', features })).slice(0, 2), ['Draft in ChatChat suggests the tasks.', true]);
+});
+
 test('without openChat there is no door', async () => {
   const p = await mount(15, { door: false });
   for (const text of ['Ask in Chat', 'Draft in Chat', 'Ask in Chat what is missing', 'Interview me']) assert.equal(p.count(text), 0, text);

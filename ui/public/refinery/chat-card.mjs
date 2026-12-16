@@ -25,6 +25,13 @@ function writtenText(changes, written) {
   return [[ids((op) => op.startsWith('add_')), 'Added'], [ids(edits), 'Changed'], [ids((op) => op === 'answer_question'), 'Answered'], [ids((op) => op === 'remove_requirement'), 'Removed']].filter(([l]) => l.length).map(([l, verb]) => `${verb} ${l.join(', ')}.`).join(' ');
 }
 
+/** "About STR-16-4 and STR-16-5:", what Discuss or change starts the person's message with. */
+function aboutText(changes) {
+  const ids = [...new Set(changes.map((c) => (c.op === 'edit_need' ? 'the need' : c.id)).filter(Boolean))];
+  if (!ids.length || ids.length > 4) return 'About this suggestion:';
+  return `About ${ids.length > 1 ? `${ids.slice(0, -1).join(', ')} and ${ids.at(-1)}` : ids[0]}:`;
+}
+
 /** build(block, ctx) for the chat card registry (CONTRACT §2) → { el }. */
 export function buildRefineryCard(block, ctx) {
   const doc = ctx.doc;
@@ -44,6 +51,7 @@ export function buildRefineryCard(block, ctx) {
     bus.dispatchEvent(new Event('refinery:proposal', { detail: { feature: card.feature, cardId: block.id, state, summary: card.summary, changes: card.changes } }));
   };
   if (block.state === 'dismissed') { tell('dismissed'); return { el: make('div', 'ask-card-stub', 'Dismissed.') }; }
+  if (block.state === 'superseded') { tell('dismissed'); return { el: make('div', 'ask-card-stub', 'Replaced by a newer suggestion.') }; }
   const changes = Array.isArray(card.changes) ? card.changes : [];
   const root = make('div', `ask-card ask-mcard ask-rfcard is-${block.state}`);
   root.dataset.cardId = block.id || '';
@@ -124,7 +132,7 @@ export function buildRefineryCard(block, ctx) {
     root.appendChild(done);
   } else if (block.state === 'proposed') {
     if (card.result?.ok === false || block.error) showRefusal(card.result?.reasons || [block.error]);
-    root.append(refusal, err);
+    root.append(refusal, err, make('div', 'ask-rfcard-hint', 'Nothing is written yet. Talk it over with Chat, or edit it on the Refinery page.'));
     const actions = make('div', 'ask-mcard-actions');
     // The flip frame rebuilds the card; a refusal keeps it proposed and says why.
     const post = async (state) => {
@@ -137,7 +145,9 @@ export function buildRefineryCard(block, ctx) {
     };
     const dismiss = button('btn btn-sm btn-quiet ask-rfcard-dismiss', 'Dismiss', () => post('dismissed'));
     const apply = button('btn btn-sm btn-primary ask-rfcard-apply', 'Apply', () => post('applied'));
-    actions.append(make('span', 'ask-card-actions-spacer'), dismiss, apply);
+    // Fills the composer, sends nothing: the person says what should be different and Chat proposes again.
+    const discuss = button('btn btn-sm ask-rfcard-discuss', 'Discuss or change', () => { ctx.appendToComposer(aboutText(changes)); ctx.focusComposer(); });
+    actions.append(discuss, make('span', 'ask-card-actions-spacer'), dismiss, apply);
     root.appendChild(actions);
     // The page asks to save an edit of one proposed row into this card (docs/refinery.md "Editing a proposal"): the first
     // card to take the event answers it; `taken` tells the page that a chat heard it.

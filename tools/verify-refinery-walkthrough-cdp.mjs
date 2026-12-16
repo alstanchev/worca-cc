@@ -44,12 +44,14 @@ const FILLED = {
   2: ['.rf-newneed [name=title]', '.rf-newneed [name=need]'],
   3: ['.rf-wt-chat .chat-q-input'],
   4: ['.rf-wt-chat .ask-rfcard-changes'],
-  11: ['.rf-wt-chat .ask-rfcard-changes'],
-  17: ['.rf-wt-chat .ask-rfcard-changes'],
-  15: ['#refinery-walkthrough form.rf-project select', '#refinery-walkthrough form.rf-project [name=startBranch]'],
-  25: ['#refinery-walkthrough .rf-item [name=evidence]'],
+  5: ['.rf-wt-chat .rf-wt-composer textarea'],
+  6: ['.rf-wt-chat .ask-rfcard-changes'],
+  13: ['.rf-wt-chat .ask-rfcard-changes'],
+  19: ['.rf-wt-chat .ask-rfcard-changes'],
+  17: ['#refinery-walkthrough form.rf-project select', '#refinery-walkthrough form.rf-project [name=startBranch]'],
   27: ['#refinery-walkthrough .rf-item [name=evidence]'],
-  31: ['#refinery-walkthrough .rf-item [name=evidence]'],
+  29: ['#refinery-walkthrough .rf-item [name=evidence]'],
+  33: ['#refinery-walkthrough .rf-item [name=evidence]'],
 };
 
 scratch = process.env.SHOTS_DIR || await mkdtemp(path.join(tmpdir(), 'worca-rf-walkthrough-'));
@@ -243,8 +245,8 @@ for (const [tag, vw, vh, scheme] of RUNS) {
   for (let i = 0; i < PATH.length; i++) {
     await at(i);
     await measure(tag, i, vw, vh);
-    if (i === 3 || i === 4) await shutOut(`${tag}-${String(i + 1).padStart(2, '0')}`);
-    if ([4, 5, 12, 25].includes(i)) {   // Back and forth again, with the mouse
+    if (i === 3 || i === 6) await shutOut(`${tag}-${String(i + 1).padStart(2, '0')}`);
+    if ([4, 5, 6, 7, 14, 27].includes(i)) {   // Back and forth again, with the mouse
       const b = await rectOf(`document.querySelector('.guide-back')`);
       await click((b.left + b.right) / 2, (b.top + b.bottom) / 2);
       await at(i - 1);
@@ -257,14 +259,14 @@ for (const [tag, vw, vh, scheme] of RUNS) {
       await waitFor(`document.querySelector('.guide-text')?.textContent === 'Worca is building it.'`, 'the run line');
       check(await ev(`document.querySelector('.guide-ring').hidden`), `${tag}: nothing is lit while the run plays`);
       await sleep(300);
-      await shot(`${tag}-22b-running`);
+      await shot(`${tag}-24b-running`);
     }
   }
   await waitFor(`document.activeElement?.textContent === 'Open my board'`, 'the end card');
   await sleep(450);
   check(await ev(`document.querySelector('.rf-wt-end')?.textContent.includes('Done. One need, built and accepted.')`), `${tag}: the end card says it is done`);
   check(await ev(`!document.querySelector('.guide-back').hidden`), `${tag}: Back is there at the end`);
-  await shot(`${tag}-33-end`);
+  await shot(`${tag}-35-end`);
   await pressLit();
   await waitFor(`location.hash === '#refinery' && !document.querySelector('#refinery-walkthrough') && !document.querySelector('.guide-layer')`, 'the board again');
   check(true, `${tag}: Open my board ends it on the person's own board`);
@@ -293,7 +295,7 @@ if (!process.env.SKIP_EXITS) {
     'another page': () => ev(`location.hash = '#running'; 0`),
     'the flag off': () => flag(false),
   };
-  for (const [how, leave] of Object.entries(exits)) for (const step of [5, 4]) {
+  for (const [how, leave] of Object.entries(exits)) for (const step of [7, 4]) {
     const name = `${how} at step ${step}`;
     await ev(`location.hash = '#refinery'; 0`);
     await waitFor(`!!document.querySelector('#refinery-host .rf-wt-open')`, 'the Walkthrough button');

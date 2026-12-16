@@ -186,6 +186,8 @@ body.view-refinery .main{display:flex;flex-direction:column;overflow:hidden;padd
 .rf-add-row{display:inline-flex;align-items:center;gap:6px;flex:1 1 auto;min-height:40px;padding:8px 12px;border:0;background:none;color:var(--ink-2);font:inherit;font-size:var(--fs-meta);text-align:left;cursor:pointer;}
 .rf-add-row:hover{color:var(--ink);}
 .rf-card>.rf-add{padding:0 12px 0 0;}
+.rf-add-chat{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:10px 12px;}
+.rf-add-chat .rf-h-note{color:var(--ink-2);}
 .rf-attempts{display:flex;flex-direction:column;gap:4px;}
 
 /* Forms. */
@@ -246,6 +248,7 @@ form.rf-project{display:grid;}
 .ask-rfcard-warn{color:var(--amber-ink);}
 .ask-rfcard-refusal:not(:empty){margin-top:10px;}
 .ask-rfcard-done{display:block;}
+.ask-rfcard-hint{margin-top:10px;font-size:var(--fs-meta);color:var(--ink-2);}
 .rf-ask{display:inline-flex;align-items:center;gap:6px;}
 .rf-add{display:flex;flex-wrap:wrap;align-items:center;gap:8px;}
 .rf-stale{color:var(--amber-ink);}
