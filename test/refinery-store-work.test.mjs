@@ -5,7 +5,10 @@ import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:
 import { join } from 'node:path';
 import { useTempHome } from './helpers/temp-home.mjs';
 import { worcaHome } from '../src/core/projects.mjs';
-import { RefineryError, addQuestion, answerQuestion, holdCard, listFeatures, markDone, passGate, recordRunEvent, recordStart, reopen, resetSample, saveTask, setAuto, setProject, updateRequirement, workIndex } from '../src/core/refinery/store.mjs';
+import { RefineryError, addQuestion, addSample, answerQuestion, createFeature, holdCard, listFeatures, markDone, passGate, recordRunEvent, recordStart, removeSample, reopen, saveTask, setAuto, setProject, updateRequirement, workIndex } from '../src/core/refinery/store.mjs';
+import { resetSample } from './helpers/refinery-board.mjs';
+import { seedFeatures } from '../src/core/refinery/seed.mjs';
+import { SAMPLE_CARDS } from '../src/shared/refinery/model.mjs';
 import { GATES } from '../src/shared/refinery/model.mjs';
 import { checkGate } from '../src/shared/refinery/checks.mjs';
 import { questionsOf } from '../src/shared/refinery/question.mjs';
@@ -328,7 +331,7 @@ test('a task with a run is not removed', () => {
   for (const id of ['T-8-1', 'T-8-2']) untouched(() => change({ remove: true }, id), 409, 'A task that has a run is not removed.');
 });
 
-test('a held card refuses done by hand, project, remove, rebuild, reopen and reset', () => {
+test('a held card refuses done by hand, project, remove, rebuild, reopen and removing the sample', () => {
   edit((f) => { f.tasks[1].done = done; });
   const release = holdCard(8);
   try {
@@ -336,7 +339,7 @@ test('a held card refuses done by hand, project, remove, rebuild, reopen and res
     untouched(() => hand(), 409, why);
     untouched(() => project(), 409, why);
     untouched(() => reopen(8, { mode: 'dev', why: 'x' }), 409, why);
-    untouched(() => resetSample(), 409, why);
+    untouched(() => removeSample(), 409, why);
     assert.equal(refused(() => holdCard(8), 409, 'A start is already in progress for this card.').code, 'START_IN_PROGRESS');
     // The writes a start needs are not held, and another card is free.
     start();
@@ -525,4 +528,55 @@ test('adding and removing a task stay closed in Build', () => {
   inBuild();
   untouched(() => saveTask(8, null, { mode: 'dev', who: 'Ivan', title: 'New', satisfies: ['SWR-8-1'] }), 409, 'Tasks are written by the developer while the card is in Plan');
   untouched(() => change({ remove: true }), 409, 'Tasks are written by the developer while the card is in Plan');
+});
+
+// ---- the sample cards ----
+const SAMPLES = seedFeatures().map((f) => f.n);
+const numbers = () => listFeatures().map((f) => f.n);
+
+test('SAMPLE_CARDS names exactly the cards of the seed, and a new card never gets one of its numbers', () => {
+  assert.deepEqual([...SAMPLE_CARDS].sort((a, b) => a - b), [...SAMPLES].sort((a, b) => a - b));
+  resetSample();
+  removeSample();
+  assert.equal(createFeature({ title: 'Mine', who: 'Maria' }).n, 16);
+});
+
+test('removing the sample keeps the cards people added, with their content and the next number', () => {
+  resetSample();
+  createFeature({ title: 'Mine', need: 'My need', who: 'Maria' });
+  createFeature({ title: 'Mine too', who: 'Maria' });
+  const own = listFeatures().filter((f) => f.n >= 16);
+  removeSample();
+  assert.deepEqual(listFeatures(), own);
+  removeSample();   // nothing left to take: the board stays
+  assert.deepEqual(listFeatures(), own);
+  assert.equal(createFeature({ title: 'Third', who: 'Maria' }).n, 18);
+});
+
+test('a board without any card stays empty: the sample does not come back by itself', () => {
+  resetSample();
+  removeSample();
+  assert.deepEqual(listFeatures(), []);
+});
+
+test('adding the sample puts back what is missing as new, and changes no card that is there', () => {
+  resetSample();
+  edit((f) => { f.title = 'Changed sample'; });
+  const own = createFeature({ title: 'Mine', who: 'Maria' });
+  const data = JSON.parse(readFileSync(file(), 'utf8'));
+  data.features = data.features.filter((f) => f.n === 8 || f.n === own.n);
+  writeFileSync(file(), JSON.stringify(data));
+  addSample();
+  assert.deepEqual([...numbers()].sort((a, b) => a - b), [...SAMPLES, 16].sort((a, b) => a - b));
+  assert.equal(listFeatures().find((f) => f.n === 8).title, 'Changed sample');
+  assert.deepEqual(listFeatures().find((f) => f.n === 16), own);
+  assert.equal(createFeature({ title: 'Next', who: 'Maria' }).n, 17);
+});
+
+test('a start on a card of your own does not stop the sample from going', () => {
+  resetSample();
+  const own = createFeature({ title: 'Mine', who: 'Maria' });
+  const release = holdCard(own.n);
+  try { removeSample(); } finally { release(); }
+  assert.deepEqual(numbers(), [own.n]);
 });

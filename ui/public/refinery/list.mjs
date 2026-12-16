@@ -1,6 +1,6 @@
 // ui/public/refinery/list.mjs — the list of features, in groups by whose turn it is, and the form that adds a need.
 
-import { MODES, MODE_LABELS, stageOf } from '../../../src/shared/refinery/model.mjs';
+import { MODES, MODE_LABELS, isSample, stageOf } from '../../../src/shared/refinery/model.mjs';
 import { summarize } from '../../../src/shared/refinery/checks.mjs';
 import { DOORS } from '../../../src/shared/refinery/chat-texts.mjs';
 import { cardChips } from '../../../src/shared/refinery/progress.mjs';
@@ -71,12 +71,14 @@ export function newNeedCard(ctx) {
 export function listView(ctx) {
   const { h, s, route } = ctx;
   const features = s.features || [];
+  const sample = features.some(isSample);
   const head = h('div', { class: 'rf-list-head' },
     h('div', { class: 'rf-list-title' }, h('h1', { text: 'Requirements' }), h('p', { class: 'rf-note', text: features.length ? 'Every feature, from a need to accepted.' : INTRO })),
     features.length ? layoutSwitch(ctx) : null,
     modeSwitch(ctx),
     ctx.onWalkthrough ? h('button', { type: 'button', class: 'btn btn-sm btn-quiet rf-wt-open', text: 'Walkthrough', onclick: () => ctx.onWalkthrough() }) : null,
-    h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Reset sample', onclick: () => ctx.reset() }),
+    h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: sample ? 'Remove sample data' : 'Add sample data',
+      title: sample ? 'Takes the sample cards off the board. Your own cards stay.' : 'Puts the sample cards on the board, beside your own.', onclick: () => ctx.setSample(!sample) }),
     h('button', { type: 'button', class: 'btn btn-sm btn-primary', text: 'New need', disabled: s.mode !== 'po', title: s.mode !== 'po' ? `Needs are added in ${MODE_LABELS.po} mode` : null,
       onclick: () => { s.creating = true; route?.(''); ctx.paint(); } }));
   const board = s.layout === 'columns' && features.length > 0;

@@ -5,7 +5,8 @@ import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:
 import { join } from 'node:path';
 import { useTempHome } from './helpers/temp-home.mjs';
 import { worcaHome } from '../src/core/projects.mjs';
-import { RefineryError, fixInBuild, listFeatures, markDone, passGate, recordResult, reopen, resetSample, saveTask, sendBack, updateRequirement } from '../src/core/refinery/store.mjs';
+import { RefineryError, fixInBuild, listFeatures, markDone, passGate, recordResult, reopen, saveTask, sendBack, updateRequirement } from '../src/core/refinery/store.mjs';
+import { resetSample } from './helpers/refinery-board.mjs';
 import { seedFeatures } from '../src/core/refinery/seed.mjs';
 import { checkGate, checkRequirement, failing } from '../src/shared/refinery/checks.mjs';
 import { resultState } from '../src/shared/refinery/verification.mjs';

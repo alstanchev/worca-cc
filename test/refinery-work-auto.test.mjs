@@ -5,7 +5,8 @@ import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { useTempHome } from './helpers/temp-home.mjs';
 import { worcaHome } from '../src/core/projects.mjs';
-import { holdCard, listFeatures, markDone, reopen, resetSample } from '../src/core/refinery/store.mjs';
+import { holdCard, listFeatures, markDone, reopen } from '../src/core/refinery/store.mjs';
+import { resetSample } from './helpers/refinery-board.mjs';
 import { _resetWorkForTests, bindWork, createRunEventHook, setAutoOff, setAutoOn, startNextTask, startWork } from '../src/core/refinery/work.mjs';
 
 useTempHome(after);

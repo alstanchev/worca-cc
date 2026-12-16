@@ -254,3 +254,17 @@ test('the answer route: flag off 404, PO 403, a feature before Ready 409, a good
   const stored10 = JSON.parse(readFileSync(boardFile, 'utf8')).features.find((f) => f.n === 10);
   assert.equal(stored10.questions.find((x) => x.id === 'Q-10-1').answer.text, 'CSV');
 });
+
+test('the sample routes: flag off 404; removing leaves the added card, adding puts the sample back beside it', async () => {
+  process.env.WORCA_FLAGS = '-refinery';
+  try {
+    for (const method of ['POST', 'DELETE']) assert.equal((await req(method, '/api/refinery/sample')).status, 404, method);
+  } finally { process.env.WORCA_FLAGS = 'refinery'; }
+  const added = (await req('POST', '/api/refinery/features', { mode: 'po', title: 'Mine' })).body.features.at(-1);
+  const own = (r) => r.body.features.filter((f) => f.n > 15).map((f) => f.title);
+  const gone = await req('DELETE', '/api/refinery/sample', { mode: 'po' });
+  assert.equal(gone.status, 200);
+  assert.deepEqual([gone.body.features.filter((f) => f.n <= 15), own(gone).includes(added.title)], [[], true]);
+  const back = await req('POST', '/api/refinery/sample', { mode: 'po' });
+  assert.deepEqual([back.status, back.body.features.filter((f) => f.n <= 15).length, own(back)], [200, 10, own(gone)]);
+});

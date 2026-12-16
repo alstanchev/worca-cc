@@ -16,6 +16,10 @@ export const levelOf = (key) => LEVELS.find((l) => l.key === key) || null;
 /** The level a requirement of `key` derives from (system is optional, so software may derive from stakeholder). */
 export const PARENT_LEVELS = Object.freeze({ business: [], stakeholder: ['business'], system: ['stakeholder'], software: ['stakeholder', 'system'] });
 
+/** The numbers of the sample cards (src/core/refinery/seed.mjs). A card a person adds starts at 16, so the number tells them apart. */
+export const SAMPLE_CARDS = Object.freeze([5, 6, 7, 8, 9, 10, 11, 12, 14, 15]);
+export const isSample = (f) => SAMPLE_CARDS.includes(f.n);
+
 /** The board's columns, left to right. `turn` is the mode whose move it is. */
 export const STAGES = Object.freeze([
   Object.freeze({ key: 'need', label: 'Need', turn: 'po' }),

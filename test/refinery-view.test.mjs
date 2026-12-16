@@ -111,6 +111,32 @@ test('Chat\'s door in the Add card is one row above the adds, and says what it i
   assert.deepEqual(rows(await mount(9, { mode: 'dev', features })).slice(0, 2), ['Draft in ChatChat suggests the tasks.', true]);
 });
 
+test('Remove sample data asks for the sample only and keeps the typing on your own card', async () => {
+  const own = { ...seedFeatures().find((f) => f.n === 15), n: 16, title: 'Mine' };
+  const typed = { 'need:15': { title: 'a', need: 'b' }, 'need:16': { title: 'c', need: 'd' }, new: { title: 'e', need: '' } };
+  const map = new Map([['worca.refinery.drafts', JSON.stringify(typed)]]);
+  const p = await mount('', { features: [...seedFeatures(), own], map, answer: ({ method, path }, board) => {
+    if (path !== '/api/refinery/sample') return null;
+    board.features = method === 'DELETE' ? [own] : [...seedFeatures(), own];
+    return [200, board];
+  } });
+  assert.equal(p.count('Add sample data'), 0);
+  p.click('Remove sample data');
+  await p.tick();
+  assert.deepEqual(p.calls.filter((c) => c.path === '/api/refinery/sample').map((c) => c.method), ['DELETE']);
+  assert.deepEqual(Object.keys(JSON.parse(map.get('worca.refinery.drafts'))), ['need:16', 'new']);
+  assert.equal(p.count('Remove sample data'), 0);
+  p.click('Add sample data');
+  await p.tick();
+  assert.deepEqual(p.calls.filter((c) => c.path === '/api/refinery/sample').map((c) => c.method), ['DELETE', 'POST']);
+  assert.equal(p.count('Remove sample data'), 1);
+});
+
+test('an empty board offers the sample', async () => {
+  const p = await mount('', { features: [] });
+  assert.deepEqual([p.count('Add sample data'), p.count('Remove sample data')], [1, 0]);
+});
+
 test('without openChat there is no door', async () => {
   const p = await mount(15, { door: false });
   for (const text of ['Ask in Chat', 'Draft in Chat', 'Ask in Chat what is missing', 'Interview me']) assert.equal(p.count(text), 0, text);

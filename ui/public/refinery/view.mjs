@@ -4,7 +4,7 @@
 // board, so the page repaints from one shape. This file holds the mount, the state, the writes and the repaint; the
 // parts that draw are list.mjs, page.mjs, rows.mjs, tree.mjs, form.mjs and tasks.mjs. Nothing here runs at load time.
 
-import { taskState } from '../../../src/shared/refinery/model.mjs';
+import { SAMPLE_CARDS, taskState } from '../../../src/shared/refinery/model.mjs';
 import { icon } from '../icons.mjs';
 import { mountRunsResize } from '../runs-resize.mjs';
 import { LAYOUT_KEY, MODE_KEY, TREE_KEY, TREE_W_KEY, makeDrafts, makeH, staleFields } from './shared.mjs';
@@ -81,7 +81,8 @@ export function mountRefineryView(deps = {}) {
 
   const current = () => (s.features || []).find((f) => f.n === s.open) || null;
   const ctx = { doc, host, h, s, route, openChat, onWalkthrough: deps.onWalkthrough || null, api, write, current, door, drafts, workflowName: workflowNameOf(s),
-    paint: () => paint(), setMode: (m) => setMode(m), setLayout: (l) => setLayout(l), setTreeShut: (v) => setTreeShut(v), reset: () => { route?.(''); void write('POST', '/api/refinery/reset', {}, () => drafts.clear()); } };
+    paint: () => paint(), setMode: (m) => setMode(m), setLayout: (l) => setLayout(l), setTreeShut: (v) => setTreeShut(v), 
+    setSample: (on) => void write(on ? 'POST' : 'DELETE', '/api/refinery/sample', {}, () => { if (!on) drafts.dropCards(SAMPLE_CARDS); }) };
   ctx.loadProjects = () => loadProjects(ctx);
   ctx.loadWorkflows = () => loadWorkflows(ctx);
 

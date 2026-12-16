@@ -177,7 +177,7 @@ test('a request the step does not expect is refused and moves nothing; the expec
   };
   assert.deepEqual(await call('PATCH', '/api/refinery/features'), [409, { error: 'Not part of the walkthrough.' }]);
   assert.deepEqual(await call('POST', '/api/refinery/features/1/gates/agree-stakeholder'), [409, { error: 'Not part of the walkthrough.' }]);
-  assert.deepEqual(await call('POST', '/api/refinery/reset'), [409, { error: 'Not part of the walkthrough.' }]);
+  assert.deepEqual(await call('POST', '/api/refinery/sample'), [409, { error: 'Not part of the walkthrough.' }]);
   assert.deepEqual(await call('GET', '/api/refinery'), [200, { features: [] }]);
   await p.press(5);
   await p.at(5);

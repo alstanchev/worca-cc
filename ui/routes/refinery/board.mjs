@@ -2,7 +2,7 @@
 // requirements and tasks, the gates and the generated specifications. The store is one JSON file
 // (src/core/refinery/store.mjs). The mode rides the request body: the PoC trusts it, it is not a permission.
 import { requireFlag } from '../../../src/core/flags.mjs';
-import { addRequirement, answerQuestion, createFeature, fixInBuild, listFeatures, passGate, recordResult, removeRequirement, reopen, resetSample, saveTask, sendBack, updateFeature, updateRequirement } from '../../../src/core/refinery/store.mjs';
+import { addRequirement, addSample, answerQuestion, createFeature, fixInBuild, listFeatures, passGate, recordResult, removeRequirement, removeSample, reopen, saveTask, sendBack, updateFeature, updateRequirement } from '../../../src/core/refinery/store.mjs';
 import { renderDocument, OUTLINES } from '../../../src/shared/refinery/documents.mjs';
 import { boardWithLive, who, write } from './work.mjs';
 
@@ -14,7 +14,9 @@ app.get('/api/refinery', gate, (_req, res) => {
   res.json({ features: boardWithLive() });
 });
 
-app.post('/api/refinery/reset', gate, (_req, res) => write(res, () => resetSample()));
+app.post('/api/refinery/sample', gate, (_req, res) => write(res, () => addSample()));
+
+app.delete('/api/refinery/sample', gate, (_req, res) => write(res, () => removeSample()));
 
 app.post('/api/refinery/features', gate, (req, res) => write(res, () => createFeature({ ...req.body, who: who(req) })));
 

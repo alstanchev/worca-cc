@@ -22,6 +22,9 @@ requirements and the tasks. Every row shows rule checks, and a gate moves the fe
 The specification documents are generated from the feature, and **Copy as Markdown** copies one. The data is one JSON
 file, `refinery.json`.
 
+A new board starts with sample cards, #5 to #15. **Remove sample data** in the board's head takes them off, with whatever
+was done on them, and **Add sample data** puts them back as new. Neither touches the cards you added: those start at #16.
+
 ## Building
 
 Once a card's tasks are created it sits in Build. The Developer works on it in the tree: select a task to start it, mark it done by hand or build it again.

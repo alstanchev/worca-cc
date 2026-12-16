@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { worcaHome } from '../projects.mjs';
 import { writeJsonAtomic } from '../json-atomic.mjs';
-import { GATES, LEVELS, MODE_LABELS, SIZES, STATUSES, editableLevels, levelOf, projectLockedByRuns, reopenTarget, stageBefore, stageOf, taskEditable, taskState, taskStateLabel, tasksEditable, unsettledBy, untaskedBy, wasAgreed } from '../../shared/refinery/model.mjs';
+import { GATES, LEVELS, MODE_LABELS, SAMPLE_CARDS, SIZES, STATUSES, editableLevels, isSample, levelOf, projectLockedByRuns, reopenTarget, stageBefore, stageOf, taskEditable, taskState, taskStateLabel, tasksEditable, unsettledBy, untaskedBy, wasAgreed } from '../../shared/refinery/model.mjs';
 import { checkGate } from '../../shared/refinery/checks.mjs';
 import { EVIDENCE_MAX, RESULT_STAGE, below, gapsBelow, resultLevel, resultProblem, resultState, retireResult, withResult } from '../../shared/refinery/verification.mjs';
 import { checkStored, editStoredChange, previewProposal, splitStored, validateProposal } from '../../shared/refinery/proposal.mjs';
@@ -90,11 +90,24 @@ const devOnly = (mode, message) => { if (modeOf(mode) !== 'dev') throw new Refin
 
 export function listFeatures() { return read().features; }
 
-export function resetSample() {
-  refuseHeld(held.size > 0);
+/** Put the sample cards that are not on the board back, as new. Every card that is there stays as it is. */
+export function addSample() {
   return mutate((data) => {
-    data.features = seedFeatures();
-    data.next = Math.max(0, ...data.features.map((f) => f.n)) + 1;
+    const missing = seedFeatures().filter((s) => !data.features.some((f) => f.n === s.n));
+    if (!missing.length) return unchanged(data.features);
+    data.features = [...missing, ...data.features];
+    data.next = Math.max(data.next, ...data.features.map((f) => f.n + 1));
+    return data.features;
+  });
+}
+
+/** Take the sample cards off the board, whatever was done with them. The cards people added stay, and so does `next`. */
+export function removeSample() {
+  refuseHeld(SAMPLE_CARDS.some((n) => held.has(n)));
+  return mutate((data) => {
+    const own = data.features.filter((f) => !isSample(f));
+    if (own.length === data.features.length) return unchanged(data.features);
+    data.features = own;
     return data.features;
   });
 }

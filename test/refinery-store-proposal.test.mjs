@@ -5,7 +5,8 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { useTempHome } from './helpers/temp-home.mjs';
 import { worcaHome } from '../src/core/projects.mjs';
-import { RefineryError, applyProposal, listFeatures, passGate, reopen, resetSample, updateRequirement } from '../src/core/refinery/store.mjs';
+import { RefineryError, applyProposal, listFeatures, passGate, reopen, updateRequirement } from '../src/core/refinery/store.mjs';
+import { resetSample } from './helpers/refinery-board.mjs';
 import { previewProposal, validateProposal } from '../src/shared/refinery/proposal.mjs';
 
 useTempHome(after);

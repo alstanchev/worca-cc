@@ -5,7 +5,8 @@ import { readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { useTempHome } from './helpers/temp-home.mjs';
 import { worcaHome } from '../src/core/projects.mjs';
-import { RefineryError, listFeatures, recordRunEvent, recordStart, resetSample, setAuto } from '../src/core/refinery/store.mjs';
+import { RefineryError, listFeatures, recordRunEvent, recordStart, setAuto } from '../src/core/refinery/store.mjs';
+import { resetSample } from './helpers/refinery-board.mjs';
 import { _resetWorkForTests, createRunEventHook, previewStart, startWork, syncRuns } from '../src/core/refinery/work.mjs';
 import { runText } from '../src/shared/refinery/run-text.mjs';
 

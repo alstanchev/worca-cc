@@ -62,8 +62,8 @@ export const pressedIds = (form, name) => [...form.elements].filter((el) => isTo
  */
 export function makeDrafts({ storage, h }) {
   const load = (key) => { try { return JSON.parse((storage && storage.getItem(key)) || '{}') || {}; } catch { return {}; } };
-  let drafts = load(DRAFTS_KEY);
-  let bases = load(BASES_KEY);
+  const drafts = load(DRAFTS_KEY);
+  const bases = load(BASES_KEY);
   const store = () => { try { storage?.setItem(DRAFTS_KEY, JSON.stringify(drafts)); storage?.setItem(BASES_KEY, JSON.stringify(bases)); } catch { /* storage refused */ } };
   const hasDraft = (key) => Object.hasOwn(drafts, key);
   const dropDraft = (key) => { if (hasDraft(key)) { delete drafts[key]; delete bases[key]; store(); } };
@@ -93,8 +93,11 @@ export function makeDrafts({ storage, h }) {
     if (stale) form.prepend(stale);
     onChange?.(hasDraft(key));
   }
-  const dropPrefix = (prefix) => { const keys = Object.keys(drafts).filter((k) => k.startsWith(prefix)); for (const k of keys) { delete drafts[k]; delete bases[k]; } if (keys.length) store(); };
-  return { remember, hasDraft, dropDraft, dropPrefix, get: (key) => drafts[key], clear: () => { drafts = {}; bases = {}; store(); } };
+  const dropWhere = (test) => { const keys = Object.keys(drafts).filter(test); for (const k of keys) { delete drafts[k]; delete bases[k]; } if (keys.length) store(); };
+  const dropPrefix = (prefix) => dropWhere((k) => k.startsWith(prefix));
+  /** The typing on the cards `ns`: every key but `new` and `prop:<chat card>:…` is `<form>:<card number>…`. */
+  const dropCards = (ns) => dropWhere((k) => !k.startsWith('prop:') && ns.includes(Number(k.split(':')[1])));
+  return { remember, hasDraft, dropDraft, dropPrefix, dropCards, get: (key) => drafts[key] };
 }
 
 /** A labelled control of a form. */
