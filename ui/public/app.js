@@ -36480,35 +36480,8 @@ const refineryView = mountRefineryView({
   host: $('#refinery-host'),
   route: (p) => { location.hash = p ? `#refinery/${p}` : '#refinery'; },
   openChat: (o) => openChat(o),   // the page's doors into Chat: they fill the composer and send nothing
-  onTour: () => { try { sessionStorage.removeItem('worca.refinery.tourStep'); } catch { /* storage refused */ } location.hash = '#refinery/tour'; },
 });
-onFlagChange('refinery', (on) => { if (!on) { closeTour(); if (currentView() === 'refinery') showView('chat', ''); } });
-// The walkthrough (#refinery/tour): its code, script and data load the first time it opens.
-let tour = null;
-let tourLoad = null;
-async function openTour() {
-  tourLoad ||= Promise.all([import('./refinery/tour.mjs'), import('./refinery/tour-data.mjs'), import('./refinery/tour-script.mjs')]);
-  let loaded;
-  try { loaded = await tourLoad; } catch (err) {
-    tourLoad = null;   // the next try asks again
-    console.error('The Refinery walkthrough could not load', err);
-    if (location.hash === '#refinery/tour') {
-      notify({ tone: 'err', title: 'The walkthrough could not load', detail: 'Try again, or reload the page.' });
-      location.hash = '#refinery';
-    }
-    return;
-  }
-  if (tour || location.hash !== '#refinery/tour' || !flagOn('refinery')) return;   // the person has moved on while it loaded
-  const [{ mountRefineryTour }, { TOUR_DATA }, { THREADS, CHAPTERS, STEPS }] = loaded;
-  let session = null;
-  try { session = window.sessionStorage; } catch { /* storage refused: it starts at step 1 */ }
-  tour = mountRefineryTour({ doc: document, data: TOUR_DATA, script: { THREADS, CHAPTERS, STEPS }, session, onLeave: () => { location.hash = '#refinery'; } });
-  tour.open();
-}
-function closeTour() {
-  tour?.close();
-  tour = null;
-}
+onFlagChange('refinery', (on) => { if (!on && currentView() === 'refinery') showView('chat', ''); });
 
 // Design (behind the design flag): the page module owns `#design/<id>`; `#design` itself is
 // the Chat home's Design tab with Your designs open (an alias, showView and enterChatView). app.js routes and relays
@@ -42479,8 +42452,8 @@ function showView(name, param = '') {
   if (name === 'stats') loadStatsView();
   if (name === 'requirements') void requirementsView.show(param);
   else requirementsView.leave();   // the Feature chat phone sheet and an export dialog make the page inert; leaving the view puts it back
-  if (name === 'refinery') { if (param === 'tour') void openTour(); else { void refineryView.show(param); closeTour(); } }
-  else { refineryView.leave(); closeTour(); }
+  if (name === 'refinery') void refineryView.show(param);
+  else refineryView.leave();
   if (name === 'design') void designView.show(param);
   else designView.leave();
   if (name === 'schedules') {

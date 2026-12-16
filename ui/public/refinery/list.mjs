@@ -75,7 +75,6 @@ export function listView(ctx) {
     h('div', { class: 'rf-list-title' }, h('h1', { text: 'Requirements' }), h('p', { class: 'rf-note', text: features.length ? 'Every feature, from a need to accepted.' : INTRO })),
     features.length ? layoutSwitch(ctx) : null,
     modeSwitch(ctx),
-    ctx.onTour ? h('button', { type: 'button', class: 'btn btn-sm btn-quiet rf-tour-open', text: 'Walkthrough', onclick: () => ctx.onTour() }) : null,
     h('button', { type: 'button', class: 'btn btn-sm btn-quiet', text: 'Reset sample', onclick: () => ctx.reset() }),
     h('button', { type: 'button', class: 'btn btn-sm btn-primary', text: 'New need', disabled: s.mode !== 'po', title: s.mode !== 'po' ? `Needs are added in ${MODE_LABELS.po} mode` : null,
       onclick: () => { s.creating = true; route?.(''); ctx.paint(); } }));

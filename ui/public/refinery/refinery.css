@@ -2,9 +2,9 @@
 /* ---------- Refinery (proof of concept): the requirements board. Tokens only. ---------- */
 body.view-refinery .main{display:flex;flex-direction:column;overflow:hidden;padding:0;}
 .view[data-view="refinery"]{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;}
-:is(#refinery-host,.rf-tour-stage){flex:1 1 auto;min-height:0;overflow:auto;container:rf / inline-size;padding:24px;}
-:is(#refinery-host,.rf-tour-stage)>:not(.rf-msg){max-width:880px;margin-inline:auto;}
-:is(#refinery-host,.rf-tour-stage) [hidden]{display:none;}
+#refinery-host{flex:1 1 auto;min-height:0;overflow:auto;container:rf / inline-size;padding:24px;}
+#refinery-host>:not(.rf-msg){max-width:880px;margin-inline:auto;}
+#refinery-host [hidden]{display:none;}
 .rf-msg{margin:0 auto 8px;max-width:880px;color:var(--red-ink-strong);font-size:var(--fs-meta);}
 .rf-msg:empty{display:none;}
 
@@ -36,7 +36,7 @@ body.view-refinery .main{display:flex;flex-direction:column;overflow:hidden;padd
 .rf-label{display:block;color:var(--ink-2);font-size:var(--fs-caption);font-weight:600;}
 
 /* The board: one column per stage, a card for each feature. The root is lifted off the 880px page width. */
-:is(#refinery-host,.rf-tour-stage)>.rf-list.is-columns{max-width:none;}
+#refinery-host>.rf-list.is-columns{max-width:none;}
 .rf-list.is-columns>.rf-newneed{max-width:880px;}
 .rf-board{display:flex;align-items:flex-start;gap:8px;overflow-x:auto;padding-bottom:12px;}
 .rf-col{flex:1 0 160px;min-width:0;display:flex;flex-direction:column;gap:6px;}
@@ -83,8 +83,8 @@ body.view-refinery .main{display:flex;flex-direction:column;overflow:hidden;padd
 .rf-section-head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 12px;}
 
 /* The feature page's tree view: the tree is a full-height pane on the left, drawn like the Runs list; the rest sits in a right pane that scrolls on its own. */
-:is(#refinery-host,.rf-tour-stage).rf-host-panes{padding:0;overflow:hidden;display:flex;flex-direction:column;}
-:is(#refinery-host,.rf-tour-stage).rf-host-panes>.rf-page{flex:1 1 auto;min-height:0;max-width:none;margin:0;}
+#refinery-host.rf-host-panes{padding:0;overflow:hidden;display:flex;flex-direction:column;}
+#refinery-host.rf-host-panes>.rf-page{flex:1 1 auto;min-height:0;max-width:none;margin:0;}
 .rf-page.is-panes{display:grid;grid-template-columns:var(--rf-tree-w,clamp(280px,340px,min(50%,640px))) minmax(0,1fr);grid-template-rows:minmax(0,1fr);gap:0;overflow:hidden;}
 .rf-page.is-panes.is-shut{grid-template-columns:44px minmax(0,1fr);}
 .rf-page.is-panes>.rf-tree{position:relative;display:flex;flex-direction:column;min-height:0;background:var(--panel);border-right:1px solid var(--line);}
@@ -128,7 +128,7 @@ body.view-refinery .main{display:flex;flex-direction:column;overflow:hidden;padd
 .rf-line1 .rf-stmt{display:inline;}
 .rf-line2{grid-column:2;display:flex;align-items:center;gap:8px;min-width:0;font-size:var(--fs-caption);color:var(--ink-2);}
 .rf-line2 .rf-state{margin-left:0;}
-:is(#refinery-host,.rf-tour-stage) .rf-mark.is-blue{color:var(--blue);}
+#refinery-host .rf-mark.is-blue{color:var(--blue);}
 .rf-poline{display:flex;align-items:center;gap:8px;flex:1 1 auto;min-width:0;min-height:28px;padding:2px 8px 2px 0;text-align:left;font-size:var(--fs-caption);}
 .rf-bar{flex:0 0 48px;height:4px;border-radius:var(--r-xs);background:var(--line-2);overflow:hidden;}
 .rf-bar>span{display:block;height:100%;width:var(--p, 0%);background:var(--green);}
@@ -146,8 +146,8 @@ body.view-refinery .main{display:flex;flex-direction:column;overflow:hidden;padd
   .rf-kids>.rf-branch::before{height:20px;}
 }
 /* The width handle shares the Runs list's; only its drag line is drawn here. */
-:is(#refinery-host,.rf-tour-stage).is-resizing{cursor:col-resize;user-select:none;}
-:is(#refinery-host,.rf-tour-stage).is-resizing .runs-resize::before{content:"";position:absolute;top:0;bottom:0;left:2px;width:2px;background:var(--line-2);}
+#refinery-host.is-resizing{cursor:col-resize;user-select:none;}
+#refinery-host.is-resizing .runs-resize::before{content:"";position:absolute;top:0;bottom:0;left:2px;width:2px;background:var(--line-2);}
 .rf-next{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 12px;border-radius:var(--r-card);background:var(--field);color:var(--ink);}
 .rf-next-kicker{font-size:var(--fs-caption);font-weight:600;}
 .rf-next-text{margin:0;flex:1 1 240px;min-width:0;font-size:var(--fs-meta);overflow-wrap:anywhere;}
@@ -218,7 +218,7 @@ form.rf-project{display:grid;}
 
 /* Narrow: the page sits beside the side chat, so its own width decides, not the window's. */
 @container rf (max-width:720px){
-  :is(#refinery-host,.rf-tour-stage)>:not(.rf-msg){max-width:none;}
+  #refinery-host>:not(.rf-msg){max-width:none;}
   .rf-lrow{flex-wrap:wrap;}
   .rf-ltitle{flex-basis:100%;order:3;}
   .rf-header,.rf-topline{flex-direction:column;align-items:stretch;}
