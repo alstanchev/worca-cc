@@ -4,6 +4,7 @@
 import { registerChatCard } from '../chat/extensions.mjs';
 import { icon } from '../icons.mjs';
 import { MODE_LABELS, levelOf } from '../../../src/shared/refinery/model.mjs';
+import { RESULT_WORDS } from '../../../src/shared/refinery/verification.mjs';
 
 export const REFINERY_CARD_TYPE = 'refinery-change';
 const AGAIN_TEXT = 'The card changed. Please propose that again.';
@@ -22,7 +23,7 @@ function appliesAs(changes) {
 function writtenText(changes, written) {
   const ids = (test) => written.filter((_, i) => test(String(changes[i]?.op))).map((id) => (id === 'need' ? 'the need' : id));
   const edits = (op) => op.startsWith('edit_');
-  return [[ids((op) => op.startsWith('add_')), 'Added'], [ids(edits), 'Changed'], [ids((op) => op === 'answer_question'), 'Answered'], [ids((op) => op === 'remove_requirement'), 'Removed']].filter(([l]) => l.length).map(([l, verb]) => `${verb} ${l.join(', ')}.`).join(' ');
+  return [[ids((op) => op.startsWith('add_')), 'Added'], [ids(edits), 'Changed'], [ids((op) => op === 'answer_question'), 'Answered'], [ids((op) => op === 'remove_requirement'), 'Removed'], [ids((op) => op === 'record_result'), 'Recorded']].filter(([l]) => l.length).map(([l, verb]) => `${verb} ${l.join(', ')}.`).join(' ');
 }
 
 /** "About STR-16-4 and STR-16-5:", what Discuss or change starts the person's message with. */
@@ -96,6 +97,10 @@ export function buildRefineryCard(block, ctx) {
     } else if (c.op === 'remove_requirement') {
       what.append(make('span', 'ask-rfcard-id', c.id), make('span', 'ask-mcard-change-label', 'Remove'));
       row.append(what, make('del', 'ask-rfcard-text', c.before?.statement));
+    } else if (c.op === 'record_result') {
+      what.append(make('span', 'ask-rfcard-id', c.id), make('span', 'ask-mcard-change-label', RESULT_WORDS[c.mode]?.[c.outcome] || c.outcome));
+      row.append(what);
+      if (c.evidence) row.appendChild(make('div', 'ask-rfcard-text', c.evidence));
     } else {
       what.append(make('span', 'ask-rfcard-id', c.op === 'edit_need' ? 'The need' : c.id));
       row.append(what);

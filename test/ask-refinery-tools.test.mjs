@@ -181,3 +181,23 @@ test('get_refinery_feature returns the card\'s questions', async () => {
   assert.deepEqual(out.questions.map((q) => q.id), ['Q-10-1', 'Q-10-2']);
   assert.deepEqual((await make(real()).call('get_refinery_feature', { feature: 15 })).questions, []);
 });
+
+test('get_refinery_feature gives each requirement its resultState; business null', async () => {
+  const out = await make(real()).call('get_refinery_feature', { feature: 6 });
+  const states = Object.fromEntries(out.requirements.map((r) => [r.id, r.resultState]));
+  assert.deepEqual(states, { 'BR-6-1': null, 'STR-6-1': 'todo', 'SWR-6-1': 'passed', 'SWR-6-2': 'gap' });
+  assert.equal(out.requirements.find((r) => r.id === 'SWR-6-2').result.outcome, 'gap', 'the stored result passes through');
+});
+
+test('propose: a record_result card on #7 in Verify; a record_result in the wrong stage is an error line; nothing written', async () => {
+  const tools = make(real({ openCard: 7 }));
+  const change = { op: 'record_result', id: 'SWR-7-1', outcome: 'passed', evidence: 'test/export.test.mjs checks the file.' };
+  const ok = await tools.call('propose_refinery_changes', { summary: 'One result', changes: [change] });
+  assert.deepEqual([ok.card.type, ok.card.feature, ok.card.changes[0].op, ok.card.changes[0].mode], ['refinery-change', 7, 'record_result', 'dev']);
+  await assert.rejects(tools.call('propose_refinery_changes', { summary: 's', changes: [{ op: 'record_result', id: 'STR-7-1', outcome: 'accepted' }] }),
+    /Change 1: Results on stakeholder requirements are recorded in Validate\./);
+  assert.equal(existsSync(join(worcaHome(), 'refinery.json')), false);
+  const defs = make(real()).list();
+  assert.match(defs.find((t) => t.name === 'propose_refinery_changes').description, /record_result/);
+  assert.match(defs.find((t) => t.name === 'propose_refinery_changes').inputSchema.properties.changes.items.description, /op:"record_result"/);
+});

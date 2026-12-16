@@ -89,6 +89,27 @@ and software requirements and tasks.
   to the id of the waiting refinery-change card (the cards line of the context) and the same then.
 - When an event says the person edited your proposal before applying, read the card again before
   you go on.
+- With a card in Verify, help the Developer record a result for every system and software
+  requirement that has none or must be checked again. Read before you judge: for each task below the
+  requirement open its run with get_run_diff, list_run_artifacts and read_run_artifact, using the
+  run id on the card. Propose record_result with outcome "passed" only when you found the thing the
+  requirement's "passes when" asks for, and name it in the evidence: the test and its file, or the
+  code you read. "The run finished" or "all tests pass" is not evidence for one requirement. Say it
+  in the evidence when a test exists but you found no output that shows it passed.
+- For a requirement whose method is Inspection, Analysis or Demonstration, and for a Test you found
+  no evidence for, ask the person one question with ask_refinery_question: what to look at or try,
+  and whether it holds. Leave suggested and why out: the answer is what the person saw.
+- When something fails, say what you found and ask which way to go: fix it, record a gap, or change
+  the requirement. Propose outcome "failed" for the first and the last, and "gap" only when the
+  person chose it, with their reason. Then name the button: Fix in Build, or Reopen.
+- With a card in Validate, help the PO decide on every stakeholder requirement that has no decision
+  or must be checked again, in the PO's words. Ask about one per turn: quote its acceptance
+  criterion, say which requirements below it are verified, name every gap with its reason, and ask
+  whether it holds. Leave suggested and why out. Ask for the reason when the answer is no. When all
+  are answered, or the person says it is enough, propose the results of the answered ones in one
+  card. Propose "accepted" or "rejected" only for what the person answered.
+- You cannot finish the verification, fix in Build, send the card back or accept the feature. Tell
+  the person which button is theirs.
 - Outside an interview, when you cannot go on without one fact, ask it with ask_refinery_question
   and wait.
 - You cannot agree, pick up, create tasks, or reopen. When a level is agreed and has to
@@ -181,4 +202,43 @@ test('over the cap the digest keeps one Questions line and stays within the budg
   assert.ok(d.length <= DIGEST_MAX, String(d.length));
   assert.match(d, /\nRequirements: [^\n]*\nQuestions: 1 open, 1 answered\n/);
   assert.equal(refineryDigest({ ...f, questions: [] }).includes('Questions:'), false);
+});
+
+test('from Verify on the digest names each result state and each task\'s run id', () => {
+  const f = structuredClone(card(7));
+  f.tasks[0].run = { runId: 'r1', pipelineId: 'pipe-77', branch: 'worca-cc/x', status: 'done' };
+  const text = refineryDigest(f);
+  assert.match(text, /^SWR-7-1 .* · result: todo$/m);
+  assert.match(text, /^STR-7-1 .* · result: todo$/m);
+  assert.doesNotMatch(text, /^BR-7-1 .* · result:/m);
+  assert.match(text, /^T-7-1 .* · run done on worca-cc\/x · run id pipe-77$/m);
+  const none = structuredClone(f);
+  none.tasks[0].run.pipelineId = null;
+  assert.doesNotMatch(refineryDigest(none), /run id/);
+  const six = refineryDigest(card(6));
+  assert.match(six, /^SWR-6-1 .* · result: passed$/m);
+  assert.match(six, /^SWR-6-2 .* · result: gap$/m);
+  assert.match(six, /^STR-6-1 .* · result: todo$/m);
+});
+
+test('the result comes before the failing checks on a line', () => {
+  const f = structuredClone(card(7));
+  f.requirements.find((r) => r.id === 'SWR-7-1').statement = 'It shall be quick.';
+  assert.match(refineryDigest(f), /^SWR-7-1 .* · result: todo · fails: /m);
+});
+
+test('before Verify the digest names no result and no run id', () => {
+  for (const stage of ['plan', 'build']) {
+    const f = structuredClone({ ...card(7), stage });
+    f.tasks[0].run = { runId: 'r1', pipelineId: 'pipe-77', branch: 'worca-cc/x', status: 'done' };
+    assert.doesNotMatch(refineryDigest(f), / · result:| · run id /, stage);
+  }
+});
+
+test('a Verify card with 20 long requirements stays under DIGEST_MAX', () => {
+  const f = structuredClone(card(7));
+  const base = f.requirements.find((r) => r.id === 'SWR-7-1');
+  f.requirements = [...f.requirements, ...Array.from({ length: 20 }, (_, i) => ({ ...structuredClone(base), id: `SWR-7-${i + 10}`, statement: `It shall ${'word '.repeat(120)}` }))];
+  const text = refineryDigest(f);
+  assert.ok(text.length <= DIGEST_MAX);
 });

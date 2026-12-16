@@ -36,7 +36,9 @@ export function sideSuggestions(ctx, { runStatus = '', diffPath = '' } = {}) {
     return { heading: 'Ask about this run', items: diffPath ? ['Explain the changes in this file', ...items] : items };
   }
   if (c.view === 'refinery') {
-    const tab = c.rfTab === 'plan' && c.rfStage === 'build' ? 'build' : c.rfTab;
+    // Verify and Validate are told by the stage: the tab of a card there is still Plan or Stakeholder.
+    const late = (c.rfStage === 'verify' || c.rfStage === 'validate') && c.rfTab !== 'documents';
+    const tab = late ? c.rfStage : c.rfTab === 'plan' && c.rfStage === 'build' ? 'build' : c.rfTab;
     const key = !c.rfFeature ? 'board' : Object.hasOwn(SUGGESTIONS, tab) && tab !== 'board' ? tab : 'card';
     return { heading: SUGGESTIONS[key].heading, items: [...SUGGESTIONS[key].items] };
   }

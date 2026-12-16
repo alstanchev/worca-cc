@@ -40,7 +40,7 @@ export function refineryToolFamily({ deps, SCHEMA, str, AskToolError }) {
 
   const FEATURE = { type: 'integer', minimum: 1, description: 'the card number (default: the card open on the Refinery page)' };
   const IDS = { type: 'array', items: { type: 'string' }, description: 'requirement ids, or refs of earlier adds in the same proposal' };
-  const CHANGE = { type: 'object', description: 'one change: {op:"add_requirement", ref?, level, statement, type?, priority?, source?, rationale?, risk?, difficulty?, acceptance?, method?, criterion?, derivesFrom?} | {op:"edit_requirement", id, set:{…the same fields except level}} | {op:"add_task", ref?, title, description?, size? (S|M|L), satisfies} | {op:"edit_task", id, set:{title?, description?, size?, satisfies?}} | {op:"edit_need", set:{title?, need?}} | {op:"add_question", text (one line ≤ 300), about? (a requirement id or the ref of a requirement added in this proposal)} | {op:"answer_question", id (a question id), text (≤ 2000)} | {op:"remove_requirement", id}' };
+  const CHANGE = { type: 'object', description: 'one change: {op:"add_requirement", ref?, level, statement, type?, priority?, source?, rationale?, risk?, difficulty?, acceptance?, method?, criterion?, derivesFrom?} | {op:"edit_requirement", id, set:{…the same fields except level}} | {op:"add_task", ref?, title, description?, size? (S|M|L), satisfies} | {op:"edit_task", id, set:{title?, description?, size?, satisfies?}} | {op:"edit_need", set:{title?, need?}} | {op:"add_question", text (one line ≤ 300), about? (a requirement id or the ref of a requirement added in this proposal)} | {op:"answer_question", id (a question id), text (≤ 2000)} | {op:"remove_requirement", id} | {op:"record_result", id, outcome (passed|failed|gap on a system or software requirement in Verify; accepted|rejected on a stakeholder requirement in Validate), evidence (1–1000 chars; may be blank only for accepted), task? (the id of a task below the requirement whose run is the evidence)}' };
   const defs = !rf.enabled() ? [] : [
     { name: 'list_refinery_features',
       description: 'List the cards of the Refinery board: number, title, stage, whose turn, the requirement counts per level, tasks, how many need fixing, how many are suspect, and whether the card was reopened. Read-only.',
@@ -53,7 +53,7 @@ export function refineryToolFamily({ deps, SCHEMA, str, AskToolError }) {
       inputSchema: SCHEMA.obj({ feature: FEATURE, level: SCHEMA.s('business | stakeholder | system | software'),
         ...Object.fromEntries(FIELDS.map((k) => [k, SCHEMA.s(k)])), derivesFrom: IDS }, ['level', 'statement']) },
     { name: 'propose_refinery_changes',
-      description: 'Propose changes to a Refinery card (1–20, applied in order, all or nothing). Every added or edited requirement and task must pass the card\'s checks, and its level must be open at the card\'s stage; otherwise the answer is an error listing every problem, one per line: fix those and propose again. It never changes the card itself: the user sees a card in the chat and presses Apply or Dismiss. Never claim anything was added or changed. The only removal it may propose is remove_requirement, for a requirement that derives from nothing, that nothing derives from, that no task satisfies and that was never agreed.',
+      description: 'Propose changes to a Refinery card (1–20, applied in order, all or nothing). Every added or edited requirement and task must pass the card\'s checks, and its level must be open at the card\'s stage; otherwise the answer is an error listing every problem, one per line: fix those and propose again. It never changes the card itself: the user sees a card in the chat and presses Apply or Dismiss. Never claim anything was added or changed. The only removal it may propose is remove_requirement, for a requirement that derives from nothing, that nothing derives from, that no task satisfies and that was never agreed. In Verify and Validate it may propose record_result: a result the person applies; it never finishes the verification, sends the card back or accepts the feature.',
       inputSchema: SCHEMA.obj({ feature: FEATURE, summary: SCHEMA.s('one line shown on the card (≤ 200 chars)'),
         changes: { type: 'array', minItems: 1, maxItems: 20, items: CHANGE },
         replaces: SCHEMA.s('the id of the waiting refinery-change card this is the changed version of; that card steps back'),
@@ -81,7 +81,7 @@ export function refineryToolFamily({ deps, SCHEMA, str, AskToolError }) {
       const f = cardOf(input);
       return {
         feature: { n: f.n, title: f.title, need: f.need, stage: f.stage, poOwner: f.poOwner, devOwner: f.devOwner, project: f.project || null },
-        requirements: f.requirements.map((r) => ({ ...r, failing: r.status === 'dropped' ? [] : rf.checkRequirement(r, f.requirements).filter((c) => !c.ok && !c.byPerson) })),
+        requirements: f.requirements.map((r) => ({ ...r, failing: r.status === 'dropped' ? [] : rf.checkRequirement(r, f.requirements).filter((c) => !c.ok && !c.byPerson), resultState: rf.resultLevel(r) ? rf.resultState(f, r) : null })),
         tasks: f.tasks.map(({ live, ...t }) => ({ ...t, state: rf.taskState(t), editable: rf.taskEditable('dev', f.stage, t) })),   // stored facts only
         gate: gateOf(f),
         gaps: rf.traceGaps(f),

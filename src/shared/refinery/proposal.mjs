@@ -4,7 +4,7 @@
 
 import { GRADES, LEVELS, METHODS, MODE_LABELS, SIZES, STATUSES, TYPES, editableLevels, levelOf, stageBefore, taskEditable, tasksEditable, unsettledBy, untaskedBy, wasAgreed } from './model.mjs';
 import { checkRequirement, failing } from './checks.mjs';
-import { retireResult } from './verification.mjs';
+import { below as belowOf, gapsBelow, resultLevel, resultProblem, retireResult, withResult } from './verification.mjs';
 import { ANSWER_MAX, QUESTIONS_MAX, QUESTION_TEXT_MAX, openQuestions } from './question.mjs';
 
 export const PROPOSAL_LIMITS = Object.freeze({ summary: 200, changes: 20, text: 4000, ref: /^[a-z][a-z0-9_-]{0,15}$/i, id: 40 });
@@ -26,6 +26,7 @@ const OPS = {
   add_question: ['op', 'text', 'about'],
   answer_question: ['op', 'id', 'text'],
   remove_requirement: ['op', 'id'],
+  record_result: ['op', 'id', 'outcome', 'evidence', 'task'],
 };
 
 const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -37,7 +38,7 @@ const levelOfId = (id) => LEVELS.find((l) => String(id).startsWith(`${l.prefix}-
 /** The mode that owns the change's target. */
 export function changeMode(change) {
   if (change.op === 'add_requirement') return levelOf(change.level)?.mode || 'po';
-  if (change.op === 'edit_requirement' || change.op === 'remove_requirement') return levelOfId(change.id)?.mode || 'po';
+  if (change.op === 'edit_requirement' || change.op === 'remove_requirement' || change.op === 'record_result') return levelOfId(change.id)?.mode || 'po';
   if (change.op === 'answer_question') return 'dev';
   if (change.op === 'edit_need' || change.op === 'add_question') return 'po';
   return 'dev';
@@ -111,6 +112,18 @@ function normalizeChange(raw, i) {
   } else if (raw.op === 'remove_requirement') {
     if (typeof raw.id !== 'string' || !raw.id.trim() || raw.id.length > PROPOSAL_LIMITS.id) { wrong('id must name what is removed'); return done(null); }
     out.id = raw.id.trim();
+  } else if (raw.op === 'record_result') {
+    if (typeof raw.id !== 'string' || !raw.id.trim() || raw.id.length > PROPOSAL_LIMITS.id) { wrong('id must name the requirement'); return done(null); }
+    out.id = raw.id.trim();
+    if (typeof raw.outcome !== 'string') wrong('outcome must be text');
+    else out.outcome = raw.outcome.trim();
+    const evidence = raw.evidence ?? '';
+    if (typeof evidence !== 'string' || evidence.length > PROPOSAL_LIMITS.text) wrong('evidence must be text');
+    else out.evidence = evidence.trim();
+    if (raw.task !== undefined) {
+      if (typeof raw.task !== 'string' || !raw.task.trim() || raw.task.length > PROPOSAL_LIMITS.id) wrong('task must name a task');
+      else out.task = raw.task.trim();
+    }
   } else if (raw.op === 'add_task') {
     copyFields({ ...raw, title: raw.title ?? '', size: raw.size ?? 'M', satisfies: raw.satisfies ?? [] }, out, TASK_FIELDS);
   } else {
@@ -185,6 +198,7 @@ export function validateProposal(feature, raw, { who } = {}) {
   const changes = [];
   const originals = new Set(feature.requirements.map((r) => r.id));
   const named = list(raw?.changes).map((c) => (typeof c?.ref === 'string' && String(c.op).startsWith('add_') ? c.ref.trim() : null));
+  const judged = new Set();   // ids a record_result of this proposal already names
   const refs = new Map();   // ref -> { id, task } of the earlier add that defines it (id null: that change was refused)
   const closed = (text) => { if (!errors.includes(text)) errors.push(text); };
 
@@ -333,6 +347,22 @@ export function validateProposal(feature, raw, { who } = {}) {
       if (q.answer?.text === c.text) { wrong(`${c.id} sets nothing new`); return; }
       q.answer = { text: c.text, by: whoOf('dev'), at: null };
       keep({ before: { answer: original.answer?.text ?? '' }, shown: { question: q.text } });
+    } else if (c.op === 'record_result') {
+      // Every requirement level is closed in Verify and Validate: the stage rule here is resultProblem's, not editableLevels.
+      const r = originals.has(c.id) ? copy.requirements.find((x) => x.id === c.id) : null;
+      if (!r) { wrong(`unknown requirement ${c.id}`); return; }
+      if (judged.has(c.id)) { wrong(`${c.id} is named twice`); return; }
+      judged.add(c.id);
+      const problem = resultProblem(copy, r, { outcome: c.outcome, evidence: c.evidence, task: c.task });
+      if (problem) { errors.push(`Change ${i + 1}: ${problem}`); return; }
+      const gaps = c.outcome === 'accepted' ? gapsBelow(copy, r.id).map((x) => x.id) : [];
+      if (gaps.length) warnings.push(gaps.length === 1 ? `${gaps[0]} is a recorded gap: accepting ${r.id} accepts it.` : `${gaps.join(', ')} are recorded gaps: accepting ${r.id} accepts them.`);
+      const original = feature.requirements.find((x) => x.id === c.id);
+      const owner = resultLevel(r);
+      const run = c.task ? belowOf(copy, r.id).tasks.find((t) => t.id === c.task).run : null;
+      withResult(r, { outcome: c.outcome, evidence: c.evidence, ...(owner === 'dev' ? { method: r.method } : {}), version: r.version, by: whoOf(owner), at: null,
+        ...(c.task ? { task: c.task, run: { runId: run.runId, pipelineId: run.pipelineId ?? null, branch: run.branch ?? null } } : {}), ...(gaps.length ? { gaps } : {}) });
+      keep({ before: { version: original.version, resultAt: original.result?.at ?? '' } });
     } else if (c.op === 'remove_requirement') {
       const original = originals.has(c.id) ? feature.requirements.find((x) => x.id === c.id) : null;
       const r = original ? copy.requirements.find((x) => x.id === c.id) : null;
@@ -398,6 +428,10 @@ export function staleChanges(f, changes, befores) {
       const q = list(f.questions).find((x) => x.id === c.id);
       if (!q) return;
       differs = JSON.stringify(q.answer?.text ?? '') !== JSON.stringify(before.answer);
+    } else if (c.op === 'record_result') {
+      const target = f.requirements.find((x) => x.id === c.id);
+      if (!target) return;
+      differs = target.version !== before.version || (target.result?.at ?? '') !== before.resultAt;
     } else {
       const target = c.op === 'edit_need' ? f : (c.op === 'edit_task' ? f.tasks : f.requirements).find((x) => x.id === c.id);
       if (!target) return;

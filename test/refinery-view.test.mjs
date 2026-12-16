@@ -115,6 +115,26 @@ test('without openChat there is no door', async () => {
   const p = await mount(15, { door: false });
   for (const text of ['Ask in Chat', 'Draft in Chat', 'Ask in Chat what is missing', 'Interview me']) assert.equal(p.count(text), 0, text);
   assert.doesNotMatch(p.text(), /Ask Chat|Draft with Chat/);
+  const verify = await mount(7, { door: false, mode: 'dev' });
+  assert.equal(verify.count('Check with Chat'), 0);
+  const accept = await mount(6, { door: false, mode: 'po' });
+  assert.equal(accept.count('Go through them in Chat'), 0);
+});
+
+test('V-door-verify: the developer gets Check with Chat on a card in Verify; the PO does not', async () => {
+  const p = await mount(7, { mode: 'dev' });
+  p.click('Check with Chat');
+  assert.deepEqual(p.opened, [{ text: DOORS.verify }]);
+  assert.equal((await mount(7, { mode: 'po' })).count('Check with Chat'), 0);
+  assert.equal((await mount(6, { mode: 'dev' })).count('Check with Chat'), 0, 'not in Validate');
+});
+
+test('V-door-accept: the PO gets Go through them in Chat on a card in Validate; the developer does not', async () => {
+  const p = await mount(6, { mode: 'po' });
+  p.click('Go through them in Chat');
+  assert.deepEqual(p.opened, [{ text: DOORS.accept }]);
+  assert.equal((await mount(6, { mode: 'dev' })).count('Go through them in Chat'), 0);
+  assert.equal((await mount(7, { mode: 'po' })).count('Go through them in Chat'), 0, 'not in Verify');
 });
 
 test('without openChat the new-need card only adds', async () => {
@@ -1759,6 +1779,65 @@ test('V-ov-1 the Overview cards', async () => {
   assert.match(dev.doc.querySelector('.rf-overview').textContent, /Verification/);
   const six = await mount(6, { mode: 'po' });
   assert.match(six.doc.querySelector('.rf-overview').textContent, /Acceptance0 of 1 accepted1 gapGap SWR-6-2/);
+});
+
+// ---- a proposed result (Verify and Validate) ----
+async function proposingResult(n, mode, change) {
+  const features = seedFeatures();
+  const p = await mount(n, { mode, features });
+  const f = features.find((x) => x.n === n);
+  const card = previewProposal(f, validateProposal(f, { feature: n, summary: 'Record', changes: [change] }));
+  const send = (state) => p.doc.dispatchEvent(new p.window.CustomEvent('refinery:proposal', { detail: { feature: n, cardId: 'card_1', state, summary: card.summary, changes: card.changes } }));
+  return { ...p, send, f };
+}
+const passedRead = { op: 'record_result', id: 'SWR-7-1', outcome: 'passed', evidence: 'test/export.test.mjs checks the file.' };
+
+test('V-prop-res-1 a waiting record_result draws the row Proposed and the proposed result in its block', async () => {
+  const p = await proposingResult(7, 'dev', passedRead);
+  const before = p.calls.length;
+  p.send('waiting');
+  assert.deepEqual(proposed(p), ['SWR-7-1']);
+  p.openRow('SWR-7-1');
+  const head = p.doc.querySelector('.rf-item-head');
+  assert.equal(head.querySelector('.rf-chip.blue').textContent, 'Proposed');
+  const block = p.doc.querySelector('.rf-result [data-part=proposed-result]');
+  assert.deepEqual([...block.querySelectorAll('.rf-chip')].map((c) => [c.textContent, c.classList[1]]), [['Proposed', 'blue'], ['Verified', 'ok']]);
+  assert.equal(block.querySelector('.rf-result-evidence').textContent, 'test/export.test.mjs checks the file.');
+  assert.match(block.textContent, /Not saved yet: it is written when you apply it in Chat\./);
+  assert.ok(p.doc.querySelector('.rf-result form'), 'the form stays');
+  assert.equal(p.calls.length, before);
+  const po = await proposingResult(6, 'po', { op: 'record_result', id: 'STR-6-1', outcome: 'accepted' });
+  po.send('waiting');
+  po.openRow('STR-6-1');
+  assert.equal(po.doc.querySelector('[data-part=proposed-result] .rf-result-evidence').textContent, 'Accepted with no note.');
+});
+
+test('V-prop-res-2 after applied, the proposed marks are gone and the block shows the saved result', async () => {
+  const p = await proposingResult(7, 'dev', passedRead);
+  p.send('waiting');
+  p.openRow('SWR-7-1');
+  const r = p.board.features.find((x) => x.n === 7).requirements.find((x) => x.id === 'SWR-7-1');
+  Object.assign(r, { status: 'verified', result: { outcome: 'passed', evidence: 'test/export.test.mjs checks the file.', method: 'Test', version: 1, by: 'Developer', at: '2026-12-16T10:00:00.000Z' } });
+  p.send('applied');
+  await p.view.show('7');
+  await ticks();
+  assert.deepEqual(proposed(p), []);
+  p.openRow('SWR-7-1');
+  assert.equal(p.doc.querySelector('[data-part=proposed-result]'), null);
+  assert.match(p.doc.querySelector('.rf-result').textContent, /Verified · Developer/);
+});
+
+test('V-prop-res-3 a by-hand result while it waits drops the proposal on the next paint', async () => {
+  const p = await proposingResult(7, 'dev', passedRead);
+  p.send('waiting');
+  assert.deepEqual(proposed(p), ['SWR-7-1']);
+  const r = p.board.features.find((x) => x.n === 7).requirements.find((x) => x.id === 'SWR-7-1');
+  Object.assign(r, { status: 'verified', result: { outcome: 'passed', evidence: 'By hand.', method: 'Test', version: 1, by: 'Ivan', at: '2026-12-16T10:00:00.000Z' } });
+  await p.view.show('7');
+  await ticks();
+  assert.deepEqual(proposed(p), []);
+  p.openRow('SWR-7-1');
+  assert.equal(p.doc.querySelector('[data-part=proposed-result]'), null);
 });
 
 const resultOf = (over) => ({ outcome: 'passed', evidence: 'It ran.', method: 'Test', version: 1, by: 'Ivan', at: '2026-12-09T00:00:00.000Z', ...over });

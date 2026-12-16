@@ -1,7 +1,8 @@
 // src/core/refinery/chat-prompt.mjs — Refinery (proof of concept): what Chat is told about the open card: the rules,
 // and a digest of the card with its failing checks, open gate and trace gaps. Pure.
 
-import { GATES, MODE_LABELS, stageOf, taskState } from '../../shared/refinery/model.mjs';
+import { GATES, MODE_LABELS, stageBefore, stageOf, taskState } from '../../shared/refinery/model.mjs';
+import { resultLevel, resultState } from '../../shared/refinery/verification.mjs';
 import { checkGate, checkRequirement, failing, summarize } from '../../shared/refinery/checks.mjs';
 import { questionsOf } from '../../shared/refinery/question.mjs';
 
@@ -89,6 +90,27 @@ and software requirements and tasks.
   to the id of the waiting refinery-change card (the cards line of the context) and the same then.
 - When an event says the person edited your proposal before applying, read the card again before
   you go on.
+- With a card in Verify, help the Developer record a result for every system and software
+  requirement that has none or must be checked again. Read before you judge: for each task below the
+  requirement open its run with get_run_diff, list_run_artifacts and read_run_artifact, using the
+  run id on the card. Propose record_result with outcome "passed" only when you found the thing the
+  requirement's "passes when" asks for, and name it in the evidence: the test and its file, or the
+  code you read. "The run finished" or "all tests pass" is not evidence for one requirement. Say it
+  in the evidence when a test exists but you found no output that shows it passed.
+- For a requirement whose method is Inspection, Analysis or Demonstration, and for a Test you found
+  no evidence for, ask the person one question with ask_refinery_question: what to look at or try,
+  and whether it holds. Leave suggested and why out: the answer is what the person saw.
+- When something fails, say what you found and ask which way to go: fix it, record a gap, or change
+  the requirement. Propose outcome "failed" for the first and the last, and "gap" only when the
+  person chose it, with their reason. Then name the button: Fix in Build, or Reopen.
+- With a card in Validate, help the PO decide on every stakeholder requirement that has no decision
+  or must be checked again, in the PO's words. Ask about one per turn: quote its acceptance
+  criterion, say which requirements below it are verified, name every gap with its reason, and ask
+  whether it holds. Leave suggested and why out. Ask for the reason when the answer is no. When all
+  are answered, or the person says it is enough, propose the results of the answered ones in one
+  card. Propose "accepted" or "rejected" only for what the person answered.
+- You cannot finish the verification, fix in Build, send the card back or accept the feature. Tell
+  the person which button is theirs.
 - Outside an interview, when you cannot go on without one fact, ask it with ask_refinery_question
   and wait.
 - You cannot agree, pick up, create tasks, or reopen. When a level is agreed and has to
@@ -129,9 +151,9 @@ export function traceGaps(feature) {
 
 const questionLine = (q) => `${q.id} ·${q.answer ? '' : ' open ·'}${q.about ? ` about ${one(q.about)} ·` : ''} ${one(q.text, 200)}${q.answer ? ` · answered: ${one(q.answer.text, 300)}` : ''}`;
 
-const taskLine = (t) => {
+const taskLine = (t, late) => {
   const state = taskState(t);
-  const run = t.run ? ` · run ${one(t.run.status)}${t.run.branch ? ` on ${one(t.run.branch)}` : ''}` : '';
+  const run = t.run ? ` · run ${one(t.run.status)}${t.run.branch ? ` on ${one(t.run.branch)}` : ''}${late && t.run.pipelineId ? ` · run id ${one(t.run.pipelineId)}` : ''}` : '';
   return `${t.id} · ${t.size} · ${one(t.title)} · satisfies ${list(t.satisfies).join(', ') || 'nothing'}${state === 'todo' ? '' : ` · ${state}`}${run}`;
 };
 
@@ -139,9 +161,12 @@ export function refineryDigest(feature) {
   const stage = stageOf(feature.stage);
   const head = `Card #${feature.n} "${one(feature.title, 300)}" · stage ${stage?.label ?? feature.stage} · turn ${stage?.turn ? MODE_LABELS[stage.turn] : 'nobody'}`;
   const all = live(feature);
+  // From Verify on: what was recorded, and the run each task left. The result goes before the fails part, which the capped path keeps whole.
+  const late = !stageBefore(feature.stage, 'verify');
   const rows = all.map((r) => {
     const bad = failing(checkRequirement(r, all)).map((c) => c.label);
-    return { bad: bad.length > 0, line: `${r.id} · ${r.level} · ${r.status} · v${r.version} · ${one(r.statement)}${bad.length ? ` · fails: ${bad.join(', ')}` : ''}` };
+    const result = late && resultLevel(r) ? ` · result: ${resultState(feature, r)}` : '';
+    return { bad: bad.length > 0, line: `${r.id} · ${r.level} · ${r.status} · v${r.version} · ${one(r.statement)}${result}${bad.length ? ` · fails: ${bad.join(', ')}` : ''}` };
   });
   const tail = [];
   const gate = Object.entries(GATES).find(([, g]) => g.from.includes(feature.stage));
@@ -155,7 +180,7 @@ export function refineryDigest(feature) {
   if (said.length) tail.push(`Gaps: ${said.join('; ')}`);
   if (feature.reopened) tail.push(`Reopened from ${stageOf(feature.reopened.from)?.label ?? feature.reopened.from}: ${one(feature.reopened.why)}`);
   const full = joined([head, `Need: ${one(feature.need) || 'not written yet'}`, ...rows.map((r) => r.line),
-    ...list(feature.tasks).map(taskLine), ...questionsOf(feature).map(questionLine), ...tail]);
+    ...list(feature.tasks).map((t) => taskLine(t, late)), ...questionsOf(feature).map(questionLine), ...tail]);
   if (full.length <= DIGEST_MAX) return full;
   // Over the cap: the header, the counts and the failing rows (as many as fit).
   const sum = summarize(feature);

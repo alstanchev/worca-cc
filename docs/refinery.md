@@ -91,6 +91,11 @@ decides if it still holds. It reads **Check again** only when a task that satisf
 derived from it, was finished after the result. A change to a requirement moves its result to the earlier results;
 **Still holds** keeps it.
 
+**Check with Chat**, on the Verification card, fills the composer. Chat reads what the task runs left and proposes a
+result for each requirement, naming the test or the code it read, and asks about the ones a run cannot show. Nothing is
+recorded until you press **Apply** on the card in the chat. Until then the requirement shows as **Proposed** in the tree,
+and its Verification block shows the proposed result with its evidence.
+
 **Verification done** opens when every requirement has passed or is a gap, and moves the card to Validate.
 
 ## Accepting
@@ -100,6 +105,10 @@ it, the button reads **Accept with the gap** (or the number of gaps) and names t
 refused so the PO looks again. **Not accepted** needs a note. **Send back to the developer** shows once a requirement
 is not accepted: the card returns to Verify and the software requirements below it are marked failed with the PO's
 reason, so the developer sees what to fix.
+
+**Go through them in Chat**, on the Acceptance card, fills the composer. Chat asks about one stakeholder requirement per
+turn, then proposes the results of the ones you answered as one card; they are recorded on **Apply**. A card that accepts
+a requirement above a gap names the gap, and Apply is refused when another gap was recorded since.
 
 **Accept feature** opens when every stakeholder requirement is accepted, and moves the card to Done. The documents show
 the results: a Result and Evidence column in the software requirements specification and Acceptance rows in the
@@ -137,7 +146,7 @@ Documents or History), the open row and the mode.
 | `list_refinery_features` | Reads the board. |
 | `get_refinery_feature` | Reads one card: failing checks, the open gate, trace gaps, what each mode may edit. |
 | `check_refinery_requirement` | Runs the checks on a drafted text. |
-| `propose_refinery_changes` | Proposes up to 20 changes as one card in the chat. |
+| `propose_refinery_changes` | Proposes up to 20 changes as one card in the chat, including a verification or acceptance result (`record_result`) in Verify and Validate. |
 | `ask_refinery_question` | Asks the person one question as a card (a pick or a short text). |
 
 **Nothing reaches a card without Apply.** A proposal that fails a check, or names a level that is closed at the card's
@@ -159,10 +168,16 @@ another reply, except on the proposal of an interview (below), which goes on wit
 an empty plan, **Derive in Chat** for the system and software requirements when the Software level is empty or a
 stakeholder requirement has nothing derived from it, **Resolve all in Chat** / **Resolve {k} in Chat** under the Gaps
 (the toggle in front of each gap picks it) and **Resolve in Chat** on the gap line of a selected requirement, **Add and interview** in the new-need card (it adds the
-need first), and **Interview me** for the business and stakeholder requirements while the PO's feature has no stakeholder requirement. These
-three are the first row of the Add card, above the adds they are for.
+need first), **Interview me** for the business and stakeholder requirements while the PO's feature has no stakeholder requirement,
+**Check with Chat** on the Verification card for the developer in Verify, and **Go through them in Chat** on the
+Acceptance card for the PO in Validate. **Interview me**, **Derive in Chat** and **Draft in Chat** are the first row of
+the Add card, above the adds they are for.
 Each only fills the composer. With a detailed need, ask for the stakeholder requirements in one go instead: an empty side chat
 suggests it on the Stakeholder tab, and the draft also adds the business requirement when the card has none.
+
+Chat proposes results, and nothing more: it cannot finish the verification, fix in Build, send the card back or accept
+the feature, and it proposes a gap or a rejection only when the person said so. The History line of a result applied
+from Chat ends with "(proposed in Chat)".
 
 **Proposed rows.** While a proposal waits in the chat, the page draws it in the list: added requirements and tasks as
 rows marked **Proposed** at the end of their level, and a changed requirement or task with the new text and the saved

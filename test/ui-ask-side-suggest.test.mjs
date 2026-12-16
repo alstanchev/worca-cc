@@ -1,5 +1,6 @@
 // test/ui-ask-side-suggest.test.mjs — Ask worca beside the page (Task 5): the side column's empty state per page (L10).
 import { test } from 'node:test';
+import { DOORS } from '../src/shared/refinery/chat-texts.mjs';
 import assert from 'node:assert/strict';
 import { sideSuggestions } from '../ui/public/ask-side-suggest.mjs';
 
@@ -61,4 +62,16 @@ test('Refinery: the board, then the open card by its tab', () => {
   assert.equal(sideSuggestions({ view: 'refinery', rfFeature: 9, rfTab: 'plan', rfStage: 'plan' }).heading, 'Ask about this plan');
   at('need').items.push('x');
   assert.equal(at('need').items.length, 3, 'a fresh copy');
+});
+
+test('Refinery: Verify and Validate have their own suggestions, except on Documents', () => {
+  const at = (rfStage, rfTab) => sideSuggestions({ view: 'refinery', rfFeature: 7, rfTab, rfStage, rfMode: 'dev' });
+  const verify = { heading: 'Ask about this verification', items: [DOORS.verify, 'What is not verified yet?'] };
+  const validate = { heading: 'Ask about this acceptance', items: [DOORS.accept, 'Which gaps were recorded?'] };
+  for (const tab of ['plan', 'traces', 'software']) assert.deepEqual(at('verify', tab), verify, tab);
+  for (const tab of ['stakeholder', 'plan']) assert.deepEqual(at('validate', tab), validate, tab);
+  for (const stage of ['verify', 'validate']) assert.deepEqual(at(stage, 'documents'), { heading: 'Ask about this card', items: ['Where are the gaps in this card?'] }, stage);
+  assert.equal(sideSuggestions({ view: 'refinery', rfStage: 'verify' }).heading, 'Ask about this board', 'no card open');
+  at('verify', 'plan').items.push('x');
+  assert.equal(at('verify', 'plan').items.length, 2, 'a fresh copy');
 });

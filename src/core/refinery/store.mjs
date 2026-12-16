@@ -479,6 +479,12 @@ export function applyProposal(n, stored, { who } = {}) {
       if (c.op === 'add_question') { event(f, by, `${c.id} passed to the developer`); return c.id; }
       if (c.op === 'answer_question') { event(f, by, `${c.id} answered (proposed in Chat)`); return c.id; }
       if (c.op === 'remove_requirement') { event(f, by, `${c.id} removed (proposed in Chat)`); return c.id; }
+      if (c.op === 'record_result') {   // `at` was null in the preview: stamped here, one after the other, so no two tie
+        const r = f.requirements.find((x) => x.id === c.id);
+        r.result.at = stamp(f);
+        event(f, by, `${c.id} ${resultWhat(c.outcome, r.result.gaps || [])} (proposed in Chat)`);
+        return c.id;
+      }
       let what = c.op.startsWith('add_') ? 'added' : 'changed';
       if (c.op === 'edit_requirement' && versioned.delete(c.id)) what = `changed: version ${f.requirements.find((r) => r.id === c.id).version}`;
       event(f, by, `${c.id} ${what} (proposed in Chat)`);
@@ -556,6 +562,8 @@ function stamp(f) {
 }
 
 const OWNER_WORDS = { dev: 'Developer', po: 'PO' };
+/** What History says happened: `outcome`, and for an accept the gaps it accepted. */
+const resultWhat = (outcome, gaps) => ({ passed: 'verified', failed: 'failed verification', gap: 'recorded as a gap', accepted: gaps.length ? `accepted with a gap: ${gaps.join(', ')}` : 'accepted', rejected: 'not accepted' }[outcome]);
 
 /** The developer (system, software) or the PO (stakeholder) records what they saw on one requirement. */
 export function recordResult(n, id, { outcome, evidence, gaps, mode, who }) {
@@ -581,8 +589,7 @@ export function recordResult(n, id, { outcome, evidence, gaps, mode, who }) {
     const said = typeof evidence === 'string' ? evidence.trim() : '';
     const by = who || MODE_LABELS[mode];
     withResult(r, { outcome, evidence: said, ...(owner === 'dev' ? { method: r.method } : {}), version: r.version, by, at: stamp(f), ...(listed.length ? { gaps: listed } : {}) });
-    const what = { passed: 'verified', failed: 'failed verification', gap: 'recorded as a gap', accepted: listed.length ? `accepted with a gap: ${listed.join(', ')}` : 'accepted', rejected: 'not accepted' }[outcome];
-    event(f, who, `${id} ${what}`);
+    event(f, who, `${id} ${resultWhat(outcome, listed)}`);
     return f;
   });
 }

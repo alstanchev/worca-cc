@@ -441,7 +441,7 @@ missing (`data-needs-git`), at every level.
 | The feature page: the tree with its filter and collapse button, the selected item, the Overview, the Next step line, the PO's developer line | S — the Refinery page has no level gate; it shows at every level |
 | The interview's suggested answer, its reason, Ask the developer and the passed-on receipt on a Refinery question card; the questions card on the feature page; the board and list questions chip | S — a prompt the chat waits on, and the Refinery page has no level gate; every level |
 | The gap toggles and Resolve in Chat, the single gap's Resolve in Chat, Derive in Chat, Edit on a proposed row and its form, Edit on a task in Build, Edited by you and Not changed on the change card | S — the Refinery page has no level gate; it shows at every level |
-| Refinery: Verify and Validate — result chips, the Verification / Acceptance block and its form, Fix in Build, Send back to the developer, the Verification and Acceptance cards, the result chips on the board and list | S — the Refinery page has no level gate; it shows at every level |
+| Refinery: Verify and Validate — result chips, the Verification / Acceptance block and its form, Fix in Build, Send back to the developer, the Verification and Acceptance cards, the result chips on the board and list, Check with Chat, Go through them in Chat, proposed results in the tree and the block, result rows on the change card | S — the Refinery page has no level gate; it shows at every level |
 | The board's Walkthrough button and the walkthrough | S — shown at every level, like the page |
 
 ### Statistics, Team metrics, Team policy, Chat, Getting started

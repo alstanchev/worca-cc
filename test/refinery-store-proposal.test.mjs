@@ -258,3 +258,112 @@ test('reviseProposal returns the edited card and writes nothing; refuses a stale
   assert.deepEqual(refuse(proposal, { index: 0, set: { acceptance: 'Again.' } }).reasons, ['STR-12-3 changed since this was proposed.']);
   assert.equal(refuse({ ...proposal, warnings: ['x'] }, { index: 0, set: { acceptance: 'Again.' } }).code, 'REFINERY_EDIT_REFUSED');
 });
+
+// ---- record_result: a result proposed in Chat ----
+const RR = (id, outcome, evidence = 'I read test/report.test.mjs.', extra = {}) => ({ op: 'record_result', id, outcome, evidence, ...extra });
+/** Edit the board file in place, without a reset. */
+function editBoard(n, change) {
+  const data = JSON.parse(bytes());
+  change(data.features.find((x) => x.n === n));
+  writeFileSync(file(), JSON.stringify(data));
+}
+const fresh = () => { resetSample(); };
+const row = (n, id) => card(n).requirements.find((r) => r.id === id);
+
+test('Apply records passed on SWR-7-1: verified, stamped later than every result, one event, the stage stays verify', () => {
+  fresh();
+  editBoard(7, (f) => { f.requirements.find((r) => r.id === 'STR-7-1').result = { outcome: 'accepted', evidence: '', version: 1, by: 'x', at: '2099-01-01T00:00:00.000Z' }; });
+  const before = card(7).events.length;
+  const { written } = applyProposal(7, stored(7, RR('SWR-7-1', 'passed')), { who: (mode) => `Ann-${mode}` });
+  assert.deepEqual(written, ['SWR-7-1']);
+  const r = row(7, 'SWR-7-1');
+  assert.equal(r.status, 'verified');
+  assert.equal(r.result.at, '2099-01-01T00:00:00.001Z', 'later than every earlier result');
+  assert.equal(r.result.by, 'Ann-dev');
+  assert.equal(r.result.evidence, 'I read test/report.test.mjs.');
+  const f = card(7);
+  assert.equal(f.stage, 'verify');
+  assert.deepEqual(f.events.slice(before).map((e) => [e.who, e.what]), [['Ann-dev', 'SWR-7-1 verified (proposed in Chat)']]);
+});
+
+test('Apply of an accept above a gap stores the gaps and names them in the event; the stage stays validate', () => {
+  fresh();
+  applyProposal(6, stored(6, { op: 'record_result', id: 'STR-6-1', outcome: 'accepted' }), { who: 'Pat' });
+  const r = row(6, 'STR-6-1');
+  assert.deepEqual(r.result.gaps, ['SWR-6-2']);
+  assert.equal(r.status, 'validated');
+  assert.ok(!Number.isNaN(Date.parse(r.result.at)));
+  const f = card(6);
+  assert.equal(f.stage, 'validate');
+  assert.equal(f.events.at(-1).what, 'STR-6-1 accepted with a gap: SWR-6-2 (proposed in Chat)');
+});
+
+test('Apply of failed, gap and rejected writes their words with the suffix', () => {
+  for (const [outcome, what] of [['failed', 'failed verification'], ['gap', 'recorded as a gap']]) {
+    fresh();
+    applyProposal(7, stored(7, RR('SWR-7-1', outcome)), { who: 'Ann' });
+    assert.equal(card(7).events.at(-1).what, `SWR-7-1 ${what} (proposed in Chat)`);
+  }
+  fresh();
+  applyProposal(6, stored(6, RR('STR-6-1', 'rejected', 'The export is empty.')), { who: 'Pat' });
+  assert.equal(card(6).events.at(-1).what, 'STR-6-1 not accepted (proposed in Chat)');
+});
+
+test('Apply over an existing result moves the old one to results, oldest first', () => {
+  fresh();
+  applyProposal(7, stored(7, RR('SWR-7-1', 'failed', 'One.')), { who: 'Ann' });
+  applyProposal(7, stored(7, RR('SWR-7-1', 'gap', 'Two.')), { who: 'Ann' });
+  applyProposal(7, stored(7, RR('SWR-7-1', 'passed', 'Three.')), { who: 'Ann' });
+  const r = row(7, 'SWR-7-1');
+  assert.deepEqual(r.results.map((x) => x.evidence), ['One.', 'Two.']);
+  assert.equal(r.result.evidence, 'Three.');
+});
+
+test('Apply with task stores task and run', () => {
+  fresh();
+  editBoard(7, (f) => { f.tasks.find((t) => t.id === 'T-7-1').run = { runId: 'run-abc', pipelineId: 'pipe-1', branch: 'worca-cc/x', status: 'done' }; });
+  applyProposal(7, stored(7, RR('SWR-7-1', 'passed', 'Read.', { task: 'T-7-1' })), { who: 'Ann' });
+  const res = row(7, 'SWR-7-1').result;
+  assert.equal(res.task, 'T-7-1');
+  assert.deepEqual(res.run, { runId: 'run-abc', pipelineId: 'pipe-1', branch: 'worca-cc/x' });
+});
+
+test('two results in one Apply get strictly increasing at', () => {
+  fresh();
+  editBoard(7, (f) => {
+    const base = f.requirements.find((r) => r.id === 'SWR-7-1');
+    f.requirements.push({ ...structuredClone(base), id: 'SWR-7-2' });
+  });
+  assert.deepEqual(applyProposal(7, stored(7, RR('SWR-7-1', 'passed'), RR('SWR-7-2', 'passed')), { who: 'Ann' }).written, ['SWR-7-1', 'SWR-7-2']);
+  const [a, b] = [row(7, 'SWR-7-1').result.at, row(7, 'SWR-7-2').result.at];
+  assert.ok(Date.parse(b) > Date.parse(a), `${b} > ${a}`);
+});
+
+test('Apply of a result that moved, a version that moved, or a gap recorded since is refused and writes nothing', () => {
+  fresh();
+  let proposal = stored(7, RR('SWR-7-1', 'passed'));
+  editBoard(7, (f) => { f.requirements.find((r) => r.id === 'SWR-7-1').result = { outcome: 'failed', evidence: 'By hand.', version: 1, by: 'x', at: '2026-12-10T10:00:00.000Z' }; });
+  let before = bytes();
+  assert.deepEqual(refused(7, proposal).reasons, ['SWR-7-1 changed since this was proposed.']);
+  assert.equal(bytes(), before);
+
+  fresh();
+  proposal = stored(7, RR('SWR-7-1', 'passed'));
+  editBoard(7, (f) => { f.requirements.find((r) => r.id === 'SWR-7-1').version += 1; });
+  before = bytes();
+  assert.deepEqual(refused(7, proposal).reasons, ['SWR-7-1 changed since this was proposed.']);
+  assert.equal(bytes(), before);
+
+  fresh();
+  proposal = stored(6, { op: 'record_result', id: 'STR-6-1', outcome: 'accepted' });
+  editBoard(6, (f) => {
+    f.stage = 'verify';
+    const r = f.requirements.find((x) => x.id === 'SWR-6-1');
+    r.result = { ...r.result, outcome: 'gap', evidence: 'Not tried.', at: '2026-12-11T10:00:00.000Z' };
+    r.status = 'agreed';
+    f.stage = 'validate';
+  });
+  before = bytes();
+  assert.deepEqual(refused(6, proposal, 'Pat').reasons, ['What applying this would change is different now. Ask in Chat to propose it again.']);
+  assert.equal(bytes(), before);
+});

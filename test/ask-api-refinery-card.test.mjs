@@ -122,6 +122,23 @@ test('a proposal whose card carries a warning applies: an agreed requirement get
   assert.deepEqual([now.version, now.acceptance], [old.version + 1, 'A request for test-1 returns the version.']);
 });
 
+test('a record_result card with the gap warning applies through the route (warnings passed), and the board has the result and the event', async () => {
+  const f = seedFeatures().find((x) => x.n === 6);
+  const r = validateProposal(f, { feature: 6, summary: 'Accept STR-6-1', changes: [{ op: 'record_result', id: 'STR-6-1', outcome: 'accepted' }] });
+  assert.deepEqual(r.errors, []);
+  const proposal = previewProposal(f, r);
+  assert.deepEqual(proposal.warnings, ['SWR-6-2 is a recorded gap: accepting STR-6-1 accepts it.']);
+  const at = await seedCard(proposal);
+  const res = await act(at, 'applied');
+  const body = await res.json();
+  assert.equal(res.status, 200, JSON.stringify(body));
+  assert.deepEqual(body.block.card.result, { ok: true, written: ['STR-6-1'] });
+  const now = (await get('/api/refinery')).features.find((x) => x.n === 6);
+  assert.deepEqual(now.requirements.find((x) => x.id === 'STR-6-1').result.gaps, ['SWR-6-2']);
+  assert.equal(now.events.at(-1).what, 'STR-6-1 accepted with a gap: SWR-6-2 (proposed in Chat)');
+  assert.equal(now.stage, 'validate');
+});
+
 test('a stale card answers 409 with the reasons, stays proposed and changes nothing', async () => {
   const at = await seedCard();
   // The board moves on first: the need is agreed with a requirement of the person's own.
@@ -470,4 +487,44 @@ test('offline "with me": the developer\'s first question has a suggestion and wr
   assert.equal(existsSync(boardFile), false);
   const reply = await answered({ threadId: thread.id, cardId: questions[0].id }, 'service');
   assert.deepEqual(cardsOf(reply, 'refinery-change').map((b) => b.card.then), ['continue']);
+});
+
+// ---- offline: results proposed in Chat ----------------------------------------------------------------------
+
+async function sayOn(rfFeature, rfMode, text) {
+  const thread = await newThread();
+  const sent = await post(`/api/ask/threads/${thread.id}/messages`, { text, model: 'claude-opus-5-5', effort: 'high',
+    context: { view: 'refinery', rfFeature, rfTab: 'plan', rfMode } });
+  assert.ok(sent.ok, await sent.clone().text());
+  const reply = await waitFor(async () => (await snapshot(thread.id)).messages.find((m) => m.role === 'assistant' && m.status === 'done'));
+  return { threadId: thread.id, reply };
+}
+const feature = async (n) => (await get('/api/refinery')).features.find((f) => f.n === n);
+
+test('offline Check with Chat on #7: a record_result card; Apply records SWR-7-1 verified (proposed in Chat); the stage stays verify', async () => {
+  const { threadId, reply } = await sayOn(7, 'dev', DOORS.verify);
+  const [card] = cardsOf(reply, 'refinery-change');
+  assert.deepEqual(card?.card.changes.map((c) => [c.op, c.id, c.outcome]), [['record_result', 'SWR-7-1', 'passed']], JSON.stringify(reply.blocks));
+  assert.equal(existsSync(boardFile), false, 'a proposal writes nothing');
+  assert.equal((await act({ threadId, cardId: card.id }, 'applied')).status, 200);
+  const f = await feature(7);
+  assert.equal(f.requirements.find((r) => r.id === 'SWR-7-1').status, 'verified');
+  assert.equal(f.events.at(-1).what, 'SWR-7-1 verified (proposed in Chat)');
+  assert.equal(f.stage, 'verify');
+});
+
+test('offline Go through them in Chat on #6: a question first, nothing written; its answer gives an accept card with the gap warning; Apply stores gaps', async () => {
+  const { threadId, reply: asked } = await sayOn(6, 'po', DOORS.accept);
+  const [question] = cardsOf(asked, 'question');
+  assert.ok(question, JSON.stringify(asked.blocks));
+  assert.equal(cardsOf(asked, 'refinery-change').length, 0);
+  assert.equal(existsSync(boardFile), false, 'a question writes nothing');
+  const reply = await answered({ threadId, cardId: question.id }, question.card.options[0].id);
+  const [card] = cardsOf(reply, 'refinery-change');
+  assert.deepEqual(card?.card.warnings, ['SWR-6-2 is a recorded gap: accepting STR-6-1 accepts it.'], JSON.stringify(reply.blocks));
+  assert.equal(existsSync(boardFile), false);
+  assert.equal((await act({ threadId, cardId: card.id }, 'applied')).status, 200);
+  const f = await feature(6);
+  assert.deepEqual(f.requirements.find((r) => r.id === 'STR-6-1').result.gaps, ['SWR-6-2']);
+  assert.equal(f.stage, 'validate');
 });

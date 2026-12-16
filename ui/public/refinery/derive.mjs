@@ -68,12 +68,14 @@ export function proposalApplies(f, proposal) {
   return JSON.stringify(ids(result.changes)) === JSON.stringify(ids(proposal.changes));
 }
 
-/** What a proposal adds and changes, as the tree draws it. `edit_need`, `add_question` and `answer_question` are left out.
+/** What a proposal adds and changes, as the tree draws it, and the results it would record (by requirement id).
+ *  `edit_need`, `add_question` and `answer_question` are left out.
  *  Each addition keeps its `parents` (what it derives from, or the requirements a task satisfies) and the fields it holds. */
 export function proposedRows(f, proposal) {
   const added = {};
   const changed = {};
   const removed = {};
+  const results = {};
   const copy = (c, keys) => Object.fromEntries(keys.filter((k) => c[k] !== undefined).map((k) => [k, c[k]]));
   list(proposal?.changes).forEach((c, index) => {
     if (c.op === 'add_requirement') {
@@ -87,9 +89,11 @@ export function proposedRows(f, proposal) {
       changed[c.id] = { index, resolved: c.resolved || {}, text: Object.hasOwn(set, key) ? set[key] : null, before: Object.hasOwn(set, key) ? (c.before?.[key] ?? null) : null, set };
     } else if (c.op === 'remove_requirement') {
       removed[c.id] = { index, statement: c.before?.statement ?? '' };
+    } else if (c.op === 'record_result') {
+      results[c.id] = { index, outcome: c.outcome, evidence: c.evidence ?? '' };
     }
   });
-  return { added, changed, removed };
+  return { added, changed, removed, results };
 }
 
 // ---- levels, gates ----
@@ -140,7 +144,7 @@ export function gapsOf(f, mode) {
 
 // ---- a requirement row ----
 export { wasAgreed };
-const RESULT_TONES = Object.freeze({ todo: 'grey', passed: 'ok', accepted: 'ok', failed: 'red', rejected: 'red', gap: 'warn', again: 'warn' });
+export const RESULT_TONES = Object.freeze({ todo: 'grey', passed: 'ok', accepted: 'ok', failed: 'red', rejected: 'red', gap: 'warn', again: 'warn' });
 /** The result chip of a requirement (W13): `{ text, tone } | null`. Business requirements and rows too early for a result get none. */
 export function resultChip(f, r) {
   const owner = resultLevel(r);
@@ -239,8 +243,8 @@ const waiting = (t) => !!t.live?.waiting && taskState(t) === 'working';
 
 /** The whole tree of `f` for `mode`, before folding and filtering: `{ roots, group }` of nested nodes (T2, T6, T15). */
 function buildTree(f, mode, proposal) {
-  const { added, changed, removed } = proposedRows(f, proposal);
-  const reqItem = (r) => ({ id: r.id, level: r.level, raw: r, parents: list(r.derivesFrom), added: false, proposed: !!changed[r.id], removed: !!removed[r.id], text: changed[r.id]?.text ?? r.statement ?? '' });
+  const { added, changed, removed, results } = proposedRows(f, proposal);
+  const reqItem = (r) => ({ id: r.id, level: r.level, raw: r, parents: list(r.derivesFrom), added: false, proposed: !!changed[r.id] || !!results[r.id], removed: !!removed[r.id], text: changed[r.id]?.text ?? r.statement ?? '' });
   const reqs = live(f).map(reqItem);
   const addedReqs = Object.entries(added).filter(([k]) => k !== 'tasks').flatMap(([, v]) => v).map((a) => ({ id: a.id, level: a.level, raw: a, parents: a.parents, added: true, proposed: true, text: a.statement ?? '' }));
   const taskItem = (t) => ({ id: t.id, level: undefined, task: true, raw: t, parents: list(t.satisfies), added: false, proposed: !!changed[t.id], text: changed[t.id]?.text ?? t.title ?? '' });

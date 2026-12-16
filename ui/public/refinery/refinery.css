@@ -280,6 +280,7 @@ form.rf-project{display:grid;}
 .rf-result{display:flex;flex-direction:column;gap:6px;margin:0 0 12px;}
 .rf-result p{margin:0;overflow-wrap:anywhere;}
 .rf-result-evidence{font-size:var(--fs-body);}
+.rf-result-proposed{display:flex;flex-direction:column;gap:6px;padding:10px;border:1px solid var(--blue-line);border-radius:var(--r-ctrl);background:var(--blue-wash);}
 .rf-result-below{display:flex;flex-direction:column;gap:4px;}
 .rf-result-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:var(--fs-meta);}
 .rf-earlier{font-size:var(--fs-meta);}

@@ -366,3 +366,133 @@ test('a real card re-validates after editStoredChange, and checkStored notices a
   assert.deepEqual(checkStored(g, { ...stored, warnings: ['x'] }).reasons, ['What applying this would change is different now. Ask in Chat to propose it again.']);
   assert.deepEqual(splitStored({ changes: [{ op: 'answer_question', id: 'Q', text: 't', mode: 'dev', before: { answer: '' }, shown: { question: 'q' } }] }).raw.changes, [{ op: 'answer_question', id: 'Q', text: 't' }]);
 });
+
+// ---- record_result (Verify and Validate) ----
+const rr = (id, outcome, extra = {}) => ({ op: 'record_result', id, outcome, evidence: 'I read test/x.test.mjs.', ...extra });
+const RUN = { runId: 'run-abc', pipelineId: 'pipe-1', branch: 'worca-cc/x', status: 'done' };
+/** #7 (Verify) with a run on T-7-1 and, beside it, a second software requirement with a task of its own that has a run. */
+function card7() {
+  const f = structuredClone(card(7));
+  f.tasks[0].run = { ...RUN };
+  const other = { ...structuredClone(f.requirements.find((r) => r.id === 'SWR-7-1')), id: 'SWR-7-9' };
+  f.requirements.push(other);
+  f.tasks.push({ ...structuredClone(f.tasks[0]), id: 'T-7-9', satisfies: ['SWR-7-9'], run: { ...RUN, runId: 'run-other' } });
+  return f;
+}
+const on = (f, ...changes) => validateProposal(f, prop(f.n, ...changes));
+
+test('record_result: passed on SWR-7-1 in Verify is valid, its mode is dev, before is { version: 1, resultAt: \'\' }', () => {
+  const r = on(card(7), rr('SWR-7-1', 'passed'));
+  assert.deepEqual(r.errors, []);
+  assert.deepEqual(r.changes, [{ op: 'record_result', id: 'SWR-7-1', outcome: 'passed', evidence: 'I read test/x.test.mjs.', mode: 'dev', before: { version: 1, resultAt: '' } }]);
+  assert.deepEqual(r.warnings, []);
+});
+
+test('record_result: accepted on STR-6-1 in Validate is valid with blank evidence, its mode is po', () => {
+  const r = on(card(6), { op: 'record_result', id: 'STR-6-1', outcome: 'accepted' });
+  assert.deepEqual(r.errors, []);
+  assert.equal(r.changes[0].mode, 'po');
+  assert.equal(r.changes[0].evidence, '');
+});
+
+test('record_result: each refusal beside its twin, changed in one key', () => {
+  const dropped = card7();
+  dropped.requirements.find((r) => r.id === 'SWR-7-9').status = 'dropped';
+  const noRun = card7();
+  delete noRun.tasks[0].run;
+  const business = (f) => f.requirements.find((r) => r.level === 'business').id;
+  const cases = [
+    ['SWR in Validate', [{ ...card7(), stage: 'validate' }, rr('SWR-7-1', 'passed')], [card7(), rr('SWR-7-1', 'passed')], 'Change 1: Results on software requirements are recorded in Verify.'],
+    ['STR in Verify', [card7(), rr('STR-7-1', 'accepted')], [{ ...card7(), stage: 'validate' }, rr('STR-7-1', 'accepted')], 'Change 1: Results on stakeholder requirements are recorded in Validate.'],
+    ['accepted on SWR', [card7(), rr('SWR-7-1', 'accepted')], [card7(), rr('SWR-7-1', 'passed')], 'Change 1: The outcome must be one of: passed, failed, gap.'],
+    ['passed on STR', [{ ...card7(), stage: 'validate' }, rr('STR-7-1', 'passed')], [{ ...card7(), stage: 'validate' }, rr('STR-7-1', 'accepted')], 'Change 1: The outcome must be one of: accepted, rejected.'],
+    ...['passed', 'failed', 'gap'].map((o) => [`blank on ${o}`, [card7(), rr('SWR-7-1', o, { evidence: '   ' })], [card7(), rr('SWR-7-1', o)], 'Change 1: Say what you saw, in 1 to 1000 characters.']),
+    ['blank on rejected', [{ ...card7(), stage: 'validate' }, rr('STR-7-1', 'rejected', { evidence: '' })], [{ ...card7(), stage: 'validate' }, rr('STR-7-1', 'rejected')], 'Change 1: Say what you saw, in 1 to 1000 characters.'],
+    ['too long', [card7(), rr('SWR-7-1', 'passed', { evidence: 'x'.repeat(1001) })], [card7(), rr('SWR-7-1', 'passed', { evidence: ` ${'x'.repeat(1000)} ` })], 'Change 1: Say what you saw, in 1 to 1000 characters.'],
+    ['unknown id', [card7(), rr('SWR-7-77', 'passed')], [card7(), rr('SWR-7-1', 'passed')], 'Change 1: unknown requirement SWR-7-77.'],
+    ['business', [card7(), rr(business(card7()), 'passed')], [card7(), rr('SWR-7-1', 'passed')], 'Change 1: Business requirements get no result.'],
+    ['dropped', [dropped, rr('SWR-7-9', 'passed')], [card7(), rr('SWR-7-9', 'passed')], 'Change 1: SWR-7-9 is dropped.'],
+    ['task of another requirement', [card7(), rr('SWR-7-1', 'passed', { task: 'T-7-9' })], [card7(), rr('SWR-7-1', 'passed', { task: 'T-7-1' })], 'Change 1: T-7-9 is not a task below SWR-7-1.'],
+    ['task with no run', [noRun, rr('SWR-7-1', 'passed', { task: 'T-7-1' })], [card7(), rr('SWR-7-1', 'passed', { task: 'T-7-1' })], 'Change 1: T-7-1 has no run.'],
+    ['bad evidence type', [card7(), rr('SWR-7-1', 'passed', { evidence: 3 })], [card7(), rr('SWR-7-1', 'passed')], 'Change 1: evidence must be text.'],
+    ['bad outcome type', [card7(), rr('SWR-7-1', 3)], [card7(), rr('SWR-7-1', 'passed')], 'Change 1: outcome must be text.'],
+    ['bad id type', [card7(), rr(3, 'passed')], [card7(), rr('SWR-7-1', 'passed')], 'Change 1: id must name the requirement.'],
+    ['bad task type', [card7(), rr('SWR-7-1', 'passed', { task: 3 })], [card7(), rr('SWR-7-1', 'passed')], 'Change 1: task must name a task.'],
+  ];
+  for (const [name, [bf, bad], [gf, good], expected] of cases) {
+    assert.deepEqual(on(gf, good).errors, [], `${name}: twin validates`);
+    const r = on(bf, bad);
+    assert.equal(r.ok, false, name);
+    assert.deepEqual(r.errors, [expected], name);
+  }
+});
+
+test('record_result: the same id twice is refused', () => {
+  assert.deepEqual(on(card7(), rr('SWR-7-1', 'passed'), rr('SWR-7-9', 'passed')).errors, []);
+  assert.deepEqual(on(card7(), rr('SWR-7-1', 'passed'), rr('SWR-7-1', 'failed')).errors, ['Change 2: SWR-7-1 is named twice.']);
+});
+
+test('record_result: a PO accept card has mode po', () => {
+  assert.equal(changeMode({ op: 'record_result', id: 'STR-6-1' }), 'po');
+  assert.equal(changeMode({ op: 'record_result', id: 'SWR-6-1' }), 'dev');
+  assert.equal(changeMode({ op: 'record_result', id: 'SYR-6-1' }), 'dev');
+});
+
+test('record_result: accepting STR-6-1 warns about the recorded gap below it', () => {
+  const accept = { op: 'record_result', id: 'STR-6-1', outcome: 'accepted' };
+  assert.deepEqual(on(card(6), accept).warnings, ['SWR-6-2 is a recorded gap: accepting STR-6-1 accepts it.']);
+  assert.deepEqual(on(card(6), { op: 'record_result', id: 'STR-6-1', outcome: 'rejected', evidence: 'No.' }).warnings, []);
+  const two = structuredClone(card(6));
+  const gap = two.requirements.find((r) => r.id === 'SWR-6-2');
+  two.requirements.push({ ...structuredClone(gap), id: 'SWR-6-3' });
+  assert.deepEqual(on(two, accept).warnings, ['SWR-6-2, SWR-6-3 are recorded gaps: accepting STR-6-1 accepts them.']);
+});
+
+test('record_result: next holds the result with at null, by, method, version, task and run copied from the task', () => {
+  const f = card7();
+  const r = validateProposal(f, prop(7, rr('SWR-7-1', 'passed', { task: 'T-7-1' })), { who: (m) => `x-${m}` });
+  const row = r.next.requirements.find((x) => x.id === 'SWR-7-1');
+  assert.deepEqual(row.result, { outcome: 'passed', evidence: 'I read test/x.test.mjs.', method: row.method, version: 1, by: 'x-dev', at: null, task: 'T-7-1',
+    run: { runId: 'run-abc', pipelineId: 'pipe-1', branch: 'worca-cc/x' } });
+  assert.equal(row.status, 'verified');
+  assert.equal(f.requirements.find((x) => x.id === 'SWR-7-1').result, undefined, 'the input card is untouched');
+  const po = validateProposal(card(6), prop(6, { op: 'record_result', id: 'STR-6-1', outcome: 'accepted' }), { who: (m) => `x-${m}` });
+  assert.deepEqual(po.next.requirements.find((x) => x.id === 'STR-6-1').result, { outcome: 'accepted', evidence: '', version: card(6).requirements.find((x) => x.id === 'STR-6-1').version, by: 'x-po', at: null, gaps: ['SWR-6-2'] });
+});
+
+test('record_result: on a done card the proposal is refused as today', () => {
+  assert.deepEqual(on(card(5), rr('SWR-5-1', 'passed')).errors, ['Card #5 is done. A change to an accepted feature is a new need.']);
+});
+
+test('staleChanges: record_result is stale when the version moved, when a result was recorded since, and not when unchanged', () => {
+  const f = card(7);
+  const stored = previewProposal(f, on(f, rr('SWR-7-1', 'passed')));
+  const { raw, befores } = splitStored(stored);
+  assert.deepEqual(staleChanges(f, raw.changes, befores), []);
+  const moved = structuredClone(f);
+  moved.requirements.find((r) => r.id === 'SWR-7-1').version = 2;
+  assert.deepEqual(staleChanges(moved, raw.changes, befores), ['SWR-7-1']);
+  const recorded = structuredClone(f);
+  recorded.requirements.find((r) => r.id === 'SWR-7-1').result = { outcome: 'failed', evidence: 'No.', version: 1, at: '2026-12-10T10:00:00.000Z' };
+  assert.deepEqual(staleChanges(recorded, raw.changes, befores), ['SWR-7-1']);
+});
+
+test('record_result: splitStored gives back exactly the input keys, and they validate again', () => {
+  const f = card7();
+  const input = rr('SWR-7-1', 'passed', { task: 'T-7-1' });
+  const stored = previewProposal(f, on(f, input));
+  const { raw } = splitStored(stored);
+  assert.deepEqual(raw.changes, [input]);
+  assert.equal(normalizeProposal(raw).ok, true);
+});
+
+test('checkStored: an accept whose gaps below changed since the proposal is refused', () => {
+  const f = card(6);
+  const stored = previewProposal(f, on(f, { op: 'record_result', id: 'STR-6-1', outcome: 'accepted' }));
+  assert.deepEqual(checkStored(f, stored).reasons, []);
+  const moved = structuredClone(f);
+  const swr = moved.requirements.find((r) => r.id === 'SWR-6-1');
+  swr.result = { ...swr.result, outcome: 'gap', evidence: 'Not tried.', at: '2026-12-11T10:00:00.000Z' };
+  swr.status = 'agreed';
+  assert.deepEqual(checkStored(moved, stored).reasons, ['What applying this would change is different now. Ask in Chat to propose it again.']);
+});
