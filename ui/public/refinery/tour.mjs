@@ -101,14 +101,21 @@ export function mountRefineryTour({ doc, onLeave, session, data, script }) {
     return [...ui.messages.children].find((el) => el.dataset.tourBlock === lit.chat) || null;
   }
 
-  /** Outline the step's one thing and bring it into sight. Also after the page repainted itself and drew it anew. */
+  /** What the page shows: feature, tab, row and mode. */
+  const place = () => JSON.stringify(ui.view.context());
+
+  /**
+   * Outline the step's one thing and bring it into sight. Also after the page repainted itself and drew it anew: not
+   * while the person looks at something else (another row can have a button of the same name), and without moving the
+   * page under somebody who has clicked in it.
+   */
   function light() {
-    if (!ui || ui.root.querySelector('.rf-tour-lit')) return;
+    if (!ui || ui.root.querySelector('.rf-tour-lit') || (ui.looked && place() !== ui.place)) return;
     const step = STEPS[index];
     const el = findLit(step.lit);
     if (!el) return;
     el.classList.add('rf-tour-lit');
-    if (!step.at.textAt && typeof el.scrollIntoView === 'function') {
+    if (!ui.looked && !step.at.textAt && typeof el.scrollIntoView === 'function') {
       el.scrollIntoView({ block: 'nearest', behavior: win.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
     }
   }
@@ -145,6 +152,8 @@ export function mountRefineryTour({ doc, onLeave, session, data, script }) {
       for (const d of ui.stage.querySelectorAll('details[data-key]')) if (d.dataset.key === key) d.open = true;
     }
     for (const el of ui.root.querySelectorAll('.rf-tour-lit')) el.classList.remove('rf-tour-lit');
+    ui.looked = false;
+    ui.place = place();
     light();
     if (at.textAt) scrollToText(at.textAt);
     ui.count.textContent = `Step ${index + 1} of ${STEPS.length}`;
@@ -175,6 +184,7 @@ export function mountRefineryTour({ doc, onLeave, session, data, script }) {
 
   /** A link, and a button of an example Chat card, only say the line (the capture phase: their own handler never runs). */
   function onClick(e) {
+    if (ui.stage.contains(e.target)) ui.looked = true;
     const el = e.target.closest?.('a[href], button, summary');
     if (!el || (!el.matches('a[href]') && !ui.messages.contains(el))) return;
     e.preventDefault();
@@ -218,7 +228,7 @@ export function mountRefineryTour({ doc, onLeave, session, data, script }) {
     for (const el of inerted) el.setAttribute('inert', '');
     doc.body.append(root);
     const events = new win.EventTarget();
-    ui = { root, main, stage, chat, messages, count, chapters, title, text, said, back, next, events, inerted, view: null, watch: null };
+    ui = { root, main, stage, chat, messages, count, chapters, title, text, said, back, next, events, inerted, view: null, watch: null, looked: false, place: '' };
     ui.view = mountRefineryView({ doc, host: stage, storage: memoryStorage(), events, fetchImpl,
       route: (p) => void ui?.view.show(p), openChat: () => say(TOUR_REFUSAL) });
     ui.watch = new win.MutationObserver(light);   // the page rebuilds itself (a resize, a look around): the outline follows

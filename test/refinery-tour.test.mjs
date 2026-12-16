@@ -194,6 +194,19 @@ test('the lit mark comes back when the page repaints itself', async () => {
   p.tour.close();
 });
 
+test('the outline stays off a look-alike button on another row, and comes back with the step\'s own row', async () => {
+  const p = mount({ at: 19 });
+  const row = (id) => p.qa('.rf-tour-stage .rf-tree [data-row]').find((x) => x.dataset.row === id);
+  row('SWR-16-2').click();
+  await ticks();
+  assert.ok(p.button('Passed', '.rf-tour-stage'), 'the other row has the same button');
+  assert.equal(p.qa('.rf-tour-lit').length, 0);
+  row('SWR-16-1').click();
+  await ticks();
+  assert.equal(p.q('.rf-tour-lit')?.textContent.trim(), 'Passed');
+  p.tour.close();
+});
+
 test('a write, a door, a Chat card\'s button and a link change nothing and say so', async () => {
   const p = mount({ at: 8 });
   const said = () => p.q('.rf-tour-said').textContent;
@@ -439,5 +452,12 @@ test('app.js routes to the walkthrough and loads it only then', () => {
   assert.match(app, /if \(name === 'refinery'\) \{ if \(param === 'tour'\) void openTour\(\); else \{ void refineryView\.show\(param\); closeTour\(\); \} \}/);
   assert.match(app, /else \{ refineryView\.leave\(\); closeTour\(\); \}/);
   assert.match(app, /onFlagChange\('refinery', \(on\) => \{ if \(!on\) \{ closeTour\(\);/);
+  assert.match(app, /title: 'The walkthrough could not load'[^\n]*\n\s*location\.hash = '#refinery';/);
   assert.match(app, /onTour: \(\) => \{ try \{ sessionStorage\.removeItem\('worca\.refinery\.tourStep'\);/);
+});
+
+test('narrow: the stage makes room for the chat with a margin, which the heavier rules of refinery.css do not set', () => {
+  const css = readFileSync(new URL('../ui/public/refinery/tour.css', import.meta.url), 'utf8');
+  const rules = [...css.matchAll(/\.has-chat>\.rf-tour-stage\{([^}]*)\}/g)].map((m) => m[1]);
+  assert.deepEqual(rules, ['margin-right:min(380px,60%);', 'margin-right:0;']);
 });

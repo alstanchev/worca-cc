@@ -99,10 +99,10 @@ export async function buildTour() {
     };
     const run = (i, whileRunning) => {
       const id = `T-${n}-${i}`;
-      const runId = `run-${id}`;
+      const runId = `4e7c10a${i}`;   // the page shows the first eight characters
       const from = sourceOf(feature(), id).sourceBranch;
       at(() => store.recordStart(n, id, { runId, status: 'starting', workflowId: 'wf_default', sourceBranch: from, startedBy: DEV.who, startedAt: new Date().toISOString() }, { who: DEV.who }));
-      news(id, runId, { status: 'running', pipelineId: `pipeline-${id.toLowerCase()}`, branch: `worca/${id.toLowerCase()}-${BRANCHES[i - 1]}` });
+      news(id, runId, { status: 'running', pipelineId: runId, branch: `worca/${id.toLowerCase()}-${BRANCHES[i - 1]}` });
       whileRunning?.();
       news(id, runId, { status: 'done' });
     };
@@ -129,6 +129,7 @@ export async function buildTour() {
     gate('create-tasks', DEV);
     at(() => store.setProject(n, { project: 'web-shop', startBranch: 'main', ...DEV }, { lookup: (k) => (k === 'web-shop' ? { key: 'web-shop', name: 'web-shop', vcs: 'git' } : null) }));
     frame('build');
+    at(() => store.setAuto(n, { on: true, actor: null, ...DEV }));
     run(1, () => frame('running'));
     run(2);
     run(3);

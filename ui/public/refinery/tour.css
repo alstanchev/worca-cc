@@ -10,7 +10,7 @@
 .rf-tour-block{display:flex;flex-direction:column;min-width:0;border-radius:var(--r-sm);}
 .rf-tour-block>*{min-width:0;}
 .rf-tour-lit{outline:3px solid var(--blue);outline-offset:2px;scroll-margin:16px;}
-.rf-tour-stage :is(.rf-board,.rf-tree,pre.rf-doc).rf-tour-lit{outline-offset:-3px;}
+.rf-tour-stage :is(.rf-board,.rf-bcard,.rf-tree,pre.rf-doc).rf-tour-lit{outline-offset:-3px;}
 .rf-tour-bar{flex:none;display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px 24px;padding:12px 20px;background:var(--panel);border-top:1px solid var(--line);}
 .rf-tour-where{display:flex;flex-direction:column;align-items:flex-start;gap:6px;min-width:0;}
 .rf-tour-label{padding:2px 8px;border-radius:var(--r-xs);background:var(--amber-bg);color:var(--amber-ink-strong);font-size:var(--fs-caption);font-weight:600;}
@@ -27,14 +27,15 @@
 @media (max-width:1099px){
   .rf-tour-main.has-chat{grid-template-columns:minmax(0,1fr);}
   .rf-tour-main.has-chat>.rf-tour-chat{position:absolute;z-index:2;top:0;bottom:0;right:0;width:min(380px,60%);}
-  .rf-tour-main.has-chat>.rf-tour-stage{padding-right:min(380px,60%);}
+  /* A margin, not a padding: the stage's padding and flex come from refinery.css with the weight of #refinery-host, and win here. */
+  .rf-tour-main.has-chat>.rf-tour-stage{margin-right:min(380px,60%);}
   .rf-tour-bar{grid-template-columns:minmax(0,1fr) auto;}
   .rf-tour-say{grid-column:1 / -1;grid-row:1;}
 }
 @media (max-width:720px){
   .rf-tour-main.has-chat{display:flex;flex-direction:column;}
-  .rf-tour-main.has-chat>.rf-tour-chat{position:static;order:-1;flex:0 1 auto;width:auto;max-height:45%;border-inline-start:0;border-bottom:1px solid var(--line);}
-  .rf-tour-main.has-chat>.rf-tour-stage{flex:1 1 0;padding-right:0;}
+  .rf-tour-main.has-chat>.rf-tour-chat{position:static;order:-1;flex:none;width:auto;max-height:45%;border-inline-start:0;border-bottom:1px solid var(--line);}
+  .rf-tour-main.has-chat>.rf-tour-stage{margin-right:0;}
   .rf-tour-bar{grid-template-columns:minmax(0,1fr);gap:8px;padding:10px 12px;}
   .rf-tour-where{flex-direction:row;flex-wrap:wrap;align-items:center;}
   .rf-tour-controls{justify-content:flex-start;}

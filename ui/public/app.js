@@ -36492,6 +36492,10 @@ async function openTour() {
   try { loaded = await tourLoad; } catch (err) {
     tourLoad = null;   // the next try asks again
     console.error('The Refinery walkthrough could not load', err);
+    if (location.hash === '#refinery/tour') {
+      notify({ tone: 'err', title: 'The walkthrough could not load', detail: 'Try again, or reload the page.' });
+      location.hash = '#refinery';
+    }
     return;
   }
   if (tour || location.hash !== '#refinery/tour' || !flagOn('refinery')) return;   // the person has moved on while it loaded
