@@ -108,16 +108,19 @@ stakeholder one.
 ## The walkthrough
 
 **Walkthrough**, in the board's head (also on an empty board), opens `#refinery/walkthrough`: one need is taken to an
-accepted feature by pressing Refinery's own buttons. The page is dimmed and one button is lit, the forms are already
-filled in, and the light moves to the next button after each press. Nothing else can be pressed. **Leave**, Esc, the
-browser's Back or any other page of Worca ends it; a reload starts it again from the first step.
+accepted feature by pressing Refinery's own buttons. The button to press next has a blue ring with one line about it, the
+forms are already filled in, and what the last press did is marked in green. After an **Apply** in Chat the added rows
+are marked in the tree and pressing one opens it, so what was added is read before the path goes on. The page is not
+dimmed and can be scrolled, but nothing else can be pressed. **Back** returns to the step before as it was; **Leave**,
+Esc, the browser's Back or any other page of Worca ends it; a reload starts it again from the first step.
 
 It is a practice board. A second Refinery page is mounted with its own data source, storage and event target, Chat is
 played with the real Chat cards, and the run is played too, so nothing reaches the server, a model or a run, and the
 person's board, mode, layout and unsaved typing stay as they are. While it is open the Chat beside the page is hidden.
 
 - `ui/public/refinery/walkthrough.mjs` mounts it (loaded with `import()` the first time it opens);
-  `walkthrough-steps.mjs` is the path as data; the light is the `cutout` mode of `ui/public/guide-spot.mjs`.
+  `walkthrough-steps.mjs` is the path as data, with what each step marks (`shows`); the ring is the `exclusive` mode of
+  `ui/public/guide-spot.mjs`.
 - `ui/public/refinery/walkthrough-data.mjs` holds the board after every write, produced by the real store. After a
   change to the store or to the stored shapes build it again: `node tools/build-refinery-walkthrough.mjs`
   (`--check` only compares). `test/refinery-walkthrough-data.test.mjs` fails until it is rebuilt.

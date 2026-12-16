@@ -34,9 +34,9 @@
 .guide-balloon.above::before{top:auto;bottom:-6px;transform:rotate(225deg);}
 /* Pinned inside the viewport over a target taller than it: no edge to point at. */
 .guide-balloon.pinned::before{display:none;}
-.guide-skip{background:none;border:0;padding:0;font:inherit;font-size:12px;color:var(--ink-2);cursor:pointer;
+:is(.guide-skip,.guide-back){background:none;border:0;padding:0;font:inherit;font-size:12px;color:var(--ink-2);cursor:pointer;
   text-decoration:underline;text-underline-offset:3px;}
-.guide-skip:hover{color:var(--ink);}
+:is(.guide-skip,.guide-back):hover{color:var(--ink);}
 /* Next (an explanation hop, or a control whose state is already right) sits beside Skip. */
 .guide-actions{display:flex;align-items:center;gap:14px;}
 .guide-ring[hidden],.guide-balloon[hidden]{display:none;}
@@ -53,11 +53,11 @@
   35%{transform:translateY(-6px);}
   70%{transform:translateY(2px);}
 }
-/* `cutout`: the dim is four panels around the lit control, so nothing has to be raised. Toasts paint above the dim
-   (z 71) and could lie over the lit control, so they wait until the guide is gone. */
-.guide-layer.cutout .guide-cut{position:fixed;z-index:44;background:var(--scrim);}
-body:has(.guide-layer.cutout) .toasts{visibility:hidden;}
-.guide-layer.cutout .guide-balloon.left::before{top:calc(50% - 5px);left:auto;right:-6px;transform:rotate(135deg);}
+/* `exclusive`: no dim, the page stays readable. Toasts paint above it (z 71) and could lie over the lit control, so they
+   wait until the guide is gone. */
+body:has(.guide-layer.exclusive) .toasts{visibility:hidden;}
+.guide-layer.exclusive .guide-balloon.left::before{top:calc(50% - 5px);left:auto;right:-6px;transform:rotate(135deg);}
+.guide-back[hidden]{display:none;}
 .guide-layer.pointer .guide-ring{z-index:72;}
 .guide-layer.pointer .guide-balloon{z-index:73;}
 

@@ -2,7 +2,7 @@
 // tools/verify-refinery-walkthrough-cdp.mjs — headless-Chrome proof of the Refinery walkthrough. It starts its own server
 // (a fresh HOME and WORCA_HOME, its own port, one seeded Refinery card; never port 4317 or ~/.worca-cc), turns the refinery
 // flag on and presses the whole path with real mouse clicks at the lit button's place: 1440x900 light and dark, 1280x720
-// and 1000x800. At every step it measures the lit button, the balloon and the dim and takes a picture. Then it leaves by
+// and 1000x800. At every step it measures the lit button, the balloon and the marks and takes a picture. Then it leaves by
 // every exit, at a page step and at a chat step, and compares the server's board file with the one it started from.
 // NOT part of `npm test`: it needs Chrome. Run: node tools/verify-refinery-walkthrough-cdp.mjs   (CHROME_BIN, SHOTS_DIR optional)
 import { spawn } from 'node:child_process';
@@ -15,6 +15,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
 import { seedFeatures } from '../src/core/refinery/seed.mjs';
+import { STEPS } from '../ui/public/refinery/walkthrough-steps.mjs';
 
 const CHROME_PATHS = ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium-browser', '/usr/bin/chromium'];
 const CHROME = process.env.CHROME_BIN || CHROME_PATHS.find((p) => existsSync(p)) || CHROME_PATHS[0];
@@ -37,46 +38,18 @@ const freePort = () => new Promise((res, rej) => { const s = createServer(); s.l
 const md5 = (buf) => createHash('md5').update(buf).digest('hex');
 
 // The path: what is lit, and what the balloon says.
-const PATH = [
-  ['New need', 'Start here. This is a practice board: nothing is saved.'],
-  ['Add and interview', 'You say what is needed. Chat asks the rest.'],
-  ['Answer', 'Chat asks and suggests an answer.'],
-  ['Apply', 'Chat writes the requirement. You decide.'],
-  ['Agree stakeholder requirements', 'Every check passes, so the PO can agree.'],
-  ['Developer', 'Now the developer takes over.'],
-  ['Pick up', 'Pick up the feature.'],
-  ['Derive in Chat', 'Let Chat derive what has to be built.'],
-  ['Apply', 'One system and one software requirement.'],
-  ['Agree software requirements', 'Each one traces back to the need.'],
-  ['Draft in Chat', 'Let Chat plan the work.'],
-  ['Apply', 'One task covers it.'],
-  ['Save', 'Choose where it is built.'],
-  ['Create tasks', 'The plan is complete.'],
-  ['Go to T-1-1', 'Open the task.'],
-  ['Start work', 'Hand it to Worca.'],
-  ['Start', 'Worca gets the requirement with the task.'],
-  ['Work is done', 'The task is built.'],
-  ['Go to SYR-1-1', 'Now check what was built.'],
-  ['Passed', 'Write down what you saw.'],
-  ['Go to SWR-1-1', 'And the next one.'],
-  ['Passed', 'This one works too.'],
-  ['Verification done', 'Both are verified.'],
-  ['PO', 'Back to the PO.'],
-  ['Go to STR-1-1', 'Is it what you asked for?'],
-  ['Accept', 'Yes, it is.'],
-  ['Accept feature', 'Accept the feature.'],
-];
+const PATH = STEPS.map((x) => [x.lit, x.line]);
 /** The fields a step shows filled in: the balloon must not lie over them. */
 const FILLED = {
   2: ['.rf-newneed [name=title]', '.rf-newneed [name=need]'],
   3: ['.rf-wt-chat .chat-q-input'],
   4: ['.rf-wt-chat .ask-rfcard-changes'],
-  9: ['.rf-wt-chat .ask-rfcard-changes'],
-  12: ['.rf-wt-chat .ask-rfcard-changes'],
-  13: ['#refinery-walkthrough form.rf-project select', '#refinery-walkthrough form.rf-project [name=startBranch]'],
-  20: ['#refinery-walkthrough .rf-item [name=evidence]'],
-  22: ['#refinery-walkthrough .rf-item [name=evidence]'],
+  10: ['.rf-wt-chat .ask-rfcard-changes'],
+  16: ['.rf-wt-chat .ask-rfcard-changes'],
+  14: ['#refinery-walkthrough form.rf-project select', '#refinery-walkthrough form.rf-project [name=startBranch]'],
+  24: ['#refinery-walkthrough .rf-item [name=evidence]'],
   26: ['#refinery-walkthrough .rf-item [name=evidence]'],
+  30: ['#refinery-walkthrough .rf-item [name=evidence]'],
 };
 
 scratch = process.env.SHOTS_DIR || await mkdtemp(path.join(tmpdir(), 'worca-rf-walkthrough-'));
@@ -164,18 +137,6 @@ function decodePng(buf) {
   }
   return { w, h, lum: (x, y) => { const i = y * stride + x * bpp; return 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]; } };
 }
-/** The brightest `size`-px block's mean luminance, over the blocks `keep` accepts. */
-function brightest(img, size, keep) {
-  let best = { v: -1, x: 0, y: 0 };
-  for (let y = 0; y + size <= img.h; y += size) for (let x = 0; x + size <= img.w; x += size) {
-    if (!keep({ left: x, top: y, right: x + size, bottom: y + size })) continue;
-    let sum = 0;
-    for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) sum += img.lum(x + i, y + j);
-    const v = sum / (size * size);
-    if (v > best.v) best = { v, x, y };
-  }
-  return best;
-}
 const overlap = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 const inside = (a, b) => a.left >= b.left && a.right <= b.right && a.top >= b.top && a.bottom <= b.bottom;
 const grow = (r, by) => ({ left: r.left - by, top: r.top - by, right: r.right + by, bottom: r.bottom + by });
@@ -190,7 +151,7 @@ async function key(k, code, text) {
   await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: k, windowsVirtualKeyCode: code });
 }
 const rectOf = (expr) => ev(`(() => { const e = ${expr}; if (!e) return null; const r = e.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; })()`);
-const litIs = (i) => `document.querySelector('.guide-text')?.textContent === ${JSON.stringify(PATH[i][1])} && document.querySelector('.guide-ring:not([hidden])') && document.activeElement?.textContent.trim() === ${JSON.stringify(PATH[i][0])}`;
+const litIs = (i) => `document.querySelector('.guide-text')?.textContent === ${JSON.stringify(PATH[i][1])} && document.querySelector('.guide-ring:not([hidden])') && (document.activeElement?.dataset.row || document.activeElement?.textContent.trim()) === ${JSON.stringify(PATH[i][0])}`;
 async function at(i) {
   await waitFor(`!!(${litIs(i)})`, `step ${i + 1} (${PATH[i][0]})`);
   await sleep(450);   // the Chat card's entrance and the ring's placement
@@ -222,6 +183,7 @@ async function shot(name) {
   return decodePng(buf);
 }
 
+let plain = 0;   // the board's background, without the walkthrough
 async function measure(tag, i, vw, vh) {
   const n = i + 1; const name = `${tag}-${String(n).padStart(2, '0')}`;
   const lit = await rectOf('document.activeElement');
@@ -237,11 +199,11 @@ async function measure(tag, i, vw, vh) {
   check(onTop, `${name}: nothing lies over the button`);
   check(await ev(`!document.querySelector('#refinery-walkthrough .rf-msg')?.textContent`), `${name}: no error line`);
   const img = await shot(name);
-  const hole = grow(lit, 6);
-  const litBest = brightest(img, 4, (b) => inside(b, hole));
-  const ring = grow(lit, 24);   // the ring and its halo
-  const restBest = brightest(img, 12, (b) => !overlap(b, ring) && !overlap(b, grow(balloon, 16)));
-  check(litBest.v > restBest.v, `${name}: nothing outside the light is as bright`, `lit ${litBest.v.toFixed(0)}, outside ${restBest.v.toFixed(0)} at ${restBest.x},${restBest.y}`);
+  // No dim: a blank part of the page is as bright (or dark) as on the board without the walkthrough.
+  check(Math.abs(img.lum(vw - 4, vh - 4) - plain) < 3 || await ev(`!document.querySelector('.rf-wt-chat').hidden`), `${name}: the page is not dimmed`, `${img.lum(vw - 4, vh - 4).toFixed(0)}, without ${plain.toFixed(0)}`);
+  const marks = await ev(`[...document.querySelectorAll('.rf-wt-new')].map((e) => { const r = e.getBoundingClientRect(); return { what: e.dataset.row || e.className, left: r.left, top: r.top, right: r.right, bottom: r.bottom }; })`);
+  check(i === 0 ? marks.length === 0 : marks.length > 0, `${name}: what the last press did is marked`, String(marks.length));
+  if (marks.length) check(marks.some((m) => m.top > 48 && m.top < vh - 20), `${name}: a mark is in view`, JSON.stringify(marks));
 }
 
 async function shutOut(name) {
@@ -250,11 +212,11 @@ async function shutOut(name) {
   await click(8, 300);                                  // Worca's sidebar
   await click(Math.min(lit.right + 60, 900), 8);        // Worca's header
   await click(lit.left - 40 > 0 ? lit.left - 40 : lit.right + 40, lit.bottom + 120);   // the page
-  await key('Tab', 9); await key('Tab', 9);
+  await key('Tab', 9); await key('Tab', 9); await key('Tab', 9);   // the button, Back, Leave
   await key('x', 88, 'x'); await key('/', 191, '/');
   await sleep(300);
   check(await picture() === before, `${name}: a click beside the button, Tab and typing change nothing`);
-  check(await ev(`!!(document.activeElement?.closest('#refinery-walkthrough'))`), `${name}: the focus is still on the lit button after two Tabs`);
+  check(await ev(`!!(document.activeElement?.closest('#refinery-walkthrough'))`), `${name}: the focus is still on the lit button after a round of Tabs`);
 }
 
 await view(1440, 900, 'light');
@@ -273,24 +235,36 @@ for (const [tag, vw, vh, scheme] of RUNS) {
   if (only && !only.split(',').includes(tag)) continue;
   log(`---- ${tag}`);
   await view(vw, vh, scheme);
+  await ev(`location.hash = '#refinery'; 0`);
+  await waitFor(`!!document.querySelector('#refinery-host .rf-wt-open')`, 'the board');
+  await sleep(500);
+  plain = decodePng(Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' }, 60000)).data, 'base64')).lum(vw - 4, vh - 4);
   await start();
   for (let i = 0; i < PATH.length; i++) {
     await at(i);
     await measure(tag, i, vw, vh);
     if (i === 3 || i === 4) await shutOut(`${tag}-${String(i + 1).padStart(2, '0')}`);
+    if ([4, 11, 24].includes(i)) {   // Back and forth again, with the mouse
+      const b = await rectOf(`document.querySelector('.guide-back')`);
+      await click((b.left + b.right) / 2, (b.top + b.bottom) / 2);
+      await at(i - 1);
+      check(true, `${tag}-${String(i + 1).padStart(2, '0')}: Back lights the step before`);
+      await pressLit();
+      await at(i);
+    }
     await pressLit();
-    if (i === 16) {
+    if (STEPS[i].run) {
       await waitFor(`document.querySelector('.guide-text')?.textContent === 'Worca is building it.'`, 'the run line');
       check(await ev(`document.querySelector('.guide-ring').hidden`), `${tag}: nothing is lit while the run plays`);
       await sleep(300);
-      await shot(`${tag}-17b-running`);
+      await shot(`${tag}-21b-running`);
     }
   }
   await waitFor(`document.activeElement?.textContent === 'Open my board'`, 'the end card');
   await sleep(450);
   check(await ev(`document.querySelector('.rf-wt-end')?.textContent.includes('Done. One need, built and accepted.')`), `${tag}: the end card says it is done`);
-  check(await ev(`document.querySelector('.guide-balloon').hidden`), `${tag}: no balloon at the end`);
-  await shot(`${tag}-28-end`);
+  check(await ev(`!document.querySelector('.guide-back').hidden`), `${tag}: Back is there at the end`);
+  await shot(`${tag}-32-end`);
   await pressLit();
   await waitFor(`location.hash === '#refinery' && !document.querySelector('#refinery-walkthrough') && !document.querySelector('.guide-layer')`, 'the board again');
   check(true, `${tag}: Open my board ends it on the person's own board`);

@@ -10,6 +10,12 @@
 /* Room under the lit button for its line: above the button is what was filled in. */
 #refinery-walkthrough .rf-wt-chat{padding-bottom:130px;scroll-padding-bottom:130px;}
 #refinery-walkthrough .rf-wt-chat .ask-msg-user{display:flex;justify-content:flex-end;}
+/* What the last press did. Green: the ring around the next button is blue. */
+#refinery-walkthrough .rf-wt-new{outline:2px solid var(--green);outline-offset:-1px;border-radius:var(--r-sm);}
+#refinery-walkthrough .rf-wt-new.rf-pick{background:var(--green-bg);}
+/* No box of their own: the line keeps clear of the text. */
+#refinery-walkthrough .rf-wt-new.rf-title,#refinery-walkthrough .rf-wt-new.chat-q,#refinery-walkthrough .rf-wt-new.rf-startform,#refinery-walkthrough .rf-result form.rf-wt-new{outline-offset:5px;}
+#refinery-walkthrough .rf-wt-new.rf-stage,#refinery-walkthrough .rf-wt-new.rf-result-evidence{background:var(--green-bg);box-shadow:0 0 0 3px var(--green-bg);outline-offset:2px;}
 #refinery-walkthrough .rf-wt-end{position:absolute;left:50%;top:40%;transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;gap:14px;
   padding:22px 26px;background:var(--panel);border:1px solid var(--line-2);border-radius:var(--r-card);box-shadow:var(--shadow-pop);text-align:center;}
 #refinery-walkthrough .rf-wt-end-text{margin:0;color:var(--ink);font-size:13px;}

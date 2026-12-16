@@ -1,5 +1,5 @@
 // ui/public/refinery/walkthrough.mjs — the Refinery walkthrough (#refinery/walkthrough): a second Refinery page on a
-// practice board, dimmed except for the one button to press next. The page is Refinery's own, with its own data source,
+// practice board with a ring around the one button to press next, and what the last press did marked. The page is Refinery's own, with its own data source,
 // storage and event target: a write is answered with a state the real store produced at build time
 // (walkthrough-data.mjs), Chat is played with the real Chat cards, and nothing leaves this module. Loaded with import()
 // the first time it opens. Nothing here runs at load time.
@@ -10,7 +10,7 @@ import { createGuideSpot } from '../guide-spot.mjs';
 import { buildRefineryCard } from './chat-card.mjs';
 import { mountRefineryView } from './view.mjs';
 import { WALKTHROUGH_DATA } from './walkthrough-data.mjs';
-import { END, FILLS, RUN_LINE, STEPS } from './walkthrough-steps.mjs';
+import { END, FILLS, RUN, STEPS } from './walkthrough-steps.mjs';
 
 /** What moves the practice board, in the order of the path: a write of the page, or an Apply of a Chat card. */
 const MOVES = Object.freeze([
@@ -20,8 +20,8 @@ const MOVES = Object.freeze([
   { board: 'software', method: 'POST', path: '/api/refinery/features/1/gates/pick-up' },
   { board: 'derived', card: 'derive' },
   { board: 'plan', method: 'POST', path: '/api/refinery/features/1/gates/agree-software' },
-  { board: 'tasked', card: 'tasks' },
   { board: 'project', method: 'PUT', path: '/api/refinery/features/1/project' },
+  { board: 'tasked', card: 'tasks' },
   { board: 'build', method: 'POST', path: '/api/refinery/features/1/gates/create-tasks' },
   { board: 'running', method: 'POST', path: '/api/refinery/features/1/tasks/T-1-1/start' },
   { board: 'built' },   // the played run ends
@@ -40,7 +40,7 @@ const DRAFTS_KEY = 'worca.refinery.drafts';
 
 function memoryStorage(entries) {
   const map = new Map(Object.entries(entries));
-  return { getItem: (k) => (map.has(k) ? map.get(k) : null), setItem: (k, v) => { map.set(k, String(v)); }, removeItem: (k) => { map.delete(k); } };
+  return { entries: () => Object.fromEntries(map), getItem: (k) => (map.has(k) ? map.get(k) : null), setItem: (k, v) => { map.set(k, String(v)); }, removeItem: (k) => { map.delete(k); } };
 }
 
 /**
@@ -65,6 +65,8 @@ export function mountRefineryWalkthrough({ doc, win = doc.defaultView, section, 
   let running = false;   // the played run has begun and not ended
   let ran = false;       // the played run is over
   let disposers = [];
+  let storage = null;
+  let past = [];         // how everything was when each step's button was pressed: Back returns to it
 
   const at = (key) => MOVES.findIndex((m) => m.board === key) < move;
   const w = { get stage() { return stage; }, get chat() { return chat; }, get talk() { return talk; }, at };
@@ -117,8 +119,11 @@ export function mountRefineryWalkthrough({ doc, win = doc.defaultView, section, 
     return el;
   }
   let said = '';   // the person's message of the door that is open
+  let taken = false;   // its proposal is applied
   function drawChat(answered, applied) {
     disposeCards();
+    taken = applied;
+    if (!talk) { chat.replaceChildren(); return; }
     const parts = [says(said)];
     if (talk === 'question' || talk === 'interview') {
       parts.push(built(buildQuestionCard, questionBlock(answered)));
@@ -132,6 +137,7 @@ export function mountRefineryWalkthrough({ doc, win = doc.defaultView, section, 
     if (!next) return;
     talk = next;
     said = o.text;
+    answerText = '';
     drawChat('', false);
     later();
   }
@@ -159,11 +165,24 @@ export function mountRefineryWalkthrough({ doc, win = doc.defaultView, section, 
     main.classList.toggle('has-chat', on);
     chat.hidden = !on;
   }
+  /** Mark what the last press did: the page is redrawn at will, so this runs after every change of it. */
+  let shows = [];
+  function mark() {
+    const now = new Set(shows.flatMap((sel) => [...main.querySelectorAll(sel)]));
+    for (const el of main.querySelectorAll('.rf-wt-new')) if (!now.has(el)) el.classList.remove('rf-wt-new');
+    for (const el of now) if (!el.classList.contains('rf-wt-new')) el.classList.add('rf-wt-new');
+    return [...now];
+  }
+  function show(list) {
+    shows = list;
+    for (const el of mark().reverse()) el.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });   // the first one last: it is the one to see
+  }
   function light(i) {
     index = i;
     pressed = false;
     showChatFor(steps[i]);
-    spot.retarget({ target: lightable(steps[i]), text: steps[i].line, side: steps[i].side });
+    show(steps[i].shows);
+    spot.retarget({ target: lightable(steps[i]), text: steps[i].line, side: steps[i].side, back: i > 0 });
   }
   function finish() {
     index = -1;
@@ -176,14 +195,16 @@ export function mountRefineryWalkthrough({ doc, win = doc.defaultView, section, 
     open.addEventListener('click', () => leave());
     card.append(h('p', 'rf-wt-end-text', END.text), open);
     root.appendChild(card);
-    spot.retarget({ target: () => open, text: '' });
+    show(END.shows);
+    spot.retarget({ target: () => open, text: END.line, back: true });
   }
   /** The light moves on once the lit button was pressed, the page shows what the press did and the next button is there. */
   function check() {
     if (!root || index < 0 || !pressed || running || !steps[index].done(w)) return;
     if (steps[index].run && !ran) {
       running = true;
-      spot.retarget({ target: null, text: RUN_LINE });
+      show(RUN.shows);
+      spot.retarget({ target: null, text: RUN.line, back: true });
       timer = win.setTimeout(() => {
         timer = 0;
         advanceBoard();
@@ -203,9 +224,39 @@ export function mountRefineryWalkthrough({ doc, win = doc.defaultView, section, 
     queued = true;
     win.setTimeout(() => { queued = false; check(); }, 0);
   }
-  const onPressed = () => { pressed = true; later(); };
+  const onPressed = () => { if (index < 0) return; pressed = true; later(); };
   // A second press of the lit button while its first one is still being answered would be a request nobody expects.
-  const onRepeat = (e) => { if (pressed && index >= 0) { e.preventDefault(); e.stopImmediatePropagation(); } };
+  const onPress = (e) => {
+    if (index < 0) return;
+    if (pressed) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+    past[index] = { view: view.state(), storage: storage.entries(), board, move, talk, said, answerText, taken, ran };
+  };
+
+  function mountPage(entries, state) {
+    view?.destroy();
+    const fresh = doc.createElement('div');   // a new one each time: a late answer to the page before draws into nothing
+    fresh.className = 'rf-wt-stage';
+    if (stage) stage.replaceWith(fresh); else main.prepend(fresh);
+    stage = fresh;
+    storage = memoryStorage(entries);
+    const page = mountRefineryView({ doc, host: stage, events, fetchImpl, openChat: door, storage, state, route: (p) => { void page.show(p); } });
+    view = page;
+    void view.show(state?.open ?? '');
+  }
+  /** One step back: what the last press did is undone, and its button is lit again. */
+  function back() {
+    const i = pressed ? index : (index < 0 ? steps.length : index) - 1;
+    const was = past[i];
+    if (!root || !was) return;
+    if (timer) win.clearTimeout(timer);
+    timer = 0;
+    running = false;
+    root.querySelector('.rf-wt-end')?.remove();
+    ({ board, move, talk, said, answerText, ran } = was);
+    mountPage(was.storage, was.view);
+    drawChat(talk === 'question' ? '' : answerText, was.taken);
+    light(i);
+  }
 
   function open() {
     if (root) return;
@@ -214,15 +265,13 @@ export function mountRefineryWalkthrough({ doc, win = doc.defaultView, section, 
     root.className = 'rf-wt';
     main = doc.createElement('div');
     main.className = 'rf-wt-main';
-    stage = doc.createElement('div');
-    stage.className = 'rf-wt-stage';
     chat = doc.createElement('aside');
     chat.className = 'rf-wt-chat';
     chat.setAttribute('aria-label', 'Chat');
     chat.hidden = true;
-    main.append(stage, chat);
+    main.append(chat);
     root.appendChild(main);
-    root.addEventListener('click', onRepeat, true);
+    root.addEventListener('click', onPress, true);
     section.appendChild(root);
     const host = section.querySelector('#refinery-host');
     if (host) host.hidden = true;
@@ -231,17 +280,20 @@ export function mountRefineryWalkthrough({ doc, win = doc.defaultView, section, 
     talk = '';
     said = '';
     answerText = '';
+    taken = false;
+    past = [];
+    shows = [];
     running = false;
     ran = false;
     index = 0;
     pressed = false;
     events = new win.EventTarget();
-    view = mountRefineryView({ doc, host: stage, events, fetchImpl, openChat: door,
-      storage: memoryStorage({ [DRAFTS_KEY]: JSON.stringify(FILLS) }), route: (p) => { void view.show(p); } });
-    void view.show('');
-    spot = createGuideSpot({ mode: 'cutout', exitLabel: 'Leave', target: lightable(steps[0]), text: steps[0].line, side: steps[0].side,
+    stage = null;
+    view = null;
+    mountPage({ [DRAFTS_KEY]: JSON.stringify(FILLS) });
+    spot = createGuideSpot({ mode: 'exclusive', exitLabel: 'Leave', onBack: back, target: lightable(steps[0]), text: steps[0].line, side: steps[0].side,
       doc, win, onTargetClick: onPressed, onDismiss: () => leave() });
-    observer = new win.MutationObserver(later);
+    observer = new win.MutationObserver(() => { mark(); later(); });
     observer.observe(root, { subtree: true, childList: true, attributes: true });
   }
 

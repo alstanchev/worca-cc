@@ -10,42 +10,48 @@ import { WALKTHROUGH_DATA } from '../ui/public/refinery/walkthrough-data.mjs';
 // The path: what is lit, and what the balloon says.
 const PATH = [
   ['New need', 'Start here. This is a practice board: nothing is saved.'],
-  ['Add and interview', 'You say what is needed. Chat asks the rest.'],
-  ['Answer', 'Chat asks and suggests an answer.'],
+  ['Add and interview', 'It is filled in for you. Chat asks the rest.'],
+  ['Answer', 'The need is added. Chat asks and suggests an answer.'],
   ['Apply', 'Chat writes the requirement. You decide.'],
-  ['Agree stakeholder requirements', 'Every check passes, so the PO can agree.'],
-  ['Developer', 'Now the developer takes over.'],
-  ['Pick up', 'Pick up the feature.'],
-  ['Derive in Chat', 'Let Chat derive what has to be built.'],
+  ['STR-1-1', 'Added to the tree. Open it.'],
+  ['Agree stakeholder requirements', 'This is what was added. Every check passes, so the PO can agree.'],
+  ['Developer', 'Agreed. Now the developer takes over.'],
+  ['Pick up', 'This is the developer\'s view. Pick up the feature.'],
+  ['Derive in Chat', 'Picked up. Let Chat derive what has to be built.'],
   ['Apply', 'One system and one software requirement.'],
-  ['Agree software requirements', 'Each one traces back to the need.'],
-  ['Draft in Chat', 'Let Chat plan the work.'],
+  ['SYR-1-1', 'Both are added below the need. Open the first.'],
+  ['SWR-1-1', 'The system requirement. Now open the second.'],
+  ['Agree software requirements', 'The software requirement. Each one traces back to the need.'],
+  ['Save', 'Agreed. Choose where it is built.'],
+  ['Draft in Chat', 'Saved. Let Chat plan the work.'],
   ['Apply', 'One task covers it.'],
-  ['Save', 'Choose where it is built.'],
-  ['Create tasks', 'The plan is complete.'],
-  ['Go to T-1-1', 'Open the task.'],
+  ['T-1-1', 'The task is added. Open it.'],
+  ['Create tasks', 'This is the task. The plan is complete.'],
+  ['Go to T-1-1', 'Ready to build. Open the task.'],
   ['Start work', 'Hand it to Worca.'],
   ['Start', 'Worca gets the requirement with the task.'],
-  ['Work is done', 'The task is built.'],
+  ['Work is done', 'Worca built the task.'],
   ['Go to SYR-1-1', 'Now check what was built.'],
   ['Passed', 'Write down what you saw.'],
-  ['Go to SWR-1-1', 'And the next one.'],
+  ['Go to SWR-1-1', 'Recorded. And the next one.'],
   ['Passed', 'This one works too.'],
   ['Verification done', 'Both are verified.'],
   ['PO', 'Back to the PO.'],
   ['Go to STR-1-1', 'Is it what you asked for?'],
   ['Accept', 'Yes, it is.'],
-  ['Accept feature', 'Accept the feature.'],
+  ['Accept feature', 'Accepted. Now the whole feature.'],
 ];
-const CHAT_STEPS = [3, 4, 9, 12];
+const CHAT_STEPS = [3, 4, 5, 10, 11, 16, 17];
+/** The steps after an Apply: what was added is shown, and pressing it opens it. */
+const LOOKS = { 5: ['STR-1-1'], 11: ['SYR-1-1', 'SWR-1-1'], 17: ['T-1-1'] };
 /** What is filled in before the press, by step number: [selector, value]. */
 const FILLED = {
   2: [['.rf-newneed [name=title]', 'Reset a forgotten password'], ['.rf-newneed [name=need]', 'People who forget their password call support and wait up to a day.']],
   3: [['.rf-wt-chat .chat-q-input', 'With a link sent to their email address.']],
-  13: [['form.rf-project select', 'web-shop'], ['form.rf-project [name=startBranch]', 'main']],
-  20: [['.rf-item [name=evidence]', 'One email arrived with one link.']],
-  22: [['.rf-item [name=evidence]', 'The link was refused after 31 minutes.']],
-  26: [['.rf-item [name=evidence]', 'Tried it with my own account.']],
+  14: [['form.rf-project select', 'web-shop'], ['form.rf-project [name=startBranch]', 'main']],
+  24: [['.rf-item [name=evidence]', 'One email arrived with one link.']],
+  26: [['.rf-item [name=evidence]', 'The link was refused after 31 minutes.']],
+  30: [['.rf-item [name=evidence]', 'Tried it with my own account.']],
 };
 
 const windows = [];
@@ -66,14 +72,17 @@ function setup({ runMs = 40, data = WALKTHROUGH_DATA } = {}) {
   const wt = mountRefineryWalkthrough({ doc, win: window, section: doc.querySelector('section'), data, runMs, onLeave: () => left.push(1) });
   const balloon = () => doc.querySelector('.guide-layer .guide-balloon .guide-text')?.textContent;
   const lit = () => doc.activeElement;
+  const named = (el) => el?.dataset.row || el?.textContent.trim();   // a row of the tree goes by its id
+  const marked = () => [...doc.querySelectorAll('.rf-wt-new')];
+  const back = () => doc.querySelector('.guide-back');
   const until = async (ok, what) => {
     for (let i = 0; i < 400; i++) { if (ok()) return; await new Promise((r) => setTimeout(r, 5)); }
     assert.fail(`never: ${what} (step ${wt.step()}, line ${JSON.stringify(balloon())}, focus ${doc.activeElement?.outerHTML?.slice(0, 200)})`);
   };
-  const at = (i) => until(() => wt.step() === i && balloon() === PATH[i][1] && lit()?.textContent.trim() === PATH[i][0], `step ${i + 1} lit`);
+  const at = (i) => until(() => wt.step() === i && balloon() === PATH[i][1] && named(lit()) === PATH[i][0], `step ${i + 1} lit`);
   /** Press the lit button `n` times, from step 1. */
   const press = async (n) => { for (let i = 0; i < n; i++) { await at(i); lit().click(); } };
-  return { window, doc, wt, touched, left, balloon, lit, until, at, press, fetcher: () => wt.fetchImpl };
+  return { window, doc, wt, touched, left, balloon, lit, marked, back, until, at, press, fetcher: () => wt.fetchImpl };
 }
 /** Run `fn` with a global fetch and localStorage that record any touch. */
 async function guarded(fn) {
@@ -86,7 +95,7 @@ async function guarded(fn) {
   return seen;
 }
 
-test('the whole path: 27 presses of the lit button, from an empty board to an accepted feature', async () => {
+test('the whole path: 31 presses of the lit button, from an empty board to an accepted feature', async () => {
   const p = setup();
   p.wt.open();
   for (let i = 0; i < PATH.length; i++) {
@@ -96,7 +105,10 @@ test('the whole path: 27 presses of the lit button, from an empty board to an ac
     assert.equal(b.disabled, false, `step ${i + 1} is enabled`);
     assert.equal(p.doc.querySelectorAll('.guide-ring:not([hidden])').length, 1, `step ${i + 1}: one ring`);
     assert.equal(p.doc.querySelectorAll('.guide-next').length, 0);
-    assert.equal(p.doc.querySelector('.guide-balloon .guide-actions').textContent, 'Leave');
+    assert.deepEqual([...p.doc.querySelectorAll('.guide-actions button:not([hidden])')].map((x) => x.textContent), i ? ['Back', 'Leave'] : ['Leave'], `step ${i + 1}`);
+    assert.equal(p.marked().length > 0, i > 0, `step ${i + 1}: what the last press did is marked`);
+    for (const id of LOOKS[i + 1] || []) assert.ok(p.marked().some((x) => x.dataset.row === id), `step ${i + 1}: ${id} is marked in the tree`);
+    if (LOOKS[i]) assert.ok(p.marked().some((x) => x.dataset.item === LOOKS[i][0]), `step ${i + 1}: ${LOOKS[i][0]} is open and marked`);
     assert.equal(p.doc.querySelector('.rf-wt-chat').hidden, !CHAT_STEPS.includes(i + 1), `step ${i + 1}: chat column`);
     for (const [sel, value] of FILLED[i + 1] || []) assert.equal(p.doc.querySelector(sel)?.value, value, `step ${i + 1}: ${sel}`);
     assert.equal(p.doc.querySelector('.rf-wt-stage .rf-msg')?.textContent || '', '', `step ${i + 1}: no error line`);
@@ -105,7 +117,8 @@ test('the whole path: 27 presses of the lit button, from an empty board to an ac
   }
   await p.until(() => p.wt.step() === -1 && p.lit()?.textContent === 'Open my board', 'the end card');
   assert.match(p.doc.querySelector('.rf-wt-end').textContent, /Done\. One need, built and accepted\./);
-  assert.equal(p.doc.querySelector('.guide-balloon').hidden, true);
+  assert.equal(p.balloon(), 'Your own board is as you left it.');
+  assert.ok(p.marked().length > 0);
   const res = await p.fetcher()('/api/refinery', { method: 'GET' });
   const { features } = await res.json();
   assert.deepEqual(features.map((f) => [f.n, f.stage]), [[1, 'done']]);
@@ -137,7 +150,7 @@ test('at every step, a press elsewhere, Tab, typing and a shortcut change nothin
     const key = (k, init = {}) => { const e = new p.window.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...init }); p.doc.activeElement.dispatchEvent(e); return e; };
     for (let k = 0; k < 3; k++) {
       assert.equal(key('Tab').defaultPrevented, true);
-      assert.ok(p.doc.activeElement === b || p.doc.activeElement.matches('.guide-skip'), `step ${i + 1}: Tab stays on the button and Leave`);
+      assert.ok(p.doc.activeElement === b || p.doc.activeElement.matches('.guide-skip, .guide-back'), `step ${i + 1}: Tab stays on the button, Back and Leave`);
     }
     b.focus();
     assert.equal(key('x').defaultPrevented, true);
@@ -204,10 +217,10 @@ test('no fetch and no localStorage is touched, and proposals do not cross betwee
     assert.equal(p.doc.querySelector('.rf-wt-stage .rf-node.is-proposed'), null);
     const card = WALKTHROUGH_DATA.cards.derive;
     p.doc.dispatchEvent(new p.window.CustomEvent('refinery:proposal', { detail: { feature: 1, cardId: 'real', state: 'waiting', summary: card.summary, changes: card.changes } }));
-    for (let i = 4; i < 8; i++) { await p.at(i); p.lit().click(); }
-    await p.at(8);
+    for (let i = 4; i < 9; i++) { await p.at(i); p.lit().click(); }
+    await p.at(9);
     assert.deepEqual([...p.doc.querySelectorAll('.rf-wt-stage .rf-node.is-proposed')].length > 0, true);
-    for (let i = 8; i < PATH.length; i++) { await p.at(i); p.lit().click(); }
+    for (let i = 9; i < PATH.length; i++) { await p.at(i); p.lit().click(); }
     await p.until(() => p.wt.step() === -1, 'the end');
   });
   assert.deepEqual(seen, []);
@@ -219,8 +232,8 @@ test('no fetch and no localStorage is touched, and proposals do not cross betwee
 test('a real proposal for #1 draws nothing in the practice page', async () => {
   const p = setup();
   p.wt.open();
-  await p.press(7);
-  await p.at(7);
+  await p.press(8);
+  await p.at(8);
   const card = WALKTHROUGH_DATA.cards.derive;
   p.doc.dispatchEvent(new p.window.CustomEvent('refinery:proposal', { detail: { feature: 1, cardId: 'real', state: 'waiting', summary: card.summary, changes: card.changes } }));
   assert.equal(p.doc.querySelector('.rf-wt-stage .rf-node.is-proposed'), null);
@@ -230,8 +243,8 @@ test('a real proposal for #1 draws nothing in the practice page', async () => {
 test('the door shows the person\'s message as sent and the prepared answer at once', async () => {
   const p = setup();
   p.wt.open();
-  await p.press(8);
-  await p.at(8);
+  await p.press(9);
+  await p.at(9);
   assert.deepEqual([...p.doc.querySelectorAll('.rf-wt-chat .ask-user-bubble')].map((x) => x.textContent), ['Derive the software requirements with me: ask me what you need first, then go through the stakeholder requirements one at a time.']);
   assert.equal(p.doc.querySelectorAll('.rf-wt-chat .ask-rfcard.is-proposed').length, 1);
   p.wt.close();
@@ -240,13 +253,65 @@ test('the door shows the person\'s message as sent and the prepared answer at on
 test('after Start nothing is lit and the balloon says the run works; then Work is done is lit', async () => {
   const p = setup({ runMs: 400 });
   p.wt.open();
-  await p.press(17);
+  await p.press(21);
   await p.until(() => p.balloon() === 'Worca is building it.', 'the run line');
   await new Promise((r) => setTimeout(r, 120));
   assert.equal(p.balloon(), 'Worca is building it.');
   assert.equal(p.doc.querySelector('.guide-ring').hidden, true, 'nothing is lit');
   assert.match(p.doc.querySelector('.rf-wt-stage').textContent, /Being built/i);
-  await p.at(17);
+  await p.at(21);
+  p.wt.close();
+});
+
+test('Back, from every step and from the end: the step before, exactly as it was, and the path goes on from there', async () => {
+  const p = setup();
+  p.wt.open();
+  const root = () => p.doc.querySelector('#refinery-walkthrough');
+  const picture = () => JSON.stringify([root().querySelector('.rf-wt-stage').innerHTML, root().querySelector('.rf-wt-chat').hidden, root().querySelector('.rf-wt-chat').hidden ? '' : root().querySelector('.rf-wt-chat').innerHTML,
+    [...root().querySelectorAll('.rf-wt-stage :is(input,textarea,select)')].map((x) => x.value)]).replaceAll(' class=\\"\\"', '');   // a mark that was taken off leaves an empty class
+  const settle = () => new Promise((r) => setTimeout(r, 15));
+  let before = null;
+  for (let i = 0; i < PATH.length; i++) {
+    await p.at(i);
+    await settle();
+    const here = picture();
+    if (i) {
+      p.back().click();
+      await p.at(i - 1);
+      await settle();
+      assert.equal(picture(), before, `Back from step ${i + 1}`);
+      p.lit().click();
+      await p.at(i);
+      await settle();
+      assert.equal(picture(), here, `step ${i + 1} again`);
+    }
+    before = here;
+    p.lit().click();
+  }
+  await p.until(() => p.wt.step() === -1, 'the end card');
+  p.back().click();
+  await p.at(PATH.length - 1);
+  assert.equal(p.doc.querySelector('.rf-wt-end'), null);
+  for (let i = PATH.length - 1; i > 0; i--) { await p.at(i); p.back().click(); }
+  await p.at(0);
+  assert.equal(p.back().hidden, true);
+  assert.deepEqual(await (await p.fetcher()('/api/refinery')).json(), { features: [] });
+  await p.press(PATH.length);
+  await p.until(() => p.wt.step() === -1, 'the end card again');
+  p.wt.close();
+});
+
+test('Back while the run plays stops it and lights Start again', async () => {
+  const p = setup({ runMs: 60 });
+  p.wt.open();
+  await p.press(21);
+  await p.until(() => p.balloon() === 'Worca is building it.', 'the run line');
+  p.back().click();
+  await p.at(20);
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(p.wt.step(), 20, 'the run that was stopped moves nothing');
+  p.lit().click();
+  await p.at(21);
   p.wt.close();
 });
 
@@ -275,7 +340,7 @@ test('leaving, at a page step and at a chat step, by Leave and by Esc, leaves no
 test('leaving while the run plays stops its timer', async () => {
   const p = setup({ runMs: 100 });
   p.wt.open();
-  await p.press(17);
+  await p.press(21);
   await p.until(() => p.balloon() === 'Worca is building it.', 'the run line');
   p.wt.close();
   const errors = [];

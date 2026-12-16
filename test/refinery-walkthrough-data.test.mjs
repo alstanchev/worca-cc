@@ -19,7 +19,7 @@ test('it starts from a board with no features, and number 1 is the only card aft
   const { boards } = await load();
   assert.deepEqual(boards.empty, []);
   const stages = [['need', 'need'], ['stakeholder', 'stakeholder'], ['ready', 'ready'], ['software', 'software'], ['derived', 'software'],
-    ['plan', 'plan'], ['tasked', 'plan'], ['project', 'plan'], ['build', 'build'], ['running', 'build'], ['built', 'build'], ['verify', 'verify'],
+    ['plan', 'plan'], ['project', 'plan'], ['tasked', 'plan'], ['build', 'build'], ['running', 'build'], ['built', 'build'], ['verify', 'verify'],
     ['syr', 'verify'], ['swr', 'verify'], ['validate', 'validate'], ['accepted', 'validate'], ['done', 'done']];
   assert.deepEqual(Object.keys(boards), ['empty', ...stages.map(([k]) => k)]);
   for (const [key, stage] of stages) {

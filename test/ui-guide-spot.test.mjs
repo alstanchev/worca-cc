@@ -187,25 +187,22 @@ test('target resolution: the first fallback selector that shows wins; hidden cou
   ]);
 });
 
-// ---- cutout: the dim is a hole around the lit control, clicks and keys outside it are stopped ----
-const cut = (o) => createGuideSpot({ mode: 'cutout', exitLabel: 'Leave', text: 't', onDismiss() {}, onTargetClick() {}, ...o });
+// ---- exclusive: a ring and no dim; clicks and keys outside the lit control are stopped ----
+const cut = (o) => createGuideSpot({ mode: 'exclusive', exitLabel: 'Leave', text: 't', onDismiss() {}, onTargetClick() {}, ...o });
 const key = (window, node, k, init = {}) => {
   const e = new window.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...init });
   node.dispatchEvent(e);
   return e;
 };
 
-test('cutout: four panels frame the control plus 6px, and nothing is raised', async () => {
+test('exclusive: a ring 6px around the control, nothing dimmed and nothing raised', async () => {
   const { window, doc } = page();
   const go = doc.getElementById('go');
   const spot = cut({ doc, win: window, target: () => go, text: 'Here.' });
   await frames(window);
-  assert.ok(spot.layer.classList.contains('cutout'));
+  assert.ok(spot.layer.classList.contains('exclusive'));
   assert.equal(spot.layer.querySelector('.guide-scrim'), null);
-  const panels = [...spot.layer.querySelectorAll('.guide-cut')].map((p) => [p.style.left, p.style.top, p.style.width, p.style.height]);
-  assert.deepEqual(panels, [
-    ['0px', '0px', '1200px', '394px'], ['426px', '394px', '774px', '56px'], ['0px', '450px', '1200px', '350px'], ['0px', '394px', '294px', '56px'],
-  ]);
+  assert.deepEqual([...spot.layer.children].map((x) => x.className), ['guide-ring', 'guide-balloon']);
   assert.equal(go.classList.contains('guide-target'), false);
   assert.equal(go.classList.contains('guide-target-static'), false);
   assert.equal(spot.layer.querySelector('.guide-ring').style.left, '294px');
@@ -214,7 +211,7 @@ test('cutout: four panels frame the control plus 6px, and nothing is raised', as
   assert.equal(doc.querySelector('.guide-layer'), null);
 });
 
-test('cutout: a press beside the control never reaches the page and pulses once; on the control it reaches the page, then the caller', async () => {
+test('exclusive: a press beside the control never reaches the page and pulses once; on the control it reaches the page, then the caller', async () => {
   const { window, doc } = page();
   const go = doc.getElementById('go');
   const other = doc.getElementById('other');
@@ -238,7 +235,7 @@ test('cutout: a press beside the control never reaches the page and pulses once;
   assert.deepEqual(order, ['app', 'guide', 'other'], 'the blocking ends with the guide');
 });
 
-test('cutout: the control has the focus, Tab cycles it and the exit, other keys are stopped', async () => {
+test('exclusive: the control has the focus, Tab cycles it and the exit, other keys are stopped', async () => {
   const { window, doc } = page();
   const go = doc.getElementById('go');
   const seen = [];
@@ -262,7 +259,7 @@ test('cutout: the control has the focus, Tab cycles it and the exit, other keys 
   assert.equal(key(window, go, 'x').defaultPrevented, false);
 });
 
-test('cutout: the exit link carries the label, Esc dismisses once and is prevented, there is no Next', async () => {
+test('exclusive: the exit link carries the label, Esc dismisses once and is prevented, there is no Next', async () => {
   const { window, doc } = page();
   const go = doc.getElementById('go');
   let dismissed = 0;
@@ -285,7 +282,7 @@ test('cutout: the exit link carries the label, Esc dismisses once and is prevent
   assert.equal(doc.querySelector('.guide-layer'), null);
 });
 
-test('cutout: the exit click reaches the exit and dismisses once', async () => {
+test('exclusive: the exit click reaches the exit and dismisses once', async () => {
   const { window, doc } = page();
   let dismissed = 0;
   const spot = cut({ doc, win: window, target: () => doc.getElementById('go'), onDismiss: () => dismissed++ });
@@ -294,7 +291,7 @@ test('cutout: the exit click reaches the exit and dismisses once', async () => {
   assert.equal(dismissed, 1);
 });
 
-test('cutout: a control that is not there is waited for, at the start and after it went away', async () => {
+test('exclusive: a control that is not there is waited for, at the start and after it went away', async () => {
   const { window, doc } = page();
   const go = doc.getElementById('go');
   let lit = null;
@@ -302,8 +299,6 @@ test('cutout: a control that is not there is waited for, at the start and after 
   const spot = cut({ doc, win: window, target: () => lit, text: 'Wait.', tries: 3, onDismiss: () => dismissed++ });
   await frames(window, 80);
   assert.equal(dismissed, 0);
-  const full = () => [...spot.layer.querySelectorAll('.guide-cut')].map((p) => [p.style.width, p.style.height]);
-  assert.deepEqual(full(), [['1200px', '800px'], ['0px', '0px'], ['0px', '0px'], ['0px', '0px']], 'fully dimmed');
   assert.equal(spot.layer.querySelector('.guide-ring').hidden, true);
   assert.equal(spot.layer.querySelector('.guide-balloon').hidden, false);
   lit = go;
@@ -314,7 +309,7 @@ test('cutout: a control that is not there is waited for, at the start and after 
   lit = null;
   await frames(window, 80);
   assert.equal(dismissed, 0);
-  assert.deepEqual(full(), [['1200px', '800px'], ['0px', '0px'], ['0px', '0px'], ['0px', '0px']]);
+  assert.equal(spot.layer.querySelector('.guide-ring').hidden, true);
   doc.querySelector('main').appendChild(go);
   lit = go;
   await frames(window, 3);
@@ -322,7 +317,7 @@ test('cutout: a control that is not there is waited for, at the start and after 
   spot.destroy();
 });
 
-test('cutout: retarget keeps the layer, swaps the line and the focus; an empty line hides the balloon for good', async () => {
+test('exclusive: retarget keeps the layer, swaps the line and the focus; an empty line hides the balloon for good', async () => {
   const { window, doc } = page();
   const go = doc.getElementById('go');
   const other = doc.getElementById('other');
@@ -351,7 +346,7 @@ test('cutout: retarget keeps the layer, swaps the line and the focus; an empty l
   spot.destroy();
 });
 
-test('cutout: a control replaced by a repaint is picked up again and focused', async () => {
+test('exclusive: a control replaced by a repaint is picked up again and focused', async () => {
   const { window, doc } = page();
   let dismissed = 0;
   const spot = cut({ doc, win: window, target: () => doc.getElementById('go'), onDismiss: () => dismissed++ });
@@ -366,7 +361,55 @@ test('cutout: a control replaced by a repaint is picked up again and focused', a
   spot.destroy();
 });
 
-test('cutout: the balloon can sit to the left of the control', async () => {
+test('exclusive: Back shows when the step has one, is in the Tab order and calls onBack; without onBack there is none', async () => {
+  const { window, doc } = page();
+  const go = doc.getElementById('go');
+  let backs = 0;
+  const spot = cut({ doc, win: window, target: () => go, onBack: () => { backs += 1; } });
+  const back = spot.layer.querySelector('.guide-back');
+  assert.equal(back.hidden, true);
+  spot.retarget({ target: () => go, text: 't', back: true });
+  await frames(window);
+  assert.equal(back.hidden, false);
+  const seen = [];
+  for (let i = 0; i < 3; i++) { key(window, doc.activeElement, 'Tab'); seen.push(doc.activeElement.textContent); }
+  assert.deepEqual(seen, ['Back', 'Leave', go.textContent]);
+  assert.equal(key(window, back, 'Enter').defaultPrevented, false);
+  click(window, back);
+  assert.equal(backs, 1);
+  spot.retarget({ target: () => go, text: 't' });
+  assert.equal(back.hidden, true);
+  spot.destroy();
+  const plain = cut({ doc, win: window, target: () => go });
+  assert.equal(plain.layer.querySelector('.guide-back'), null);
+  plain.destroy();
+});
+
+test('exclusive: a control the person scrolled away loses its ring and gets it back', async () => {
+  const { window, doc } = page();
+  const go = doc.getElementById('go');
+  const box = doc.createElement('div');
+  box.style.overflowY = 'auto';
+  go.replaceWith(box);
+  box.append(go);
+  box.getBoundingClientRect = () => ({ left: 0, top: 100, right: 1200, bottom: 700, width: 1200, height: 600 });
+  let top = 400;
+  go.getBoundingClientRect = () => ({ left: 300, top, right: 420, bottom: top + 40, width: 120, height: 40 });
+  const spot = cut({ doc, win: window, target: () => go });
+  const ring = spot.layer.querySelector('.guide-ring');
+  await frames(window);
+  assert.equal(ring.hidden, false);
+  top = 20;
+  await frames(window);
+  assert.equal(ring.hidden, true);
+  assert.equal(spot.layer.querySelector('.guide-balloon').hidden, false, 'Leave stays');
+  top = 400;
+  await frames(window);
+  assert.equal(ring.hidden, false);
+  spot.destroy();
+});
+
+test('exclusive: the balloon can sit to the left of the control', async () => {
   const { window, doc } = page();
   const go = doc.getElementById('go');
   const spot = cut({ doc, win: window, target: () => go, side: 'left' });
@@ -385,7 +428,7 @@ test('cutout: the balloon can sit to the left of the control', async () => {
   spot.destroy();
 });
 
-test('cutout: a control at the lower edge is brought to the middle, one with room under it is not', async () => {
+test('exclusive: a control at the lower edge is brought to the middle, one with room under it is not', async () => {
   for (const [bottom, want] of [[790, ['nearest', 'center']], [600, ['nearest']]]) {
     const { window, doc } = page();
     const go = doc.getElementById('go');
@@ -399,7 +442,7 @@ test('cutout: a control at the lower edge is brought to the middle, one with roo
   }
 });
 
-test('cutout: in a very low window the line and the exit stay inside it, beside the control', async () => {
+test('exclusive: in a very low window the line and the exit stay inside it, beside the control', async () => {
   const { window, doc } = page();
   Object.defineProperty(window, 'innerHeight', { configurable: true, value: 200 });
   const go = doc.getElementById('go');
@@ -415,8 +458,8 @@ test('cutout: in a very low window the line and the exit stay inside it, beside 
   spot.destroy();
 });
 
-test('cutout: the app\'s toasts, which paint above the dim, wait until the guide is gone', () => {
+test('exclusive: the app\'s toasts, which paint above it, wait until the guide is gone', () => {
   const read = (p) => readFileSync(new URL(`../ui/public/${p}`, import.meta.url), 'utf8');
   assert.match(read('design-system/action-feedback.css'), /\.toasts\{position:fixed;/);
-  assert.match(read('getting-started/spotlight-guide.css'), /body:has\(\.guide-layer\.cutout\) \.toasts\{visibility:hidden;\}/);
+  assert.match(read('getting-started/spotlight-guide.css'), /body:has\(\.guide-layer\.exclusive\) \.toasts\{visibility:hidden;\}/);
 });

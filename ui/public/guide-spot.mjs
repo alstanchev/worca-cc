@@ -14,10 +14,10 @@
 // an open dialog (a modal is its own stacking context, so elevation can't cross
 // it, and its backdrop already dims) and rides above the modal layer instead.
 //
-// `cutout` (the Refinery walkthrough) raises nothing: the dim is four panels framing the
-// control, so it works for a control inside any stacking context. It is a hard block: presses
-// and keys outside the control and the exit are stopped, and a control that is not there is
-// waited for instead of ending the guide.
+// `exclusive` (the Refinery walkthrough) dims nothing and raises nothing: a ring around the
+// control, so the page stays readable and can be scrolled. It is a hard block: presses and
+// keys outside the control and the balloon's own links are stopped, and a control that is not
+// there is waited for instead of ending the guide.
 //
 // Pure DOM: `doc` / `win` are injectable so test/ui-guide-spot.test.mjs runs it
 // in jsdom. No app state, no fetch.
@@ -25,7 +25,7 @@
 const ATTACH_TRIES = 120;   // ~2 s at 60 fps: a view's list may still be fetching
 const REACQUIRE_FRAMES = 60; // ~1 s: how long a vanished control may take to be repainted
 const GLIDE_MS = 2500;       // how long the guide's own smooth scroll may still be emitting scroll events
-const LINE_ROOM = 110;       // px under a lit control that its line needs (`cutout`)
+const LINE_ROOM = 110;       // px under a lit control that its line needs (`exclusive`)
 const BRING_EVERY = 1200;    // ms between two re-scrolls of a control the page carried out of view
 
 const frame = (win) => (typeof win.requestAnimationFrame === 'function'
@@ -55,10 +55,11 @@ function stillMatches(el, sel) {
  *                                 some states, then the cell it would live in)
  * @param {string|string[]} o.text one line of why (no markup); an array pairs
  *                                 with the target array by index
- *                                 (`cutout` also takes a function, or null for nothing lit)
- * @param {'spotlight'|'pointer'|'cutout'} [o.mode]
+ *                                 (`exclusive` also takes a function, or null for nothing lit)
+ * @param {'spotlight'|'pointer'|'exclusive'} [o.mode]
  * @param {string} [o.exitLabel]   the exit link's text (default "Skip")
- * @param {'below'|'above'|'left'} [o.side]  the balloon's preferred side (`cutout`)
+ * @param {() => void} [o.onBack]   `exclusive`: a Back link beside the exit; `retarget({back: false})` hides it
+ * @param {'below'|'above'|'left'} [o.side]  the balloon's preferred side (`exclusive`)
  * @param {string[]} [o.lift]      ancestors that own a stacking context the target
  *                                 cannot escape (e.g. `.ask-dock`): they are lifted
  *                                 above the scrim with it
@@ -69,15 +70,15 @@ function stillMatches(el, sel) {
  * @param {string} [o.nextLabel]    its label (default "Next")
  * @param {Document} [o.doc]
  * @param {Window} [o.win]
- * @returns {{destroy:() => void, layer:Element, retarget:(o: {target: any, text?: string, side?: string}) => void}}
+ * @returns {{destroy:() => void, layer:Element, retarget:(o: {target: any, text?: string, side?: string, back?: boolean}) => void}}
  */
 export function createGuideSpot({
   target, text, mode = 'spotlight', lift = [], tries = ATTACH_TRIES,
-  onDismiss, onTargetClick, onNext = null, nextLabel = 'Next', exitLabel = 'Skip', side = 'below',
+  onDismiss, onTargetClick, onNext = null, nextLabel = 'Next', exitLabel = 'Skip', onBack = null, side = 'below',
   doc = globalThis.document, win = globalThis.window,
 }) {
-  const cutout = mode === 'cutout';
-  const targets = cutout ? [] : Array.isArray(target) ? target : [target];
+  const exclusive = mode === 'exclusive';
+  const targets = exclusive ? [] : Array.isArray(target) ? target : [target];
   const texts = Array.isArray(text) ? text : [text];
   const raf = frame(win);
   const caf = cancel(win);
@@ -87,7 +88,7 @@ export function createGuideSpot({
 
   const layer = doc.createElement('div');
   layer.className = `guide-layer ${mode}`;
-  if (!cutout) layer.dataset.target = targets.join(', ');
+  if (!exclusive) layer.dataset.target = targets.join(', ');
   let scrim = null;
   if (mode === 'spotlight') {
     scrim = doc.createElement('div');
@@ -98,12 +99,6 @@ export function createGuideSpot({
     scrim.addEventListener('click', () => nudge());
     layer.appendChild(scrim);
   }
-  const panels = cutout ? [0, 1, 2, 3].map(() => {
-    const p = doc.createElement('div');
-    p.className = 'guide-cut';
-    layer.appendChild(p);
-    return p;
-  }) : [];
   const ring = doc.createElement('div');
   ring.className = 'guide-ring';
   ring.hidden = true;
@@ -129,6 +124,16 @@ export function createGuideSpot({
     // The caller re-derives the hop and replaces this layer; nothing is dismissed here.
     next.addEventListener('click', () => { if (alive) onNext(); });
     actions.appendChild(next);
+  }
+  let back = null;
+  if (exclusive && typeof onBack === 'function') {
+    back = doc.createElement('button');
+    back.type = 'button';
+    back.className = 'guide-back';
+    back.textContent = 'Back';
+    back.hidden = true;
+    back.addEventListener('click', () => { if (alive) onBack(); });
+    actions.appendChild(back);
   }
   actions.appendChild(skip);
   balloon.append(line, actions);
@@ -184,13 +189,12 @@ export function createGuideSpot({
     const vw = win.innerWidth || doc.documentElement.clientWidth || 0;
     const vh = win.innerHeight || doc.documentElement.clientHeight || 0;
     const pad = 6;
-    if (cutout) frameHole({ left: rect.left - pad, top: rect.top - pad, width: rect.width + pad * 2, height: rect.height + pad * 2 }, vw, vh);
     ring.style.left = `${rect.left - pad}px`;
     ring.style.top = `${rect.top - pad}px`;
     ring.style.width = `${rect.width + pad * 2}px`;
     ring.style.height = `${rect.height + pad * 2}px`;
     ring.hidden = false;
-    balloon.hidden = cutout && !line.textContent;
+    balloon.hidden = exclusive && !line.textContent;
     const box = balloon.getBoundingClientRect();
     const centre = rect.left + rect.width / 2;
     const left = Math.max(8, Math.min(centre - box.width / 2, Math.max(8, vw - box.width - 8)));
@@ -202,7 +206,7 @@ export function createGuideSpot({
     // Neither edge has room (a run card taller than the window): the balloon is PINNED inside
     // the viewport, over the target, arrow off — never parked off-screen where "the guide is
     // stuck" is all the user can see.
-    const fitsLeft = cutout && lineSide === 'left' && rect.left - pad - gap - box.width >= 8;
+    const fitsLeft = exclusive && lineSide === 'left' && rect.left - pad - gap - box.width >= 8;
     balloon.classList.toggle('left', fitsLeft);
     if (fitsLeft) {
       balloon.classList.remove('above', 'pinned');
@@ -211,11 +215,11 @@ export function createGuideSpot({
       return;
     }
     const pinned = vh > 0 && !fitsBelow && !fitsAbove;
-    const above = !pinned && fitsAbove && (!fitsBelow || (cutout && lineSide === 'above'));
+    const above = !pinned && fitsAbove && (!fitsBelow || (exclusive && lineSide === 'above'));
     balloon.classList.toggle('above', above);
     balloon.classList.toggle('pinned', pinned);
     balloon.style.left = `${left}px`;
-    if (pinned && cutout) {
+    if (pinned && exclusive) {
       // A window too low for either: beside the control, else the side with more room. Always inside the window, or the
       // exit could not be seen.
       const beside = rect.left - pad - gap - box.width >= 8 ? rect.left - pad - gap - box.width
@@ -228,28 +232,21 @@ export function createGuideSpot({
       const top = Math.max(16, Math.min(rect.top + gap, vh - box.height - 16));
       balloon.style.top = `${top}px`;
     } else {
-      balloon.style.top = above ? `${rect.top - (cutout ? pad : 0) - box.height - gap}px` : `${rect.bottom + gap}px`;
+      balloon.style.top = above ? `${rect.top - (exclusive ? pad : 0) - box.height - gap}px` : `${rect.bottom + gap}px`;
     }
     balloon.style.setProperty('--arrow-x', `${Math.max(16, Math.min(centre - left, box.width - 16))}px`);
   }
 
-  // ---- cutout ----
+  // ---- exclusive ----
   let lineSide = side;
-  let spotTarget = cutout ? target : null;
+  let spotTarget = exclusive ? target : null;
   let lit = null;
-  /** The dim around `hole` (null: everything dimmed, by the first panel alone). */
-  function frameHole(hole, vw, vh) {
-    const clamp = (v, max) => Math.max(0, Math.min(v, max));
-    let boxes = [[0, 0, vw, vh], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]];
-    if (hole) {
-      const l = clamp(hole.left, vw); const r = clamp(hole.left + hole.width, vw);
-      const t = clamp(hole.top, vh); const b = clamp(hole.top + hole.height, vh);
-      boxes = [[0, 0, vw, t], [r, t, vw - r, b - t], [0, b, vw, vh - b], [0, t, l, b - t]];
-    }
-    panels.forEach((p, i) => {
-      const [x, y, w, h] = boxes[i];
-      Object.assign(p.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
-    });
+  let scrollers = [];   // what the lit control can be scrolled out of
+  /** Whether the lit control is (mostly) inside everything that scrolls it. */
+  function inSight(rect) {
+    const x = rect.left + rect.width / 2;
+    const y = rect.top + rect.height / 2;
+    return scrollers.every((el) => { const r = el.getBoundingClientRect(); return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; });
   }
   const findLit = () => {
     const el = typeof spotTarget === 'function' ? spotTarget() : spotTarget ? doc.querySelector(spotTarget) : null;
@@ -261,6 +258,8 @@ export function createGuideSpot({
     lit = el;
     el.addEventListener('click', onLitClick);
     cleanup = () => { el.removeEventListener('click', onLitClick); lit = null; };
+    scrollers = [];
+    for (let p = el.parentElement; p; p = p.parentElement) if (/auto|scroll/.test(win.getComputedStyle(p).overflowY)) scrollers.push(p);
     if (typeof el.scrollIntoView === 'function') {
       try {
         el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -270,13 +269,10 @@ export function createGuideSpot({
     }
     el.focus({ preventScroll: true });
   }
-  /** Nothing to light: fully dimmed, the line low in the window, clear of what the page is showing. */
+  /** Nothing to light, or the person scrolled it away: no ring, the line low in the window. */
   function dark() {
-    cleanup();
-    cleanup = () => {};
     const vw = win.innerWidth || doc.documentElement.clientWidth || 0;
     const vh = win.innerHeight || doc.documentElement.clientHeight || 0;
-    frameHole(null, vw, vh);
     ring.hidden = true;
     balloon.hidden = !line.textContent;
     balloon.classList.remove('above', 'left');
@@ -290,27 +286,28 @@ export function createGuideSpot({
     if (!alive) return;
     if (!lit || !doc.contains(lit) || !visible(lit)) {
       const el = findLit();
-      if (el) { light(el); lastBox = ''; } else if (lit || lastBox !== 'dark') { dark(); lastBox = 'dark'; }
+      if (el) { light(el); lastBox = ''; } else if (lit || lastBox !== 'dark') { cleanup(); cleanup = () => {}; dark(); lastBox = 'dark'; }
     }
     if (lit) {
       const b = lit.getBoundingClientRect();
       const k = `${b.top}|${b.left}|${b.width}|${b.height}|${win.innerWidth}|${win.innerHeight}`;
-      if (k !== lastBox) { lastBox = k; place(b); }
-    } else if (lastBox === 'dark') frameHole(null, win.innerWidth || 0, win.innerHeight || 0);
+      if (k !== lastBox) { lastBox = k; if (inSight(b)) place(b); else dark(); }
+    }
     handle = raf(follow);
   }
   function retarget(next) {
-    if (!alive || !cutout) return;
+    if (!alive || !exclusive) return;
     caf(handle);
     cleanup();
     cleanup = () => {};
     spotTarget = next.target ?? null;
     if (next.text !== undefined) line.textContent = next.text || '';
     lineSide = next.side || 'below';
+    if (back) back.hidden = !next.back;
     lastBox = '';
     follow();
   }
-  if (cutout) {
+  if (exclusive) {
     const inside = (node) => !!node && ((lit && lit.contains(node)) || balloon.contains(node));
     const stop = (e) => { e.preventDefault(); e.stopImmediatePropagation(); };
     const onPointer = (e) => {
@@ -322,11 +319,12 @@ export function createGuideSpot({
       if (e.key === 'Escape') { stop(e); dismiss(); return; }
       if (e.key === 'Tab') {
         stop(e);
-        const to = doc.activeElement === skip && lit ? lit : skip;
-        to.focus({ preventScroll: true });
+        const stops = [lit, back && !back.hidden ? back : null, skip].filter(Boolean);
+        const now = stops.indexOf(doc.activeElement);
+        stops[(Math.max(now, 0) + (e.shiftKey ? stops.length - 1 : 1)) % stops.length].focus({ preventScroll: true });
         return;
       }
-      if ((e.key === 'Enter' || e.key === ' ') && ((lit && lit.contains(e.target)) || skip.contains(e.target))) return;
+      if ((e.key === 'Enter' || e.key === ' ') && ((lit && lit.contains(e.target)) || skip.contains(e.target) || back?.contains(e.target))) return;
       // The browser's own keys (reload, close the tab, full screen) keep working; the app does not hear them.
       if (e.ctrlKey || e.metaKey || e.altKey || /^F\d+$/.test(e.key)) { e.stopImmediatePropagation(); return; }
       stop(e);
@@ -437,7 +435,7 @@ export function createGuideSpot({
     };
     track();
   }
-  if (cutout) follow(); else attach();
+  if (exclusive) follow(); else attach();
 
   return { destroy, layer, retarget };
 }

@@ -20,8 +20,9 @@ export { staleFields };
  * `openChat` opens the side chat and fills its composer without sending; without it the page has no door into Chat.
  * `events` is where the proposal events of the Chat cards are heard and sent (default: the document), and `onWalkthrough`
  * gives the board its Walkthrough button; without it there is none.
+ * `state` is what `state()` of an earlier mount answered: the page opens as it was then (the walkthrough's Back).
  * @param {{doc: Document, host: Element|null, route?: (p: string) => void, fetchImpl?: typeof fetch, storage?: Storage,
- *   events?: EventTarget, onWalkthrough?: () => void,
+ *   state?: object, events?: EventTarget, onWalkthrough?: () => void,
  *   openChat?: (o: {text?: string, quote?: {text: string, src?: string}}) => void}} deps
  */
 export function mountRefineryView(deps = {}) {
@@ -37,6 +38,7 @@ export function mountRefineryView(deps = {}) {
   try { if (storage && storage.getItem(MODE_KEY) === 'dev') s.mode = 'dev'; } catch { /* storage refused */ }
   try { if (storage && storage.getItem(LAYOUT_KEY) === 'list') s.layout = 'list'; } catch { /* storage refused */ }
   try { if (storage && storage.getItem(TREE_KEY) === 'shut') s.treeShut = true; } catch { /* storage refused */ }
+  if (deps.state) Object.assign(s, structuredClone(deps.state));
   const h = makeH(doc);
   const drafts = makeDrafts({ storage, h });
 
@@ -274,6 +276,8 @@ export function mountRefineryView(deps = {}) {
       return { rfFeature: s.open || null, rfTab: s.open ? rfTabFor({ f, mode: s.mode, view: s.view, row: s.view === 'list' ? s.row : null }) : null,
         rfRow: s.open && s.view === 'list' ? saved : null, rfMode: s.mode, rfStage: f?.stage ?? null };
     },
+    /** A copy of what the page shows now, without the unsaved typing (that is in the storage). */
+    state() { return structuredClone(s); },
     leave() { s.shown = false; },
     /** Another tab (or this one) wrote to the board. */
     async changed() { if (s.shown) await load(); },

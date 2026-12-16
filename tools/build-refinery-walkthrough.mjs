@@ -76,8 +76,8 @@ export async function buildWalkthrough() {
     gate('software', 'pick-up', DEV);
     apply('derived', 'derive', DEV.who);
     gate('plan', 'agree-software', DEV);
-    apply('tasked', 'tasks', DEV.who);
     board('project', () => store.setProject(1, { project: PROJECT.key, startBranch: 'main', ...DEV }, { lookup: (k) => (k === PROJECT.key ? { ...PROJECT, vcs: 'git' } : null) }));
+    apply('tasked', 'tasks', DEV.who);
     gate('build', 'create-tasks', DEV);
     const runText = await previewStart(1, 'T-1-1', { note: '' }, { who: DEV.who }, { projectDir: async () => '/web-shop', defaultWorkflow: async () => 'wf_default' });
     board('running', () => store.recordStart(1, 'T-1-1', { runId: RUN_ID, pipelineId: RUN_ID, status: 'running', workflowId: 'wf_default',
