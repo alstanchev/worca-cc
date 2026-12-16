@@ -4,6 +4,8 @@
 import { traceGaps } from './chat-prompt.mjs';
 import { PROPOSAL_LIMITS } from '../../shared/refinery/proposal.mjs';
 import { checkRequirement, failing } from '../../shared/refinery/checks.mjs';
+import { GATES } from '../../shared/refinery/model.mjs';
+import { resultLevel, resultState } from '../../shared/refinery/verification.mjs';
 
 const WORDING = new Set(['unambiguous', 'complete', 'singular']);
 
@@ -40,6 +42,11 @@ const softwareDraft = (f) => traceGaps(f).underived.map((id) => ({ op: 'add_requ
 
 const planDraft = (f) => traceGaps(f).untasked.map((id) => ({ op: 'add_task', title: `Build ${id}`, description: `Implement and test ${id}.`, satisfies: [id] }));
 
+/** One result per live requirement of `owner` that has none or must be checked again, in board order. */
+const resultDraft = (owner, outcome, evidence) => (f) => f.requirements
+  .filter((r) => r.status !== 'dropped' && resultLevel(r) === owner && ['todo', 'again'].includes(resultState(f, r)))
+  .map((r) => ({ op: 'record_result', id: r.id, outcome, ...(evidence ? { evidence: evidence(r.id) } : {}) }));
+
 const STEPS = Object.freeze({
   need: null,
   stakeholder: null,
@@ -47,14 +54,15 @@ const STEPS = Object.freeze({
   software: 'Every stakeholder requirement is derived. The developer has to pass the open checks and press "Agree software requirements".',
   plan: 'Every software requirement has a task. The developer has to press "Create tasks".',
   build: 'The tasks are created. The developer has to reopen the software requirements before anything more can be drafted.',
-  verify: 'The card is in Verify. The developer has to reopen the software requirements before anything more can be drafted.',
-  validate: 'The card is in Validate. A person has to reopen a level before anything more can be drafted.',
+  verify: `Every system and software requirement has a result. The developer has to press "${GATES['finish-verify'].label}".`,
+  validate: `Every stakeholder requirement has a decision. The PO has to press "${GATES.accept.label}".`,
   done: 'This card is done. A change to an accepted feature is a new need.',
 });
 
 /** @returns {{proposal: object|null, firstStep: string|null}} a draft for the card's stage, or what the person does first. */
 export function mockRefineryProposal(feature) {
-  const draft = { need: needDraft, stakeholder: needDraft, software: softwareDraft, plan: planDraft }[feature.stage];
+  const draft = { need: needDraft, stakeholder: needDraft, software: softwareDraft, plan: planDraft,
+    verify: resultDraft('dev', 'passed', (id) => `[mock] The test of ${id} was read.`), validate: resultDraft('po', 'accepted', null) }[feature.stage];
   const changes = draft ? draft(feature).slice(0, PROPOSAL_LIMITS.changes) : [];
   if (!changes.length) return { proposal: null, firstStep: STEPS[feature.stage] || 'Nothing can be drafted for this card now.' };
   return { proposal: { feature: feature.n, summary: `[mock] A draft for card #${feature.n}`, changes }, firstStep: null };

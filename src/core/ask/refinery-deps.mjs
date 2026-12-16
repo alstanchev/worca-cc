@@ -10,6 +10,7 @@ import { GATES, LEVELS, editableLevels, stageOf, taskEditable, taskState, tasksE
 import { checkGate, checkRequirement, summarize } from '../../shared/refinery/checks.mjs';
 import { previewProposal, validateProposal } from '../../shared/refinery/proposal.mjs';
 import { questionExtras, questionsOf } from '../../shared/refinery/question.mjs';
+import { resultLevel, resultState } from '../../shared/refinery/verification.mjs';
 import { refineryToolFamily } from './refinery-tools.mjs';
 
 const flagOn = () => { try { return flagEnabled('refinery'); } catch { return false; } };
@@ -34,6 +35,8 @@ export function defaultRefineryDeps({ env = process.env } = {}) {
       checkGate,
       summarize,
       taskState,
+      resultLevel,
+      resultState,
       traceGaps,
       stageOf,
       gates: GATES,

@@ -68,7 +68,7 @@ export function selectedRequirement(ctx, f, r) {
   const typed = changed ? { ...r, ...changed.set } : r;
   const checks = checkRequirement(typed, live(f));
   const chips = statusChips(f, r, drafts.hasDraft(key));
-  if (changed) chips[chips.length - 1] = { text: 'Proposed', tone: 'blue' };
+  if (changed || rows?.results[r.id]) chips[chips.length - 1] = { text: 'Proposed', tone: 'blue' };
   if (removed) chips[chips.length - 1] = { text: 'Proposed: remove', tone: 'blue' };
   const note = readOnlyNote(f, s.mode, r.level);
   const facts = [['Type', r.type], ['Version', String(r.version)], ['Owner', r.owner], ['Source', r.source], ['Stakeholder priority', r.priority], ['Rationale', r.rationale], ['Risk', r.risk],

@@ -140,3 +140,18 @@ test('V-gate the two gates and their checks', () => {
   assert.equal(checkGate('accept', f)[1].detail, 'Not accepted: STR-1-1.');
   assert.equal(RESULT_WORDS.dev.again, 'Check again');
 });
+
+test('V-problem-task: a task must be below the requirement and have a run; no task is not checked', () => {
+  const f = feature();
+  const ok = { outcome: 'passed', evidence: 'saw it' };
+  const sw = get(f, 'SWR-1-1');
+  f.tasks[0].run = { runId: 'r1' };
+  f.tasks[1].run = { runId: 'r2' };
+  assert.equal(resultProblem(f, sw, { ...ok, task: 'T-1-1' }), '');
+  assert.equal(resultProblem(f, sw, { ...ok, task: 'T-1-2' }), 'T-1-2 is not a task below SWR-1-1.');
+  delete f.tasks[0].run;
+  assert.equal(resultProblem(f, sw, { ...ok, task: 'T-1-1' }), 'T-1-1 has no run.');
+  assert.equal(resultProblem(f, sw, ok), '', 'recordResult passes no task');
+  assert.equal(resultProblem(f, sw, { ...ok, task: null }), '');
+  assert.equal(resultProblem(f, sw, { outcome: 'passed', evidence: '', task: 'T-1-1' }), 'Say what you saw, in 1 to 1000 characters.', 'the text rule comes first');
+});

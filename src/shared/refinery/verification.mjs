@@ -97,8 +97,9 @@ export function retireResult(r) {
   return r;
 }
 
-/** Why `outcome` and `evidence` cannot be recorded on `r` now, or '' when they can. First failure wins. */
-export function resultProblem(f, r, { outcome, evidence } = {}) {
+/** Why `outcome`, `evidence` and, when given, `task` (its run is the evidence) cannot be recorded on `r` now, or '' when
+ *  they can. First failure wins. */
+export function resultProblem(f, r, { outcome, evidence, task } = {}) {
   const owner = resultLevel(r);
   if (!owner) return 'Business requirements get no result.';
   if (!live(r)) return `${r.id} is dropped.`;
@@ -106,5 +107,9 @@ export function resultProblem(f, r, { outcome, evidence } = {}) {
   if (!OUTCOMES[owner].includes(outcome)) return `The outcome must be one of: ${OUTCOMES[owner].join(', ')}.`;
   const text = evidence === undefined ? '' : evidence;
   const bad = typeof text !== 'string' || text.trim().length > EVIDENCE_MAX || (outcome !== 'accepted' && text.trim().length === 0);
-  return bad ? `Say what you saw, in 1 to ${EVIDENCE_MAX} characters.` : '';
+  if (bad) return `Say what you saw, in 1 to ${EVIDENCE_MAX} characters.`;
+  if (task === undefined || task === null) return '';
+  const t = below(f, r.id).tasks.find((x) => x.id === task);
+  if (!t) return `${task} is not a task below ${r.id}.`;
+  return t.run ? '' : `${task} has no run.`;
 }

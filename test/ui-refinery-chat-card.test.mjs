@@ -195,3 +195,33 @@ test('a card given its own events tells the page there, and takes and answers an
   dispose();
   assert.equal(ask(events), false, 'dispose takes the listener off the same target');
 });
+
+const resultCard = (n, ...changes) => {
+  const f = seedFeatures().find((x) => x.n === n);
+  const r = validateProposal(f, { feature: n, summary: 'Results', changes });
+  assert.deepEqual(r.errors, []);
+  return previewProposal(f, r);
+};
+
+test('a record_result card shows the id, "Verified" and the evidence, and Applies as Developer', () => {
+  const { el } = build({ id: 'card_1', state: 'proposed', card: resultCard(7, { op: 'record_result', id: 'SWR-7-1', outcome: 'passed', evidence: 'test/export.test.mjs checks the file.' }) });
+  const row = el.querySelector('.ask-rfcard-change');
+  assert.equal(row.querySelector('.ask-rfcard-id').textContent, 'SWR-7-1');
+  assert.equal(row.querySelector('.ask-mcard-change-label').textContent, 'Verified');
+  assert.equal(row.querySelector('.ask-rfcard-text').textContent, 'test/export.test.mjs checks the file.');
+  assert.equal(el.querySelector('.ask-mcard-target').textContent, 'Applies as Developer');
+});
+
+test('an accept card shows "Accepted", no evidence line, the gap warning, and Applies as PO', () => {
+  const { el } = build({ id: 'card_1', state: 'proposed', card: resultCard(6, { op: 'record_result', id: 'STR-6-1', outcome: 'accepted' }) });
+  assert.equal(el.querySelector('.ask-rfcard-change .ask-mcard-change-label').textContent, 'Accepted');
+  assert.equal(el.querySelector('.ask-rfcard-change .ask-rfcard-text'), null);
+  assert.equal(el.querySelector('.ask-rfcard-warn').textContent, 'SWR-6-2 is a recorded gap: accepting STR-6-1 accepts it.');
+  assert.equal(el.querySelector('.ask-mcard-target').textContent, 'Applies as PO');
+});
+
+test('applied: a written result reads "Recorded SWR-7-1."', () => {
+  const c = resultCard(7, { op: 'record_result', id: 'SWR-7-1', outcome: 'passed', evidence: 'Read.' });
+  const { el } = build({ id: 'card_1', state: 'applied', card: { ...c, result: { ok: true, written: ['SWR-7-1'] } } });
+  assert.match(el.querySelector('.ask-rfcard-done').textContent, /^Recorded SWR-7-1\. Open the card$/);
+});

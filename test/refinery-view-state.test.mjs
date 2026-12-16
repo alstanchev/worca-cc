@@ -221,6 +221,18 @@ test('T-Q4 proposedRows: adds at their level, tasks, edits with and without stat
   const withRef = proposedRows(f, { changes: [{ op: 'add_requirement', ref: 'a', id: 'SWR-9-3', level: 'software', statement: 'S' }, { op: 'remove_requirement', id: 'SWR-9-2', before: { statement: 'Old' } }, { op: 'answer_question', id: 'Q-9-1', text: 'x' }] });
   assert.equal(withRef.added.software[0].ref, 'a');
   assert.deepEqual(withRef.removed, { 'SWR-9-2': { index: 1, statement: 'Old' } });
+  assert.deepEqual(proposedRows(f, { changes: [{ op: 'edit_need', set: {} }, { op: 'record_result', id: 'SWR-9-1', outcome: 'passed', evidence: 'Read.', mode: 'dev' }] }).results, { 'SWR-9-1': { index: 1, outcome: 'passed', evidence: 'Read.' } });
+});
+
+test('S-proposed-result: the tree row of a proposed result is proposed, its chip is Proposed, and Needs you keeps it', () => {
+  const f = seed(7);
+  const proposal = { feature: 7, cardId: 'c', summary: 's', changes: [{ op: 'record_result', id: 'SWR-7-1', outcome: 'passed', evidence: 'Read.', mode: 'dev' }] };
+  for (const needsOnly of [false, true]) {
+    const row = treeRows(f, { mode: 'dev', needsOnly, proposal }).find((r) => r.id === 'SWR-7-1');
+    assert.equal(row.proposed, true, String(needsOnly));
+    assert.deepEqual(row.chip, { text: 'Proposed', tone: 'blue' });
+  }
+  assert.equal(treeRows(f, { mode: 'dev' }).find((r) => r.id === 'SWR-7-1').proposed, undefined, 'without the proposal it is not');
 });
 
 test('T-B1 columnsOf: nine columns in stage order, newest first, mine by mode, unknown stage in the last', () => {
