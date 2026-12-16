@@ -18,11 +18,15 @@ export { staleFields };
 /**
  * Mount the page into `host`. `route(p)` moves the hash ('' is #refinery, '12' opens feature 12).
  * `openChat` opens the side chat and fills its composer without sending; without it the page has no door into Chat.
+ * `events` is where the proposal events of the Chat cards are heard and sent (default: the document), and `onTour` gives
+ * the board its Walkthrough button; without it there is none.
  * @param {{doc: Document, host: Element|null, route?: (p: string) => void, fetchImpl?: typeof fetch, storage?: Storage,
+ *   events?: EventTarget, onTour?: () => void,
  *   openChat?: (o: {text?: string, quote?: {text: string, src?: string}}) => void}} deps
  */
 export function mountRefineryView(deps = {}) {
-  const { doc, host, route, openChat } = deps;
+  const { doc, host, route, openChat, onTour } = deps;
+  const bus = deps.events || doc;
   const fetchImpl = deps.fetchImpl || ((...a) => fetch(...a));
   // A browser that blocks site data throws on reading `localStorage` itself: the page then keeps no stored choice.
   let storage = deps.storage || null;
@@ -74,7 +78,7 @@ export function mountRefineryView(deps = {}) {
   }
 
   const current = () => (s.features || []).find((f) => f.n === s.open) || null;
-  const ctx = { doc, host, h, s, route, openChat, api, write, current, door, drafts, workflowName: workflowNameOf(s),
+  const ctx = { doc, host, h, s, route, openChat, onTour, api, write, current, door, drafts, workflowName: workflowNameOf(s),
     paint: () => paint(), setMode: (m) => setMode(m), setLayout: (l) => setLayout(l), setTreeShut: (v) => setTreeShut(v), reset: () => { route?.(''); void write('POST', '/api/refinery/reset', {}, () => drafts.clear()); } };
   ctx.loadProjects = () => loadProjects(ctx);
   ctx.loadWorkflows = () => loadWorkflows(ctx);
@@ -127,7 +131,7 @@ export function mountRefineryView(deps = {}) {
     else return;
     if (s.shown && d.feature === s.open) paint();
   };
-  doc?.addEventListener('refinery:proposal', onProposal);
+  bus?.addEventListener('refinery:proposal', onProposal);
   // The chat card answers the page's edit of a proposed row (chat-card.mjs): saved, refused with reasons, or failed.
   const onEditResult = (e) => {
     const d = e.detail || {};
@@ -137,7 +141,7 @@ export function mountRefineryView(deps = {}) {
     else s.propEdit = { ...edit, busy: false, reasons: d.reasons || null, error: d.error || null };
     if (s.shown) paint();
   };
-  doc?.addEventListener('refinery:proposal-edit-result', onEditResult);
+  bus?.addEventListener('refinery:proposal-edit-result', onEditResult);
   /** Save `set` into the proposed change `change` (an entry of proposedRows) by asking the chat card that holds it. */
   ctx.editProposal = (change, set) => {
     const p = s.proposal;
@@ -145,27 +149,30 @@ export function mountRefineryView(deps = {}) {
     s.propEdit = { key: `prop:${p.cardId}:${change.index}`, cardId: p.cardId, index: change.index, busy: false, reasons: null, error: null };
     const Event = doc?.defaultView?.CustomEvent;
     const detail = { feature: s.open, cardId: p.cardId, index: change.index, set, taken: false };
-    if (typeof Event === 'function') doc.dispatchEvent(new Event('refinery:proposal-edit', { detail }));
+    if (typeof Event === 'function') bus.dispatchEvent(new Event('refinery:proposal-edit', { detail }));
     if (detail.taken) s.propEdit.busy = true; else s.propEdit.error = 'Open the chat that proposed this to edit it.';
     paint();
   };
 
   /** What a rebuild of the page would lose while somebody types: the focused field, the opened details and the scroll. */
   let lastPlace = '';
+  let fresh = false;   // set by `present` for its one paint: nothing of the page it replaces is carried over
   function holdPlace() {
-    const el = doc.activeElement;
+    const carry = !fresh;
+    fresh = false;
+    const el = carry ? doc.activeElement : null;
     const form = el && el.name && host.contains(el) ? el.closest('form[data-key]') : null;
     const valued = el && (el.type === 'checkbox' || el.tagName === 'BUTTON');
     const focus = form ? { key: form.dataset.key, name: el.name, value: valued ? el.value : null, from: el.selectionStart, to: el.selectionEnd } : null;
     const treeFocus = !form && el && host.contains(el) && el.closest('.rf-tree') ? el.dataset.focus || null : null;
-    const opened = new Set([...host.querySelectorAll('details[data-key][open]')].map((d) => d.dataset.key));
+    const opened = new Set(carry ? [...host.querySelectorAll('details[data-key][open]')].map((d) => d.dataset.key) : []);
     const top = host.scrollTop;
     const board = host.querySelector('.rf-board')?.scrollLeft;
     const treeTop = host.querySelector('.rf-tree-body')?.scrollTop ?? 0;
     const mainTop = host.querySelector('.rf-main')?.scrollTop ?? 0;
     const oldItem = host.querySelector('.rf-item');
     const itemId = oldItem ? oldItem.dataset.item ?? null : undefined;   // the item that was drawn, not s.row: a click has changed that already
-    const same = lastPlace === `${s.open}|${s.view}|${s.narrow}`;
+    const same = carry && lastPlace === `${s.open}|${s.view}|${s.narrow}`;
     return () => {
       lastPlace = `${s.open}|${s.view}|${s.narrow}`;
       host.scrollTop = same ? top : 0;
@@ -270,10 +277,24 @@ export function mountRefineryView(deps = {}) {
       return { rfFeature: s.open || null, rfTab: s.open ? rfTabFor({ f, mode: s.mode, view: s.view, row: s.view === 'list' ? s.row : null }) : null,
         rfRow: s.open && s.view === 'list' ? saved : null, rfMode: s.mode, rfStage: f?.stage ?? null };
     },
+    /**
+     * Show exactly this state (the walkthrough's steps): the board as given, the rest of what a person can change put
+     * back, one paint. It makes no request and stores no choice; `form` comes with its preview already in it.
+     */
+    present({ features, open, mode, row = null, view: tab = 'list', kind = 'StRS', creating = false, form = null, drafts: typed = {}, projects = null, workflows = null }) {
+      Object.assign(s, { shown: true, features, open, mode, row, view: tab, kind, creating, form, projects, workflows, projectsAsked: true,
+        layout: 'columns', treeShut: false, msg: '', error: '', editing: null, editNeed: false, propEdit: null, answering: null, copied: null, scrollTo: null,
+        gapPicks: new Set(), folded: new Set(), unfolded: new Set(), needsOnly: false, proposal: null });
+      s.proposals.clear();
+      drafts.clear();
+      for (const [key, values] of Object.entries(typed)) drafts.put(key, values);
+      fresh = true;
+      paint();
+    },
     leave() { s.shown = false; },
     /** Another tab (or this one) wrote to the board. */
     async changed() { if (s.shown) await load(); },
-    destroy() { s.shown = false; narrowWatch?.disconnect(); resize?.destroy(); doc?.removeEventListener('refinery:proposal', onProposal); doc?.removeEventListener('refinery:proposal-edit-result', onEditResult); host?.replaceChildren(); },
+    destroy() { s.shown = false; narrowWatch?.disconnect(); resize?.destroy(); bus?.removeEventListener('refinery:proposal', onProposal); bus?.removeEventListener('refinery:proposal-edit-result', onEditResult); host?.replaceChildren(); },
   };
   return view;
 }

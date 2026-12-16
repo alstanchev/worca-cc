@@ -93,8 +93,10 @@ export function makeDrafts({ storage, h }) {
     if (stale) form.prepend(stale);
     onChange?.(hasDraft(key));
   }
+  /** A draft given from outside (the walkthrough): no base, so the form shows it as plain typing. */
+  const put = (key, values) => { drafts[key] = { ...values }; delete bases[key]; store(); };
   const dropPrefix = (prefix) => { const keys = Object.keys(drafts).filter((k) => k.startsWith(prefix)); for (const k of keys) { delete drafts[k]; delete bases[k]; } if (keys.length) store(); };
-  return { remember, hasDraft, dropDraft, dropPrefix, get: (key) => drafts[key], clear: () => { drafts = {}; bases = {}; store(); } };
+  return { remember, hasDraft, dropDraft, dropPrefix, put, get: (key) => drafts[key], clear: () => { drafts = {}; bases = {}; store(); } };
 }
 
 /** A labelled control of a form. */

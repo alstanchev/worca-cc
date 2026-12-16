@@ -882,7 +882,7 @@ test('T-Y1 the stylesheet: tokens only, no .rf-mode, the narrow container rule',
   assert.match(css, /@container rf \(max-width:720px\)/);
   // In the narrow rule the header is a column: the title's 360px flex-basis would become a 360px height.
   assert.match(css.slice(css.indexOf('@container rf')), /\.rf-title\{flex:0 0 auto;\}/);
-  assert.match(css, /#refinery-host>\.rf-list\.is-columns\{max-width:none;\}/);
+  assert.match(css, /:is\(#refinery-host,\.rf-tour-stage\)>\.rf-list\.is-columns\{max-width:none;\}/);
   assert.match(css, /\.rf-list\.is-columns>\.rf-newneed\{max-width:880px;\}/);
   const narrow = css.slice(css.indexOf('@container rf'));
   assert.match(narrow, /\.rf-board\{flex-direction:column/);
@@ -891,14 +891,14 @@ test('T-Y1 the stylesheet: tokens only, no .rf-mode, the narrow container rule',
   assert.doesNotMatch(css, /1120px/);
   assert.match(css, /\.rf-page\.is-panes\{display:grid;grid-template-columns:var\(--rf-tree-w,clamp\(280px,340px,min\(50%,640px\)\)\) minmax\(0,1fr\);/);
   assert.match(css, /\.rf-page\.is-panes\.is-shut\{grid-template-columns:44px minmax\(0,1fr\);\}/);
-  const rule = (sel) => css.match(new RegExp(`${sel.replace(/[.>*]/g, '\\$&')}\\{([^}]*)\\}`))?.[1] || '';
+  const rule = (sel) => css.match(new RegExp(`${sel.replace(/[.>*(),:]/g, '\\$&')}\\{([^}]*)\\}`))?.[1] || '';
   const pane = rule('.rf-page.is-panes>.rf-tree');
   assert.match(pane, /border-right:1px solid var\(--line\)/);
   assert.match(pane, /background:var\(--panel\)/);
   assert.doesNotMatch(pane, /radius|overflow/);
   for (const sel of ['.rf-tree-body', '.rf-main']) assert.match(rule(sel), /overflow:auto;/), assert.match(rule(sel), /min-height:0;/);
-  assert.match(rule('#refinery-host.rf-host-panes'), /overflow:hidden;/);
-  assert.match(rule('#refinery-host.rf-host-panes'), /padding:0;/);
+  assert.match(rule(':is(#refinery-host,.rf-tour-stage).rf-host-panes'), /overflow:hidden;/);
+  assert.match(rule(':is(#refinery-host,.rf-tour-stage).rf-host-panes'), /padding:0;/);
   assert.match(css, /\.rf-kids>\.rf-branch::before\{[^}]*border-left:1px solid var\(--ink-3\);border-bottom:1px solid var\(--ink-3\);border-bottom-left-radius:var\(--r-sm\);/);
   assert.match(css, /\.rf-kids>\.rf-branch:not\(:last-child\)::after\{[^}]*border-left:1px solid var\(--ink-3\);/);
   // The statement takes what is left, so the state keeps its words beside a long statement.
@@ -1949,10 +1949,100 @@ test('V-narrow-border-box: the border box decides, the content box does not', as
   }
 });
 
-test('V-css-scope: refinery.css touches the shared handle, dots and resizing only under #refinery-host', () => {
+test('V-css-scope: refinery.css touches the shared handle, dots and resizing only under the page\'s host or the walkthrough\'s stage', () => {
   const css = readFileSync(new URL('../ui/public/refinery/refinery.css', import.meta.url), 'utf8');
   for (const line of css.split('\n')) {
     const sel = line.split('{')[0];
-    if (/runs-resize|status-dot|is-resizing/.test(sel)) assert.ok(sel.trim().startsWith('#refinery-host'), sel);
+    if (/runs-resize|status-dot|is-resizing/.test(sel)) assert.ok(sel.trim().startsWith(':is(#refinery-host,.rf-tour-stage)'), sel);
   }
+});
+
+// ---- what the walkthrough needs of the page: present, onTour, events ----
+
+test('present resets what a person changed, stores no choice, paints once and makes no request', async () => {
+  const p = await mount(10);
+  const target = p.doc.getElementById('h');
+  p.click('Developer');
+  p.doc.querySelector('.rf-tree .rf-fold')?.click();
+  p.click('Needs you');
+  p.doc.dispatchEvent(new p.window.CustomEvent('refinery:proposal', { detail: { feature: 10, cardId: 'c1', state: 'waiting', summary: 'x', changes: [] } }));
+  p.map.set('worca.refinery.mode', 'po');
+  p.map.set('worca.refinery.layout', 'columns');
+  const features = seedFeatures();
+  const f = features.find((x) => x.n === 9);
+  Object.assign(f, { stage: 'plan' });
+  const before = p.calls.length;
+  let paints = 0;
+  const replace = target.replaceChildren.bind(target);
+  target.replaceChildren = (...a) => { paints++; replace(...a); };
+  p.view.present({ features, open: 9, mode: 'dev' });
+  await ticks();
+  assert.equal(paints, 1);
+  assert.equal(p.calls.length, before, 'no request, not even the projects');
+  assert.deepEqual([p.map.get('worca.refinery.mode'), p.map.get('worca.refinery.layout')], ['po', 'columns']);
+  assert.deepEqual(p.view.context(), { rfFeature: 9, rfTab: p.view.context().rfTab, rfRow: null, rfMode: 'dev', rfStage: 'plan' });
+  assert.equal(p.button('All').getAttribute('aria-pressed'), 'true');
+  assert.equal(p.doc.querySelectorAll('.rf-tree .rf-fold[aria-expanded="false"]').length, 0);
+  p.view.present({ features, open: null, mode: 'po' });
+  assert.ok(p.doc.querySelector('.rf-board'), 'back to the columns layout on the board');
+});
+
+test('present opens no details carried from before', async () => {
+  const features = seedFeatures();
+  const p = await mount(9, { mode: 'dev', features });
+  const f = features.find((x) => x.n === 9);
+  Object.assign(f, { stage: 'build', project: { key: 'app', name: 'App' } });
+  f.tasks.forEach((t) => { delete t.done; delete t.run; });
+  const id = f.tasks[0].id;
+  const form = () => ({ kind: 'start', taskId: id, preview: { prompt: 'x', startsFrom: 'main', workflowId: 'wf_default', earlier: [] }, workflowId: 'wf_default', error: '', confirm: null, busy: false });
+  p.view.present({ features, open: 9, mode: 'dev', row: id, form: form(), workflows: [{ id: 'wf_default', name: 'Default' }] });
+  const det = () => p.doc.querySelector('details.rf-prompt');
+  det().open = true;
+  p.view.present({ features, open: 9, mode: 'dev', row: id, form: form(), workflows: [{ id: 'wf_default', name: 'Default' }] });
+  assert.equal(det().open, false);
+});
+
+test('present fills drafts with put, and forgets the ones typed before', async () => {
+  const features = seedFeatures();
+  const f = features.find((x) => x.n === 10);
+  f.stage = 'verify';
+  const p = await mount(10, { mode: 'dev', features });
+  p.map.set('worca.refinery.drafts', JSON.stringify({ stale: { a: 1 } }));
+  p.view.present({ features, open: 10, mode: 'dev', row: 'SWR-10-1', drafts: { 'result:10:SWR-10-1': { evidence: 'It worked.' } } });
+  assert.equal(p.doc.querySelector('.rf-result textarea[name="evidence"]').value, 'It worked.');
+  assert.deepEqual(Object.keys(JSON.parse(p.map.get('worca.refinery.drafts'))), ['result:10:SWR-10-1']);
+});
+
+test('the Walkthrough button is there with onTour only, and calls it', async () => {
+  const without = await mount('');
+  assert.equal(without.count('Walkthrough'), 0);
+  const { window } = new JSDOM('<!doctype html><body><div id="h"></div></body>');
+  let pressed = 0;
+  const view = mountRefineryView({ doc: window.document, host: window.document.getElementById('h'), storage: { getItem: () => null, setItem() {}, removeItem() {} },
+    onTour: () => { pressed++; }, fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ features: seedFeatures() }) }) });
+  await view.show('');
+  const buttons = [...window.document.querySelectorAll('.rf-list-head button.rf-tour-open')];
+  assert.equal(buttons.length, 1);
+  assert.equal(buttons[0].textContent, 'Walkthrough');
+  assert.equal(buttons[0].nextElementSibling.textContent, 'Reset sample');
+  buttons[0].click();
+  assert.equal(pressed, 1);
+});
+
+test('with an events target, proposals on the document are not the page\'s, and the ones on the target are', async () => {
+  const { window } = new JSDOM('<!doctype html><body><div id="h"></div></body>');
+  const events = new window.EventTarget();
+  const view = mountRefineryView({ doc: window.document, host: window.document.getElementById('h'), events, storage: { getItem: () => null, setItem() {}, removeItem() {} },
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ features: seedFeatures() }) }) });
+  await view.show('15');
+  const f = seedFeatures().find((x) => x.n === 15);
+  const result = validateProposal(f, { feature: 15, summary: 's', changes: [{ op: 'add_requirement', ref: 'a', level: 'business', statement: 'The organisation shall keep a list of what was sent.', source: 'PO', rationale: 'It is asked for often.', risk: 'Low' }] }, { who: () => 'PO' });
+  assert.deepEqual(result.errors, []);
+  const { summary, changes } = previewProposal(f, result);
+  const send = (target) => target.dispatchEvent(new window.CustomEvent('refinery:proposal', { detail: { feature: 15, cardId: 'c1', state: 'waiting', summary, changes } }));
+  send(window.document);
+  assert.equal(window.document.querySelectorAll('.rf-node.is-proposed').length, 0);
+  send(events);
+  assert.ok(window.document.querySelectorAll('.rf-node.is-proposed').length > 0);
+  view.destroy();
 });

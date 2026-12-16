@@ -188,3 +188,34 @@ names the fields that changed; **Discard changes** shows the saved text.
 
 With the switch off there are no Refinery tools, no page context and no doors, and a waiting card cannot be applied
 (it can still be dismissed).
+
+## The walkthrough
+
+The button **Walkthrough** in the head of the board opens `#refinery/tour`: 31 steps that follow one example feature, a
+password reset, from a need to an accepted feature, through both roles. It is made for showing Refinery to somebody.
+
+- It plays on the real page and with the real Chat cards, over the whole window, with prepared data. The bar at the
+  bottom says what the step shows; a chapter list jumps ahead or back.
+- Nothing is saved and nothing is asked of the server, a model or a run. Selecting, folding, the tabs and the mode
+  switch work, and the next Back or Next puts the step back. A write, a door into Chat, a button of an example Chat card
+  and a link only say "The walkthrough does this for you. Press Next."
+- Keys: → and Page Down are Next, ← and Page Up are Back (a presentation remote sends the Page keys). They do nothing
+  in a text field, in a list, on the tree's width handle or with a modifier held. Esc does nothing.
+- **Leave** goes back to your own board, as does the browser's Back. A reload keeps the step; the Walkthrough button
+  always starts at step 1.
+- The code loads the first time the walkthrough opens: `ui/public/refinery/tour.mjs`, the steps and their words in
+  `tour-script.mjs`, the states in `tour-data.mjs`.
+
+### Building its data again
+
+`tour-data.mjs` is generated. `tools/build-refinery-tour.mjs` plays the story through the real store, in a temporary home
+with a fixed clock, and writes a snapshot of the feature at each moment a step shows:
+
+```bash
+node tools/build-refinery-tour.mjs           # write ui/public/refinery/tour-data.mjs
+node tools/build-refinery-tour.mjs --check   # exit 1 when the file is out of date
+```
+
+After a change to Refinery's rules, gates or texts, `--check` and `test/refinery-tour-data.test.mjs` fail until the data
+is built again. When a rule refuses the story itself, the build stops with the store's message: edit the story in the
+build script (and the step that shows it) first.

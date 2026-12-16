@@ -28,6 +28,7 @@ function writtenText(changes, written) {
 /** build(block, ctx) for the chat card registry (CONTRACT §2) → { el }. */
 export function buildRefineryCard(block, ctx) {
   const doc = ctx.doc;
+  const bus = ctx.events || doc;   // where the Refinery page listens: the walkthrough gives its own
   const make = (tag, cls, text) => {
     const el = doc.createElement(tag);
     if (cls) el.className = cls;
@@ -36,11 +37,11 @@ export function buildRefineryCard(block, ctx) {
   };
   const button = (cls, text, onClick) => { const b = make('button', cls, text); b.type = 'button'; b.addEventListener('click', onClick); return b; };
   const card = (block && block.card) || {};
-  // The Refinery page draws a waiting proposal as proposed rows (docs/refinery.md): it listens for this on the document.
+  // The Refinery page draws a waiting proposal as proposed rows (docs/refinery.md): it listens for this on `bus`.
   const tell = (state) => {
     const Event = doc.defaultView?.CustomEvent;
     if (typeof Event !== 'function') return;
-    doc.dispatchEvent(new Event('refinery:proposal', { detail: { feature: card.feature, cardId: block.id, state, summary: card.summary, changes: card.changes } }));
+    bus.dispatchEvent(new Event('refinery:proposal', { detail: { feature: card.feature, cardId: block.id, state, summary: card.summary, changes: card.changes } }));
   };
   if (block.state === 'dismissed') { tell('dismissed'); return { el: make('div', 'ask-card-stub', 'Dismissed.') }; }
   const changes = Array.isArray(card.changes) ? card.changes : [];
@@ -142,7 +143,7 @@ export function buildRefineryCard(block, ctx) {
     // card to take the event answers it; `taken` tells the page that a chat heard it.
     const answer = (detail) => {
       const Event = doc.defaultView?.CustomEvent;
-      if (typeof Event === 'function') doc.dispatchEvent(new Event('refinery:proposal-edit-result', { detail: { cardId: block.id, ...detail } }));
+      if (typeof Event === 'function') bus.dispatchEvent(new Event('refinery:proposal-edit-result', { detail: { cardId: block.id, ...detail } }));
     };
     const onEdit = async (e) => {
       const d = e.detail;
@@ -158,8 +159,8 @@ export function buildRefineryCard(block, ctx) {
         else answer({ index: d.index, ok: false, error: x?.message || 'failed' });
       } finally { dismiss.disabled = false; apply.disabled = false; }
     };
-    doc.addEventListener('refinery:proposal-edit', onEdit);
-    dispose = () => doc.removeEventListener('refinery:proposal-edit', onEdit);
+    bus.addEventListener('refinery:proposal-edit', onEdit);
+    dispose = () => bus.removeEventListener('refinery:proposal-edit', onEdit);
   }
   return { el: root, dispose };
 }
