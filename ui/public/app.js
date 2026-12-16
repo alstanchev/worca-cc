@@ -42286,6 +42286,8 @@ function showView(name, param = '') {
   if (name === 'requirements' && !flagOn('requirements')) return showView('chat', '');
   // Refinery too: a deep link while the refinery flag is off lands on Chat.
   if (name === 'refinery' && !flagOn('refinery')) return showView('chat', '');
+  // First of all: the walkthrough dims the whole window, so nothing that goes wrong below may leave it over another page.
+  if (name !== 'refinery' || param !== 'walkthrough') closeWalkthrough();
   // Design too: a deep link while the design flag is off lands on Chat.
   if (name === 'design' && !flagOn('design')) return showView('chat', '');
   // A bare #design is the Chat home's Design tab with Your designs open (the #chat/new/design/all alias, which
@@ -42482,8 +42484,8 @@ function showView(name, param = '') {
   else requirementsView.leave();   // the Feature chat phone sheet and an export dialog make the page inert; leaving the view puts it back
   if (name === 'refinery') {
     if (param === 'walkthrough') { refineryView.leave(); void openWalkthrough(); }
-    else { closeWalkthrough(); void refineryView.show(param); }
-  } else { refineryView.leave(); closeWalkthrough(); }
+    else void refineryView.show(param);
+  } else refineryView.leave();
   if (name === 'design') void designView.show(param);
   else designView.leave();
   if (name === 'schedules') {

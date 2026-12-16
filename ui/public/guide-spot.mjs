@@ -25,6 +25,7 @@
 const ATTACH_TRIES = 120;   // ~2 s at 60 fps: a view's list may still be fetching
 const REACQUIRE_FRAMES = 60; // ~1 s: how long a vanished control may take to be repainted
 const GLIDE_MS = 2500;       // how long the guide's own smooth scroll may still be emitting scroll events
+const LINE_ROOM = 110;       // px under a lit control that its line needs (`cutout`)
 const BRING_EVERY = 1200;    // ms between two re-scrolls of a control the page carried out of view
 
 const frame = (win) => (typeof win.requestAnimationFrame === 'function'
@@ -215,8 +216,14 @@ export function createGuideSpot({
     balloon.classList.toggle('pinned', pinned);
     balloon.style.left = `${left}px`;
     if (pinned && cutout) {
-      // Never over the lit control: the side with more room, as far as the viewport allows.
-      balloon.style.top = rect.top > vh - rect.bottom ? `${Math.min(8, rect.top - pad - box.height)}px` : `${Math.max(rect.bottom + pad, vh - box.height - 8)}px`;
+      // A window too low for either: beside the control, else the side with more room. Always inside the window, or the
+      // exit could not be seen.
+      const beside = rect.left - pad - gap - box.width >= 8 ? rect.left - pad - gap - box.width
+        : rect.right + pad + gap + box.width <= vw - 8 ? rect.right + pad + gap : null;
+      const want = beside !== null ? rect.top + rect.height / 2 - box.height / 2
+        : rect.top > vh - rect.bottom ? rect.top - pad - box.height : rect.bottom + pad;
+      if (beside !== null) balloon.style.left = `${beside}px`;
+      balloon.style.top = `${Math.max(8, Math.min(want, vh - box.height - 8))}px`;
     } else if (pinned) {
       const top = Math.max(16, Math.min(rect.top + gap, vh - box.height - 16));
       balloon.style.top = `${top}px`;
@@ -254,7 +261,13 @@ export function createGuideSpot({
     lit = el;
     el.addEventListener('click', onLitClick);
     cleanup = () => { el.removeEventListener('click', onLitClick); lit = null; };
-    if (typeof el.scrollIntoView === 'function') { try { el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch { /* jsdom */ } }
+    if (typeof el.scrollIntoView === 'function') {
+      try {
+        el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        // Right at the window's lower edge it is easy to miss, and its line has no room below it.
+        if (el.getBoundingClientRect().bottom + LINE_ROOM > win.innerHeight) el.scrollIntoView({ block: 'center', inline: 'nearest' });
+      } catch { /* jsdom */ }
+    }
     el.focus({ preventScroll: true });
   }
   /** Nothing to light: fully dimmed, the line low in the window, clear of what the page is showing. */
@@ -314,6 +327,8 @@ export function createGuideSpot({
         return;
       }
       if ((e.key === 'Enter' || e.key === ' ') && ((lit && lit.contains(e.target)) || skip.contains(e.target))) return;
+      // The browser's own keys (reload, close the tab, full screen) keep working; the app does not hear them.
+      if (e.ctrlKey || e.metaKey || e.altKey || /^F\d+$/.test(e.key)) { e.stopImmediatePropagation(); return; }
       stop(e);
     };
     const onFocusIn = (e) => {

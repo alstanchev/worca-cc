@@ -251,8 +251,9 @@ test('cutout: the control has the focus, Tab cycles it and the exit, other keys 
   assert.equal(doc.activeElement, skip);
   assert.equal(key(window, skip, 'Tab', { shiftKey: true }).defaultPrevented, true);
   assert.equal(doc.activeElement, go);
-  for (const [k, init] of [['x', {}], ['/', {}], ['k', { ctrlKey: true }], ['ArrowDown', {}]]) assert.equal(key(window, go, k, init).defaultPrevented, true, k);
-  assert.deepEqual(seen, []);
+  for (const [k, init] of [['x', {}], ['/', {}], ['ArrowDown', {}]]) assert.equal(key(window, go, k, init).defaultPrevented, true, k);
+  for (const [k, init] of [['r', { metaKey: true }], ['k', { ctrlKey: true }], ['ArrowLeft', { altKey: true }], ['F5', {}]]) assert.equal(key(window, go, k, init).defaultPrevented, false, `${k} stays the browser's`);
+  assert.deepEqual(seen, [], 'the app hears none of them');
   assert.equal(key(window, go, 'Enter').defaultPrevented, false);
   assert.equal(key(window, doc.getElementById('other'), 'Enter').defaultPrevented, true);
   doc.getElementById('other').focus();
@@ -381,6 +382,36 @@ test('cutout: the balloon can sit to the left of the control', async () => {
   assert.ok(balloon.classList.contains('above'));
   assert.ok(!balloon.classList.contains('left'));
   assert.equal(balloon.style.top, `${394 - 14 - 60}px`);
+  spot.destroy();
+});
+
+test('cutout: a control at the lower edge is brought to the middle, one with room under it is not', async () => {
+  for (const [bottom, want] of [[790, ['nearest', 'center']], [600, ['nearest']]]) {
+    const { window, doc } = page();
+    const go = doc.getElementById('go');
+    go.getBoundingClientRect = () => ({ left: 300, top: bottom - 40, right: 420, bottom, width: 120, height: 40 });
+    const blocks = [];
+    go.scrollIntoView = (o) => blocks.push(o.block);
+    const spot = cut({ doc, win: window, target: () => go });
+    await frames(window);
+    assert.deepEqual(blocks, want, String(bottom));
+    spot.destroy();
+  }
+});
+
+test('cutout: in a very low window the line and the exit stay inside it, beside the control', async () => {
+  const { window, doc } = page();
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: 200 });
+  const go = doc.getElementById('go');
+  go.getBoundingClientRect = () => ({ left: 300, top: 60, right: 420, bottom: 90, width: 120, height: 30 });
+  const spot = cut({ doc, win: window, target: () => go, text: 'Here.' });
+  const balloon = spot.layer.querySelector('.guide-balloon');
+  balloon.getBoundingClientRect = () => ({ left: 0, top: 0, width: 240, height: 120 });
+  spot.retarget({ target: () => go, text: 'Here.' });
+  await frames(window);
+  const top = parseFloat(balloon.style.top); const left = parseFloat(balloon.style.left);
+  assert.ok(top >= 8 && top + 120 <= 192, `top ${top}`);
+  assert.ok(left + 240 <= 294 || left >= 426, `left ${left}`);
   spot.destroy();
 });
 

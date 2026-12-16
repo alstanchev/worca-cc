@@ -141,7 +141,7 @@ test('at every step, a press elsewhere, Tab, typing and a shortcut change nothin
     }
     b.focus();
     assert.equal(key('x').defaultPrevented, true);
-    assert.equal(key('k', { ctrlKey: true }).defaultPrevented, true);
+    assert.equal(key('k', { ctrlKey: true }).defaultPrevented, false, 'the browser keeps its keys; `reached` below: Worca hears none');
     assert.equal(picture(), before, `step ${i + 1}: nothing changed`);
     assert.equal(p.doc.activeElement, b, `step ${i + 1}: the lit button keeps the focus`);
     b.click();
@@ -307,8 +307,8 @@ test('app.js loads the walkthrough on demand, opens it on its route and closes i
   assert.doesNotMatch(app, /^import[^\n]*walkthrough(-data|-steps)?\.mjs/m);
   assert.match(app, /import\('\.\/refinery\/walkthrough\.mjs'\)/);
   assert.match(app, /onWalkthrough: \(\) => \{ location\.hash = '#refinery\/walkthrough'; \}/);
-  assert.match(app, /if \(param === 'walkthrough'\) \{ refineryView\.leave\(\); void openWalkthrough\(\); \}\s*else \{ closeWalkthrough\(\); void refineryView\.show\(param\); \}/);
-  assert.match(app, /else \{ refineryView\.leave\(\); closeWalkthrough\(\); \}/);
+  assert.match(app, /if \(param === 'walkthrough'\) \{ refineryView\.leave\(\); void openWalkthrough\(\); \}\s*else void refineryView\.show\(param\);/);
+  assert.match(app, /function showView\(name, param = ''\) \{(?:(?!\n\}|localStorage|load[A-Z])[\s\S])*if \(name !== 'refinery' \|\| param !== 'walkthrough'\) closeWalkthrough\(\);/);
   assert.match(app, /onFlagChange\('refinery', \(on\) => \{ if \(!on\) \{ closeWalkthrough\(\);/);
   assert.match(app, /const noColumn = [^\n]*\|\| !!walkthrough;/);
   assert.match(app, /title: 'The walkthrough could not load'/);
