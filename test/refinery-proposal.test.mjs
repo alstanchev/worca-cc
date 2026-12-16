@@ -427,6 +427,12 @@ test('record_result: each refusal beside its twin, changed in one key', () => {
   }
 });
 
+test('record_result: task null is no task', () => {
+  const r = on(card(7), rr('SWR-7-1', 'passed', { task: null }));
+  assert.equal(r.ok, true);
+  assert.equal('task' in r.changes[0], false);
+});
+
 test('record_result: the same id twice is refused', () => {
   assert.deepEqual(on(card7(), rr('SWR-7-1', 'passed'), rr('SWR-7-9', 'passed')).errors, []);
   assert.deepEqual(on(card7(), rr('SWR-7-1', 'passed'), rr('SWR-7-1', 'failed')).errors, ['Change 2: SWR-7-1 is named twice.']);

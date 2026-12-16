@@ -227,6 +227,8 @@ test('a record_result card shows the id, "Verified" and the evidence, and Applie
   assert.equal(row.querySelector('.ask-mcard-change-label').textContent, 'Verified');
   assert.equal(row.querySelector('.ask-rfcard-text').textContent, 'test/export.test.mjs checks the file.');
   assert.equal(el.querySelector('.ask-mcard-target').textContent, 'Applies as Developer');
+  // The page cannot edit a proposed result, so the card does not point there.
+  assert.equal(el.querySelector('.ask-rfcard-hint').textContent, 'Nothing is written yet. Talk it over with Chat.');
 });
 
 test('an accept card shows "Accepted", no evidence line, the gap warning, and Applies as PO', () => {

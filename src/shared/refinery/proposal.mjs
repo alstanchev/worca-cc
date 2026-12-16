@@ -120,7 +120,7 @@ function normalizeChange(raw, i) {
     const evidence = raw.evidence ?? '';
     if (typeof evidence !== 'string' || evidence.length > PROPOSAL_LIMITS.text) wrong('evidence must be text');
     else out.evidence = evidence.trim();
-    if (raw.task !== undefined) {
+    if (raw.task !== undefined && raw.task !== null) {
       if (typeof raw.task !== 'string' || !raw.task.trim() || raw.task.length > PROPOSAL_LIMITS.id) wrong('task must name a task');
       else out.task = raw.task.trim();
     }

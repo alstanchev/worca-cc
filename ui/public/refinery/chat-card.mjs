@@ -137,7 +137,9 @@ export function buildRefineryCard(block, ctx) {
     root.appendChild(done);
   } else if (block.state === 'proposed') {
     if (card.result?.ok === false || block.error) showRefusal(card.result?.reasons || [block.error]);
-    root.append(refusal, err, make('div', 'ask-rfcard-hint', 'Nothing is written yet. Talk it over with Chat, or edit it on the Refinery page.'));
+    // A proposed result has no edit form on the page (rows.mjs), so a card of results does not point there.
+    const editable = changes.some((c) => c.op !== 'record_result');
+    root.append(refusal, err, make('div', 'ask-rfcard-hint', `Nothing is written yet. Talk it over with Chat${editable ? ', or edit it on the Refinery page' : ''}.`));
     const actions = make('div', 'ask-mcard-actions');
     // The flip frame rebuilds the card; a refusal keeps it proposed and says why.
     const post = async (state) => {
