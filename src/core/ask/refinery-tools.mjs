@@ -56,6 +56,7 @@ export function refineryToolFamily({ deps, SCHEMA, str, AskToolError }) {
       description: 'Propose changes to a Refinery card (1–20, applied in order, all or nothing). Every added or edited requirement and task must pass the card\'s checks, and its level must be open at the card\'s stage; otherwise the answer is an error listing every problem, one per line: fix those and propose again. It never changes the card itself: the user sees a card in the chat and presses Apply or Dismiss. Never claim anything was added or changed. The only removal it may propose is remove_requirement, for a requirement that derives from nothing, that nothing derives from, that no task satisfies and that was never agreed.',
       inputSchema: SCHEMA.obj({ feature: FEATURE, summary: SCHEMA.s('one line shown on the card (≤ 200 chars)'),
         changes: { type: 'array', minItems: 1, maxItems: 20, items: CHANGE },
+        replaces: SCHEMA.s('the id of the waiting refinery-change card this is the changed version of; that card steps back'),
         then: SCHEMA.s('"continue" in an interview: the next question follows the person\'s Apply or Dismiss') }, ['summary', 'changes']) },
     { name: 'ask_refinery_question',
       description: 'Ask the person ONE question about the Refinery card. The chat shows it as a card they answer with a click (answer "choice": 2–25 options, each {id, label, description?}, the last one "Something else") or a short text (answer "text", no options). Stop after calling it and wait for the answer. Give your own suggested answer with every question (see suggested and why). It writes nothing.',
@@ -104,8 +105,9 @@ export function refineryToolFamily({ deps, SCHEMA, str, AskToolError }) {
     async propose_refinery_changes(input = {}) {
       on();
       const f = cardOf(input);
-      const { then, ...proposal } = input;
+      const { then, replaces, ...proposal } = input;   // `replaces` is the parent's (turn.mjs): it knows the chat's cards
       if (then !== undefined && then !== 'continue') throw new AskToolError('then must be "continue" or left out');
+      if (replaces !== undefined && typeof replaces !== 'string') throw new AskToolError('replaces must be the id of a card or left out');
       const result = rf.validate(f, { ...proposal, feature: f.n });
       if (!result.ok) throw new AskToolError(result.errors.join('\n'));
       return { ok: true, card: { ...rf.preview(f, result), ...(then ? { then: 'continue' } : {}) } };

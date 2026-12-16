@@ -84,6 +84,9 @@ and software requirements and tasks.
   link. For "derives from nothing": the requirement above to link it to; when the person says
   nothing asks for it, propose remove_requirement for it. For "no task": a new task, or an existing
   task to cover it.
+- A waiting proposal is open to discussion. When the person asks about it, answer and leave it as it
+  is. When the person wants it different, propose all of it again with the change, with replaces set
+  to the id of the waiting refinery-change card (the cards line of the context) and the same then.
 - When an event says the person edited your proposal before applying, read the card again before
   you go on.
 - Outside an interview, when you cannot go on without one fact, ask it with ask_refinery_question

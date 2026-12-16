@@ -1099,7 +1099,7 @@ class AskTurn extends EventEmitter {
     try { out = JSON.parse(text); } catch { out = null; }
     if (!out || out.ok !== true) return;
     const d = this.deps;
-    const { then, ...raw } = input && typeof input === 'object' ? input : {};
+    const { then, replaces, ...raw } = input && typeof input === 'object' ? input : {};
     if (then !== undefined && then !== 'continue') {
       this.reducer.addBlock({ kind: 'notice', text: 'Refinery proposal not shown: then must be "continue"' });
       this._persistBlocks();
@@ -1107,12 +1107,23 @@ class AskTurn extends EventEmitter {
     }
     try {
       const r = await d.validateRefineryProposal({ ...raw, feature: raw.feature ?? this.refineryCard });
-      if (r && r.ok) this.reducer.addBlock({ kind: 'card', id: d.newAskId('card'), state: 'proposed', card: then === 'continue' ? { ...r.card, then: 'continue' } : r.card });
-      else this.reducer.addBlock({ kind: 'notice', text: `Refinery proposal not shown: ${((r && r.errors) || ['invalid proposal']).join('; ')}` });
+      if (r && r.ok) {
+        const cardId = d.newAskId('card');
+        this.reducer.addBlock({ kind: 'card', id: cardId, state: 'proposed', card: then === 'continue' ? { ...r.card, then: 'continue' } : r.card });
+        if (this._refineryWaits(replaces, r.card.feature)) this._supersede(replaces, cardId);
+      } else this.reducer.addBlock({ kind: 'notice', text: `Refinery proposal not shown: ${((r && r.errors) || ['invalid proposal']).join('; ')}` });
     } catch (err) {
       this.reducer.addBlock({ kind: 'notice', text: `Refinery proposal not shown: ${err?.message || err}` });
     }
     this._persistBlocks();
+  }
+
+  /** Whether `id` is a waiting proposal of this chat for Refinery card `feature`: only that steps back for a changed one. */
+  _refineryWaits(id, feature) {
+    if (typeof id !== 'string' || !id) return false;
+    let block = null;
+    try { block = this.deps.store.findCard(this.threadId, id)?.block; } catch { block = null; }
+    return block?.state === 'proposed' && block.card?.type === 'refinery-change' && block.card.feature === feature;
   }
 
   /**

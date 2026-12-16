@@ -145,7 +145,8 @@ stage, is refused back to the model and never becomes a card. The card in the ch
 applies as PO or as Developer, and has **Apply**, **Dismiss** and **Discuss or change**.
 
 **A suggestion can be talked over.** **Discuss or change** starts your message with the ids of the suggestion ("About
-STR-16-4:") and sends nothing: say what should be different, or ask why. Chat proposes it again with the change. You can also edit the text yourself (below). Nothing is written until Apply.
+STR-16-4:") and sends nothing: say what should be different, or ask why. Chat proposes it again with the change, and the first card
+reads "Replaced by a newer suggestion." You can also edit the text yourself (below). Nothing is written until Apply.
 
 Apply writes all the changes at once, or none. It checks the proposal again against the card as it is then: if a row
 changed since the proposal was made, a level was agreed meanwhile, or the new versions and suspect rows are no longer

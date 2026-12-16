@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { useTempHome } from './helpers/temp-home.mjs';
 import { createAskTurn } from '../src/core/ask/turn.mjs';
 import { labelForTool } from '../src/core/ask/events.mjs';
-import { createThread, appendMessage, getMessage, updateCardBlock } from '../src/core/ask/store.mjs';
+import { createThread, appendMessage, findCard, getMessage, updateCardBlock } from '../src/core/ask/store.mjs';
 import { worcaHome } from '../src/core/projects.mjs';
 
 useTempHome(after);
@@ -23,9 +23,10 @@ const RESULT = { type: 'result', subtype: 'success', is_error: false, total_cost
   modelUsage: {}, duration_ms: 40, num_turns: 1, session_id: 'sess-1', permission_denials: [] };
 const push = (onEvent, raw) => onEvent({ type: raw.type, raw });
 
-async function runWith({ input = INPUT, content = '{"ok":true}', isError = false, deps = {}, over = {}, calls = null } = {}) {
+async function runWith({ input = INPUT, content = '{"ok":true}', isError = false, deps = {}, over = {}, calls = null, earlier = null } = {}) {
   const list = (calls || [{ name: TOOL, input, content }]).map((c, i) => ({ content: '{"ok":true}', ...c, id: `toolu_${i + 1}` }));
   const thread = createThread();
+  if (earlier) appendMessage(thread.id, { role: 'assistant', text: '', status: 'done', blocks: earlier });
   const user = appendMessage(thread.id, { role: 'user', text: 'draft' });
   const asst = appendMessage(thread.id, { role: 'assistant', text: '', status: 'streaming' });
   const turn = createAskTurn({
@@ -170,4 +171,23 @@ test('then: continue lands on the minted card; no then leaves it off; a bad then
   assert.equal(Object.hasOwn(without.cards[0].card, 'then'), false);
   const bad = await runWith({ input: { ...INPUT, then: 'x' } });
   assert.deepEqual([bad.cards.length, bad.notices.map((n) => n.text)], [0, ['Refinery proposal not shown: then must be "continue"']]);
+});
+
+test('replaces: the waiting card of the same feature steps back and the page is told; any other card stays, and the new one is shown either way', async () => {
+  const old = (over = {}, card = {}) => ({ kind: 'card', id: 'card_old', state: 'proposed', ...over, card: { type: 'refinery-change', feature: 15, summary: 's', changes: [], ...card } });
+  const run = async (block, replaces = 'card_old') => {
+    const told = [];
+    const r = await runWith({ input: { ...INPUT, replaces }, earlier: [block], deps: { onOutOfTurn: (f) => told.push(f) } });
+    const now = findCard(r.threadId, 'card_old').block;
+    assert.deepEqual([r.cards.length, r.cards[0].state, r.notices.length], [1, 'proposed', 0]);
+    assert.equal(Object.hasOwn(r.cards[0].card, 'replaces'), false);
+    return { now, fresh: r.cards[0].id, told: told.filter((f) => f.type === 'ask-message' && f.message.blocks?.some((b) => b.id === 'card_old')) };
+  };
+  const ok = await run(old());
+  assert.deepEqual([ok.now.state, ok.now.supersededBy], ['superseded', ok.fresh]);
+  assert.equal(ok.told.at(-1).message.blocks[0].state, 'superseded');
+  for (const [block, id] of [[old({ state: 'applied' })], [old({ state: 'dismissed' })], [old({}, { feature: 12 })], [old({}, { type: 'metrics' })], [old(), 'card_none'], [old(), 7]]) {
+    const left = await run(block, id);
+    assert.deepEqual([left.now.state, left.told.length], [block.state, 0], JSON.stringify([block, id]));
+  }
 });

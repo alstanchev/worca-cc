@@ -169,6 +169,13 @@ test('propose: then "continue" is carried on the card; any other then is refused
   await assert.rejects(tools.call('propose_refinery_changes', { ...input, then: 'later' }), /then must be "continue" or left out/);
 });
 
+test('propose: replaces passes the checks and is not put on the card; one that is no text is refused', async () => {
+  const { tools, input } = { tools: make(real({ openCard: 15 })), input: { summary: 'A business requirement', changes: [BR] } };
+  const r = await tools.call('propose_refinery_changes', { ...input, replaces: 'card_1' });
+  assert.deepEqual([r.ok, Object.hasOwn(r.card, 'replaces')], [true, false]);
+  await assert.rejects(tools.call('propose_refinery_changes', { ...input, replaces: 7 }), /replaces must be the id of a card/);
+});
+
 test('get_refinery_feature returns the card\'s questions', async () => {
   const out = await make(real()).call('get_refinery_feature', { feature: 10 });
   assert.deepEqual(out.questions.map((q) => q.id), ['Q-10-1', 'Q-10-2']);
