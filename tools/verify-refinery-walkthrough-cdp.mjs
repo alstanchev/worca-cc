@@ -301,6 +301,7 @@ if (!process.env.SKIP_EXITS) {
   await view(1440, 900, 'light');
   await ev(`localStorage.setItem('worca.refinery.mode', 'dev'); localStorage.setItem('worca.refinery.layout', 'list'); location.hash = '#refinery'; 0`);
   await cdp('Page.reload');
+  await sleep(1500);   // an evaluate sent while the old page goes away is refused
   await waitFor(`document.readyState === 'complete' && !!document.querySelector('#refinery-host .rf-wt-open')`, 'the board');
   await sleep(500);
   if (!await ev(`document.body.classList.contains('ask-side-open')`)) {
