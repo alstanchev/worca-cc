@@ -166,6 +166,7 @@
     "network-proxy/proxy-settings.css",
     "settings/away-screensaver.css",
     "refinery/refinery.css",
+    "refinery/walkthrough.css",
     "chat/chat-moments.css",
     "design/design.css",
     "chat/composer-bar.css",

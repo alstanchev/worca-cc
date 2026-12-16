@@ -105,6 +105,25 @@ reason, so the developer sees what to fix.
 the results: a Result and Evidence column in the software requirements specification and Acceptance rows in the
 stakeholder one.
 
+## The walkthrough
+
+**Walkthrough**, in the board's head (also on an empty board), opens `#refinery/walkthrough`: one need is taken to an
+accepted feature by pressing Refinery's own buttons. The page is dimmed and one button is lit, the forms are already
+filled in, and the light moves to the next button after each press. Nothing else can be pressed. **Leave**, Esc, the
+browser's Back or any other page of Worca ends it; a reload starts it again from the first step.
+
+It is a practice board. A second Refinery page is mounted with its own data source, storage and event target, Chat is
+played with the real Chat cards, and the run is played too, so nothing reaches the server, a model or a run, and the
+person's board, mode, layout and unsaved typing stay as they are. While it is open the Chat beside the page is hidden.
+
+- `ui/public/refinery/walkthrough.mjs` mounts it (loaded with `import()` the first time it opens);
+  `walkthrough-steps.mjs` is the path as data; the light is the `cutout` mode of `ui/public/guide-spot.mjs`.
+- `ui/public/refinery/walkthrough-data.mjs` holds the board after every write, produced by the real store. After a
+  change to the store or to the stored shapes build it again: `node tools/build-refinery-walkthrough.mjs`
+  (`--check` only compares). `test/refinery-walkthrough-data.test.mjs` fails until it is rebuilt.
+- `node tools/verify-refinery-walkthrough-cdp.mjs` presses the whole path in headless Chrome (needs Chrome; not part of
+  `npm test`).
+
 ## With Chat
 
 Worca's side [Chat](chat.md) is the companion on this page. It knows the open card, its stage, the view (the page,

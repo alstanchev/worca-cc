@@ -172,3 +172,26 @@ test('Edited by you, an answer and a removal are drawn, and the written text say
   const done = build({ id: 'card_1', state: 'applied', card: { ...stored, result: { ok: true, written: ['Q-10-2', 'SWR-10-3'] } } });
   assert.match(done.el.textContent, /Answered Q-10-2\. Removed SWR-10-3\./);
 });
+
+test('a card given its own events tells the page there, and takes and answers an edit there', async () => {
+  const { window } = new JSDOM('<!doctype html><body></body>');
+  const doc = window.document;
+  const events = new window.EventTarget();
+  const heard = { doc: [], events: [] };
+  for (const type of ['refinery:proposal', 'refinery:proposal-edit-result']) {
+    doc.addEventListener(type, (e) => heard.doc.push(e.type));
+    events.addEventListener(type, (e) => heard.events.push(e.type));
+  }
+  const bodies = [];
+  const { dispose } = buildRefineryCard({ id: 'card_1', state: 'proposed', card: card() }, { doc, events, postCard: async (b, body) => { bodies.push(body); }, appendToComposer() {}, focusComposer() {} });
+  assert.deepEqual(heard.events, ['refinery:proposal']);
+  const ask = (target) => { const detail = { cardId: 'card_1', index: 1, set: { statement: 'x' }, taken: false }; target.dispatchEvent(new window.CustomEvent('refinery:proposal-edit', { detail })); return detail.taken; };
+  assert.equal(ask(doc), false, 'an edit asked on the document is not this card\'s');
+  assert.equal(ask(events), true);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(bodies.length, 1);
+  assert.deepEqual(heard.events, ['refinery:proposal', 'refinery:proposal-edit-result']);
+  assert.deepEqual(heard.doc, []);
+  dispose();
+  assert.equal(ask(events), false, 'dispose takes the listener off the same target');
+});

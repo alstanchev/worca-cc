@@ -874,6 +874,8 @@ test('T-Q5 the rows go when the proposal stops applying, and stay for a change e
   assert.equal(proposed(p).length, 0, 'dropped for good: the same card does not come back stale');
 });
 
+/** What the host's rules hang on: the page's host, and the walkthrough's second page. */
+const HOST = ':is(#refinery-host,#refinery-walkthrough .rf-wt-stage)';
 const narrowCss = (css) => css.slice(css.indexOf('@container rf'));
 test('T-Y1 the stylesheet: tokens only, no .rf-mode, the narrow container rule', () => {
   const css = readFileSync(new URL('../ui/public/refinery/refinery.css', import.meta.url), 'utf8');
@@ -882,7 +884,7 @@ test('T-Y1 the stylesheet: tokens only, no .rf-mode, the narrow container rule',
   assert.match(css, /@container rf \(max-width:720px\)/);
   // In the narrow rule the header is a column: the title's 360px flex-basis would become a 360px height.
   assert.match(css.slice(css.indexOf('@container rf')), /\.rf-title\{flex:0 0 auto;\}/);
-  assert.match(css, /#refinery-host>\.rf-list\.is-columns\{max-width:none;\}/);
+  assert.ok(css.includes(`${HOST}>.rf-list.is-columns{max-width:none;}`));
   assert.match(css, /\.rf-list\.is-columns>\.rf-newneed\{max-width:880px;\}/);
   const narrow = css.slice(css.indexOf('@container rf'));
   assert.match(narrow, /\.rf-board\{flex-direction:column/);
@@ -891,14 +893,14 @@ test('T-Y1 the stylesheet: tokens only, no .rf-mode, the narrow container rule',
   assert.doesNotMatch(css, /1120px/);
   assert.match(css, /\.rf-page\.is-panes\{display:grid;grid-template-columns:var\(--rf-tree-w,clamp\(280px,340px,min\(50%,640px\)\)\) minmax\(0,1fr\);/);
   assert.match(css, /\.rf-page\.is-panes\.is-shut\{grid-template-columns:44px minmax\(0,1fr\);\}/);
-  const rule = (sel) => css.match(new RegExp(`${sel.replace(/[.>*]/g, '\\$&')}\\{([^}]*)\\}`))?.[1] || '';
+  const rule = (sel) => css.match(new RegExp(`${sel.replace(/[.>*(),:]/g, '\\$&')}\\{([^}]*)\\}`))?.[1] || '';
   const pane = rule('.rf-page.is-panes>.rf-tree');
   assert.match(pane, /border-right:1px solid var\(--line\)/);
   assert.match(pane, /background:var\(--panel\)/);
   assert.doesNotMatch(pane, /radius|overflow/);
   for (const sel of ['.rf-tree-body', '.rf-main']) assert.match(rule(sel), /overflow:auto;/), assert.match(rule(sel), /min-height:0;/);
-  assert.match(rule('#refinery-host.rf-host-panes'), /overflow:hidden;/);
-  assert.match(rule('#refinery-host.rf-host-panes'), /padding:0;/);
+  assert.match(rule(`${HOST}.rf-host-panes`), /overflow:hidden;/);
+  assert.match(rule(`${HOST}.rf-host-panes`), /padding:0;/);
   assert.match(css, /\.rf-kids>\.rf-branch::before\{[^}]*border-left:1px solid var\(--ink-3\);border-bottom:1px solid var\(--ink-3\);border-bottom-left-radius:var\(--r-sm\);/);
   assert.match(css, /\.rf-kids>\.rf-branch:not\(:last-child\)::after\{[^}]*border-left:1px solid var\(--ink-3\);/);
   // The statement takes what is left, so the state keeps its words beside a long statement.
@@ -1953,6 +1955,53 @@ test('V-css-scope: refinery.css touches the shared handle, dots and resizing onl
   const css = readFileSync(new URL('../ui/public/refinery/refinery.css', import.meta.url), 'utf8');
   for (const line of css.split('\n')) {
     const sel = line.split('{')[0];
-    if (/runs-resize|status-dot|is-resizing/.test(sel)) assert.ok(sel.trim().startsWith('#refinery-host'), sel);
+    if (/runs-resize|status-dot|is-resizing/.test(sel)) assert.ok(sel.trim().startsWith(HOST), sel);
   }
+});
+
+test('a page given its own events hears proposals there only, and asks its edits there; without them it hears the document', async () => {
+  const { window } = new JSDOM('<!doctype html><body><div id="h"></div></body>');
+  const doc = window.document;
+  const events = new window.EventTarget();
+  const f = { ...seedFeatures().find((x) => x.n === 9), stage: 'software' };
+  const card = previewProposal(f, validateProposal(f, { feature: 9, summary: 'One more', changes: [
+    { op: 'add_requirement', level: 'software', statement: 'The configuration API shall log an unknown environment identifier.', rationale: 'Needed for support.',
+      difficulty: 'Low', risk: 'Low', method: 'Test', criterion: 'A log line is written.', derivesFrom: ['STR-9-1'] },
+  ] }));
+  const features = seedFeatures().map((x) => (x.n === 9 ? f : x));
+  const storage = () => { const m = new Map([['worca.refinery.mode', 'dev']]); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v), removeItem: (k) => m.delete(k) }; };
+  const view = mountRefineryView({ doc, host: doc.getElementById('h'), events, storage: storage(), fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ features: structuredClone(features) }) }) });
+  await view.show('9');
+  const event = () => new window.CustomEvent('refinery:proposal', { detail: { feature: 9, cardId: 'c', state: 'waiting', summary: card.summary, changes: card.changes } });
+  doc.dispatchEvent(event());
+  assert.equal(doc.querySelectorAll('.rf-node.is-proposed').length, 0, 'the document is not this page\'s');
+  events.dispatchEvent(event());
+  assert.ok(doc.querySelectorAll('.rf-node.is-proposed').length > 0);
+  view.destroy();
+  events.dispatchEvent(event());
+  assert.equal(doc.querySelectorAll('.rf-node').length, 0, 'a destroyed page no longer listens');
+  const plain = mountRefineryView({ doc, host: doc.getElementById('h'), storage: storage(), fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ features: structuredClone(features) }) }) });
+  await plain.show('9');
+  events.dispatchEvent(event());
+  assert.equal(doc.querySelectorAll('.rf-node.is-proposed').length, 0);
+  doc.dispatchEvent(event());
+  assert.ok(doc.querySelectorAll('.rf-node.is-proposed').length > 0);
+  plain.destroy();
+});
+
+test('the board head has a Walkthrough button when the app gives one, also on an empty board', async () => {
+  for (const features of [seedFeatures(), []]) {
+    const { window } = new JSDOM('<!doctype html><body><div id="h"></div></body>');
+    let opened = 0;
+    const view = mountRefineryView({ doc: window.document, host: window.document.getElementById('h'), onWalkthrough: () => { opened++; },
+      storage: { getItem: () => null, setItem() {}, removeItem() {} }, fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ features }) }) });
+    await view.show('');
+    const b = [...window.document.querySelectorAll('.rf-list-head button')].find((x) => x.textContent === 'Walkthrough');
+    assert.ok(b, `${features.length} features`);
+    b.click();
+    assert.equal(opened, 1);
+    view.destroy();
+  }
+  const p = await mount('');
+  assert.equal(p.count('Walkthrough'), 0);
 });

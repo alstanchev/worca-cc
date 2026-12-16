@@ -36480,8 +36480,36 @@ const refineryView = mountRefineryView({
   host: $('#refinery-host'),
   route: (p) => { location.hash = p ? `#refinery/${p}` : '#refinery'; },
   openChat: (o) => openChat(o),   // the page's doors into Chat: they fill the composer and send nothing
+  onWalkthrough: () => { location.hash = '#refinery/walkthrough'; },
 });
-onFlagChange('refinery', (on) => { if (!on && currentView() === 'refinery') showView('chat', ''); });
+onFlagChange('refinery', (on) => { if (!on) { closeWalkthrough(); if (currentView() === 'refinery') showView('chat', ''); } });
+// The walkthrough (#refinery/walkthrough): its code and data load the first time it opens. While it is open there is no
+// Chat column beside the page (syncAskSide).
+let walkthrough = null;
+let walkthroughLoad = null;
+async function openWalkthrough() {
+  walkthroughLoad ||= import('./refinery/walkthrough.mjs');
+  let loaded;
+  try { loaded = await walkthroughLoad; } catch (err) {
+    walkthroughLoad = null;   // the next try asks again
+    console.error('The Refinery walkthrough could not load', err);
+    if (location.hash !== '#refinery/walkthrough') return;
+    notify({ tone: 'err', title: 'The walkthrough could not load', detail: 'Try again, or reload the page.' });
+    location.hash = '#refinery';
+    return;
+  }
+  if (walkthrough || location.hash !== '#refinery/walkthrough' || !flagOn('refinery')) return;   // the person has moved on while it loaded
+  walkthrough = loaded.mountRefineryWalkthrough({ doc: document, win: window, section: $('section.view[data-view="refinery"]'),
+    onLeave: () => { location.hash = '#refinery'; } });
+  walkthrough.open();
+  syncAskSide(currentView());
+}
+function closeWalkthrough() {
+  if (!walkthrough) return;
+  walkthrough.close();
+  walkthrough = null;
+  syncAskSide(currentView());
+}
 
 // Design (behind the design flag): the page module owns `#design/<id>`; `#design` itself is
 // the Chat home's Design tab with Your designs open (an alias, showView and enterChatView). app.js routes and relays
@@ -42452,8 +42480,10 @@ function showView(name, param = '') {
   if (name === 'stats') loadStatsView();
   if (name === 'requirements') void requirementsView.show(param);
   else requirementsView.leave();   // the Feature chat phone sheet and an export dialog make the page inert; leaving the view puts it back
-  if (name === 'refinery') void refineryView.show(param);
-  else refineryView.leave();
+  if (name === 'refinery') {
+    if (param === 'walkthrough') { refineryView.leave(); void openWalkthrough(); }
+    else { closeWalkthrough(); void refineryView.show(param); }
+  } else { refineryView.leave(); closeWalkthrough(); }
   if (name === 'design') void designView.show(param);
   else designView.leave();
   if (name === 'schedules') {
@@ -43196,7 +43226,7 @@ function syncAskSide(name) {
     return;
   }
   askHistoryOnChat = false;
-  const noColumn = name === 'workflows' || name === 'design';
+  const noColumn = name === 'workflows' || name === 'design' || !!walkthrough;
   if (btn) btn.hidden = noColumn;
   askSide.setAvailable(!noColumn);
 }

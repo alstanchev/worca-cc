@@ -1,0 +1,18 @@
+/* The Refinery walkthrough (walkthrough.mjs): the practice page in the place of the real one, and the column Chat is
+   played in. The practice page itself takes refinery.css's host rules. Every rule carries the walkthrough's id: those
+   host rules have an id's weight. */
+#refinery-walkthrough{position:relative;flex:1 1 auto;min-height:0;display:flex;flex-direction:column;}
+#refinery-walkthrough .rf-wt-main{position:relative;flex:1 1 auto;min-height:0;display:flex;}
+#refinery-walkthrough .rf-wt-stage{min-width:0;}
+#refinery-walkthrough .rf-wt-chat{flex:none;box-sizing:border-box;width:min(380px,40%);min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:12px;
+  padding:20px 16px;background:var(--panel);border-inline-start:1px solid var(--line);}
+#refinery-walkthrough .rf-wt-chat[hidden]{display:none;}
+/* Room under the lit button for its line: above the button is what was filled in. */
+#refinery-walkthrough .rf-wt-chat{padding-bottom:130px;scroll-padding-bottom:130px;}
+#refinery-walkthrough .rf-wt-chat .ask-msg-user{display:flex;justify-content:flex-end;}
+#refinery-walkthrough .rf-wt-end{position:absolute;left:50%;top:40%;transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;gap:14px;
+  padding:22px 26px;background:var(--panel);border:1px solid var(--line-2);border-radius:var(--r-card);box-shadow:var(--shadow-pop);text-align:center;}
+#refinery-walkthrough .rf-wt-end-text{margin:0;color:var(--ink);font-size:13px;}
+@media (max-width:1100px){
+  #refinery-walkthrough .rf-wt-chat{position:absolute;inset-block:0;right:0;z-index:2;width:min(380px,88%);}
+}
